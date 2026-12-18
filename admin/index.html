@@ -1,0 +1,1473 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <title>لوحة المطور — Lamsa Menu</title>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script type="module">import * as __qrcodelib from "https://cdn.jsdelivr.net/npm/qrcode@1.5.3/+esm"; window.qrcode = __qrcodelib;</script>
+    <style>
+        :root {
+            --gold:#b38f4f; --dark:#1e272e; --bg:#f5f6fa; --white:#fff;
+            --gray:#7f8c8d; --success:#008450; --danger:#e74c3c; --blue:#3498db;
+        }
+        * { box-sizing:border-box; font-family:'Cairo',sans-serif; margin:0; }
+        body { background:var(--bg); color:var(--dark); min-height:100vh; }
+
+        /* ---------- شاشة الدخول ---------- */
+        #view-login { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; }
+        .login-card { background:#fff; max-width:430px; width:100%; border-radius:26px; padding:40px 32px; box-shadow:0 15px 40px rgba(0,0,0,0.07); }
+        .login-logo { width:74px; height:74px; border-radius:22px; background:var(--dark); color:var(--gold); display:flex; align-items:center; justify-content:center; font-size:1.9rem; margin:0 auto 16px; }
+        .login-card h1 { font-size:1.3rem; text-align:center; margin-bottom:4px; }
+        .login-card .sub { text-align:center; color:#8a8e9b; font-size:0.83rem; font-weight:600; margin-bottom:24px; }
+        .login-card label { font-weight:700; font-size:0.85rem; display:block; margin-top:13px; }
+        .login-card input { width:100%; padding:13px 15px; margin-top:6px; border-radius:13px; border:1px solid #e4e7eb; background:#fafafa; font-size:0.95rem; }
+        .login-card input:focus { border-color:var(--gold); background:#fff; outline:none; }
+        .login-card .btn { background:var(--dark); color:#fff; width:100%; padding:15px; border:none; border-radius:15px; font-weight:700; font-size:1rem; cursor:pointer; margin-top:24px; }
+        .login-err { color:var(--danger); font-size:0.8rem; font-weight:700; text-align:center; margin-top:14px; display:none; }
+
+        /* ---------- هيكل اللوحة ---------- */
+        #view-app { display:none; }
+        .topbar { background:var(--dark); color:#fff; padding:16px 22px; display:flex; align-items:center; justify-content:space-between; gap:15px; position:sticky; top:0; z-index:100; }
+        .brand { display:flex; align-items:center; gap:12px; font-weight:900; font-size:1.05rem; }
+        .brand-badge { width:42px; height:42px; background:var(--gold); border-radius:13px; display:flex; align-items:center; justify-content:center; font-size:1.1rem; color:#fff; }
+        .topbar-user { display:flex; align-items:center; gap:14px; font-size:0.8rem; font-weight:700; color:#cfd6de; }
+        .logout-btn { background:rgba(255,255,255,0.12); color:#fff; border:none; padding:9px 16px; border-radius:11px; font-weight:700; cursor:pointer; font-family:inherit; font-size:0.8rem; }
+        .logout-btn:hover { background:var(--danger); }
+
+        .tabs-bar { background:#fff; padding:12px 22px; display:flex; gap:9px; overflow-x:auto; box-shadow:0 2px 10px rgba(0,0,0,0.04); position:sticky; top:74px; z-index:99; }
+        .tab-btn { background:#f1f2f6; border:none; padding:11px 20px; border-radius:13px; font-weight:700; font-size:0.87rem; color:#6a7280; cursor:pointer; white-space:nowrap; font-family:inherit; transition:.2s; }
+        .tab-btn.active { background:var(--dark); color:#fff; }
+        .tab-btn i { margin-left:6px; }
+
+        .wrap { max-width:1080px; margin:0 auto; padding:26px 18px 80px; }
+        .page-title { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:22px; }
+        .page-title h2 { font-size:1.25rem; }
+        .page-title .sub { color:#8a8e9b; font-size:0.8rem; font-weight:600; margin-top:3px; }
+
+        .btn { border:none; border-radius:13px; padding:13px 20px; font-weight:700; font-size:0.9rem; cursor:pointer; font-family:inherit; display:inline-flex; align-items:center; gap:8px; transition:filter .2s; }
+        .btn:active { transform:scale(0.98); }
+        .btn:disabled { background:#aab2bd !important; cursor:not-allowed; }
+        .btn-dark { background:var(--dark); color:#fff; }
+        .btn-gold { background:var(--gold); color:#fff; }
+        .btn-green { background:var(--success); color:#fff; }
+        .btn-blue { background:var(--blue); color:#fff; }
+        .btn-red { background:var(--danger); color:#fff; }
+        .btn-gray { background:#8a95a5; color:#fff; }
+        .btn-ghost { background:#edf2f7; color:var(--dark); }
+        .btn-sm { padding:8px 13px; font-size:0.78rem; border-radius:10px; }
+
+        /* ---------- شبكة المطاعم ---------- */
+        .tenants-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:18px; }
+        .tenant-card { background:#fff; border-radius:22px; padding:20px; box-shadow:0 6px 18px rgba(0,0,0,0.05); display:flex; flex-direction:column; gap:14px; }
+        .tenant-head { display:flex; align-items:center; gap:13px; }
+        .tenant-logo { width:58px; height:58px; border-radius:16px; object-fit:cover; background:#f0f0f0; flex-shrink:0; display:flex; align-items:center; justify-content:center; font-weight:900; color:var(--gold); font-size:1.3rem; }
+        .tenant-head h3 { font-size:1rem; margin:0; }
+        .tenant-slug { font-size:0.72rem; color:#8a8e9b; font-weight:700; direction:ltr; text-align:right; }
+        .badge { display:inline-block; padding:3px 11px; border-radius:50px; font-size:0.68rem; font-weight:800; }
+        .badge-on { background:#e6f6ee; color:var(--success); }
+        .badge-off { background:#fdeaea; color:var(--danger); }
+        .tenant-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:auto; }
+
+        /* ---------- نافذة منبثقة ---------- */
+        .modal-overlay { display:none; position:fixed; inset:0; background:rgba(15,23,32,0.55); z-index:1000; align-items:flex-start; justify-content:center; padding:30px 16px; overflow-y:auto; }
+        .modal-overlay.open { display:flex; }
+        .modal-box { background:#fff; border-radius:24px; padding:28px; width:100%; max-width:640px; animation:pop .25s; }
+        @keyframes pop { from { transform:translateY(24px); opacity:0; } to { transform:none; opacity:1; } }
+        .modal-box h3 { margin-bottom:6px; font-size:1.1rem; }
+        .modal-close-row { display:flex; justify-content:flex-end; }
+        .modal-box label { font-weight:700; font-size:0.83rem; display:block; margin-top:13px; color:#3a4550; }
+        .modal-box input, .modal-box select, .modal-box textarea { width:100%; padding:12px 14px; margin-top:6px; border-radius:12px; border:1px solid #e4e7eb; background:#fafafa; font-size:0.92rem; font-family:inherit; }
+        .modal-box input:focus, .modal-box textarea:focus, .modal-box select:focus { border-color:var(--gold); background:#fff; outline:none; }
+        .modal-2col { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+        @media(max-width:560px){ .modal-2col { grid-template-columns:1fr; } }
+        .hint { font-size:0.72rem; color:#8a8e9b; font-weight:600; margin-top:4px; }
+        .modal-actions { display:flex; gap:10px; margin-top:26px; }
+        .modal-actions .btn { flex:1; justify-content:center; }
+
+        /* ---------- جدول الحسابات ---------- */
+        .accounts-list { display:flex; flex-direction:column; gap:12px; }
+        .account-row { background:#fff; border-radius:18px; padding:16px 20px; display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; box-shadow:0 4px 12px rgba(0,0,0,0.04); }
+        .account-info { display:flex; align-items:center; gap:13px; min-width:0; }
+        .account-info .meta { font-size:0.72rem; color:#8a8e9b; font-weight:700; direction:ltr; }
+        .role-badge { padding:4px 12px; border-radius:50px; font-size:0.7rem; font-weight:800; }
+        .role-owner { background:#fdf3e0; color:#8c6d31; }
+        .role-manager { background:#e8f1fb; color:#2471a3; }
+        .account-actions { display:flex; gap:8px; flex-wrap:wrap; }
+
+        /* ---------- استيراد / ترحيل ---------- */
+        .panel { background:#fff; border-radius:22px; padding:26px; box-shadow:0 6px 18px rgba(0,0,0,0.05); margin-bottom:22px; }
+        .panel h3 { font-size:1.05rem; margin-bottom:14px; }
+        .import-area { width:100%; min-height:220px; border:2px dashed #cbd5e0; border-radius:16px; padding:14px; font-family:'Cairo',sans-serif; font-size:0.85rem; background:#fafbfc; direction:ltr; text-align:left; resize:vertical; }
+        .file-row { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:14px 0; }
+        .file-row input[type=file] { display:none; }
+        .summary-box { border-radius:16px; padding:16px 18px; margin-top:16px; font-size:0.85rem; font-weight:600; line-height:1.9; display:none; }
+        .summary-ok { background:#e6f6ee; color:#0b5e37; display:block; }
+        .summary-err { background:#fdeaea; color:#8f2717; display:block; }
+        .stats-line { display:flex; gap:20px; flex-wrap:wrap; margin-top:10px; font-weight:800; color:var(--dark); }
+        .stats-line span b { color:var(--gold); font-size:1.1rem; margin-left:4px; }
+        .warn-box { background:#fff8e6; color:#8c6d31; border-radius:12px; padding:10px 14px; margin-top:10px; font-size:0.78rem; font-weight:700; display:none; }
+
+        /* ---------- شاشة إدارة مطعم ---------- */
+        #view-manage { display:none; }
+        .manage-head { display:flex; align-items:center; gap:16px; flex-wrap:wrap; margin-bottom:22px; }
+        .manage-head img { width:64px; height:64px; border-radius:18px; object-fit:cover; background:#eee; }
+        .manage-title { flex:1; min-width:200px; }
+        .manage-title h2 { font-size:1.2rem; }
+        .manage-title .link-line { display:flex; align-items:center; gap:10px; margin-top:7px; }
+        .manage-title .link-line span { font-size:0.75rem; color:#8a8e9b; font-weight:700; direction:ltr; word-break:break-all; }
+
+        .qr-canvas-wrap { text-align:center; padding:10px; }
+        .qr-canvas-wrap canvas { max-width:100%; border-radius:14px; }
+
+        .empty-state { text-align:center; color:#9aa3b0; padding:50px 20px; font-weight:700; }
+        .empty-state i { font-size:2.4rem; display:block; margin-bottom:12px; opacity:.5; }
+
+        .loading-line { text-align:center; padding:40px; color:#8a8e9b; font-weight:700; }
+    
+        /* ============ UI Enhancements v2 ============ */
+        body { animation: pageFadeV2 .45s ease-out; }
+        @keyframes pageFadeV2 { from { opacity: 0; } to { opacity: 1; } }
+        .rp-btn { position: relative; overflow: hidden !important; }
+        .rp-btn .rp-ink { position: absolute; border-radius: 50%; transform: scale(0); animation: rp-anim .65s ease-out; pointer-events: none; z-index: 2; }
+        @keyframes rp-anim { to { transform: scale(4); opacity: 0; } }
+        @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+
+        .tenants-grid .loading-line { background: linear-gradient(90deg,#f0f0f0 25%,#e8e8e8 50%,#f0f0f0 75%); background-size: 200% 100%; animation: shimmerV2 1.5s infinite; color: transparent; border-radius: 16px; padding: 40px; }
+        @keyframes shimmerV2 { 0% { background-position: -200% 0; } 100% { background-position: 200% 0; } }
+        .tenant-card { transition: transform .35s cubic-bezier(.34,1.56,.64,1), box-shadow .3s ease; }
+        .tenant-card:hover { transform: translateY(-4px); box-shadow: 0 16px 34px rgba(0,0,0,0.09); }
+        .tab-btn { transition: background .3s ease, color .3s ease, transform .2s ease; }
+        .tab-btn:active { transform: scale(.96); }
+        .tab-btn.active { box-shadow: 0 6px 18px rgba(30,39,46,.18); }
+        .modal-box { animation: modalSpringV2 .5s cubic-bezier(.34,1.4,.4,1); }
+        @keyframes modalSpringV2 { from { transform: translateY(30px) scale(.96); opacity: 0; } to { transform: none; opacity: 1; } }
+        .account-row { transition: transform .25s ease, box-shadow .25s ease; }
+        .account-row:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(0,0,0,0.06); }
+        .btn { transition: filter .2s ease, transform .15s ease; }
+        .btn:active { transform: scale(.97); }
+        /* ============ End v2 ============ */
+
+        /* ============ UI Enhancements v3 ============ */
+        .admin-stats-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 20px; }
+        .admin-stat-card { background: #fff; border-radius: 18px; padding: 18px 20px; box-shadow: 0 4px 14px rgba(0,0,0,0.05); display: flex; align-items: center; gap: 14px; transition: transform .3s cubic-bezier(.34,1.56,.64,1), box-shadow .3s ease; }
+        .admin-stat-card:hover { transform: translateY(-3px); box-shadow: 0 12px 26px rgba(0,0,0,0.08); }
+        .admin-stat-icon { width: 46px; height: 46px; border-radius: 14px; display: flex; align-items: center; justify-content: center; font-size: 1.15rem; color: #fff; flex-shrink: 0; }
+        .admin-stat-icon.s-total { background: linear-gradient(135deg, #b38f4f, #8c6d31); }
+        .admin-stat-icon.s-on { background: linear-gradient(135deg, #10b981, #008450); }
+        .admin-stat-icon.s-off { background: linear-gradient(135deg, #ef4444, #c0392b); }
+        .admin-stat-text b { display: block; font-size: 1.5rem; color: #1e272e; line-height: 1; font-weight: 900; }
+        .admin-stat-text span { font-size: .72rem; color: #8a8e9b; font-weight: 700; }
+        .admin-search-wrap { position: relative; margin-bottom: 18px; }
+        .admin-search-input { width: 100%; padding: 13px 44px; border-radius: 14px; border: 2px solid transparent; background: #fff; font-family: inherit; font-size: .9rem; font-weight: 600; box-shadow: 0 4px 12px rgba(0,0,0,0.04); transition: all .25s ease; }
+        .admin-search-input:focus { outline: none; border-color: var(--gold); box-shadow: 0 6px 20px rgba(179,143,79,0.15); }
+        .admin-search-icon { position: absolute; right: 16px; top: 50%; transform: translateY(-50%); color: #b5b8c4; pointer-events: none; }
+        .tenant-card.hide-by-search { display: none; }
+        .confetti-piece { position: fixed; top: -12px; pointer-events: none; z-index: 99999; border-radius: 2px; will-change: transform, opacity; }
+        @media (max-width: 560px) { .admin-stats-bar { grid-template-columns: 1fr; } }
+        .product-badge{display:inline-block;padding:2px 8px;border-radius:50px;font-size:0.6rem;font-weight:800;color:#fff;margin-right:6px;vertical-align:middle;}
+.product-badge.badge-new{background:linear-gradient(135deg,#10b981,#008450);}
+.product-badge.badge-featured{background:linear-gradient(135deg,#f59e0b,#d97706);}
+.product-badge.badge-bestseller{background:linear-gradient(135deg,#ef4444,#b91c1c);}
+/* ============ V7 Dashboard ============ */
+.dash-panel{background:#fff;border-radius:22px;padding:26px;box-shadow:0 6px 18px rgba(0,0,0,0.05);margin-bottom:22px;}
+.dash-panel h3{font-size:1.05rem;margin-bottom:16px;display:flex;align-items:center;gap:8px;}
+.dash-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px;}
+.dash-card{background:linear-gradient(135deg,#fafbfc,#f1f2f6);border-radius:16px;padding:18px;text-align:center;}
+.dash-card .num{font-size:2rem;font-weight:900;color:#b38f4f;line-height:1;}
+.dash-card .lbl{font-size:.75rem;color:#6a7280;font-weight:700;margin-top:6px;}
+.dash-card.d-total .num{color:#1e272e;}
+.dash-card.d-active .num{color:#008450;}
+.dash-card.d-inactive .num{color:#e74c3c;}
+.dash-card.d-cats .num{color:#3498db;}
+.dash-card.d-prods .num{color:#8b5cf6;}
+.dash-card.d-badge .num{color:#f59e0b;}
+.dash-top-list{list-style:none;padding:0;margin:10px 0 0;}
+.dash-top-list li{display:flex;align-items:center;gap:12px;padding:11px 14px;background:#fafbfc;border-radius:12px;margin-bottom:8px;font-size:.85rem;font-weight:600;}
+.dash-top-list .medal{width:26px;height:26px;border-radius:50%;background:linear-gradient(135deg,#b38f4f,#8c6d31);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:.75rem;flex-shrink:0;}
+.dash-top-list .medal.m1{background:linear-gradient(135deg,#f59e0b,#d97706);}
+.dash-top-list .medal.m2{background:linear-gradient(135deg,#94a3b8,#64748b);}
+.dash-top-list .medal.m3{background:linear-gradient(135deg,#b45309,#92400e);}
+.dash-top-list .count{margin-right:auto;color:#8a8e9b;font-size:.78rem;}
+/* ============ End V7 ============ */
+
+        /* ============ UI Enhancements v4 — Dark Mode ============ */
+        html[data-theme="dark"] body { background: #0f1216; color: #e8eaed; }
+        html[data-theme="dark"] .topbar { background: #1a1f26; }
+        html[data-theme="dark"] .tabs-bar { background: #16191f; box-shadow: 0 2px 10px rgba(0,0,0,0.3); }
+        html[data-theme="dark"] .tab-btn { background: #242930; color: #b5b8c4; }
+        html[data-theme="dark"] .tab-btn.active { background: var(--gold); color: #1a1f26; }
+        html[data-theme="dark"] .panel,
+        html[data-theme="dark"] .tenant-card,
+        html[data-theme="dark"] .account-row,
+        html[data-theme="dark"] .modal-box,
+        html[data-theme="dark"] .login-card,
+        html[data-theme="dark"] .admin-stat-card { background: #1c2128; color: #e8eaed; }
+        html[data-theme="dark"] .tenant-head h3,
+        html[data-theme="dark"] .account-info div,
+        html[data-theme="dark"] .page-title h2,
+        html[data-theme="dark"] .panel h3 { color: #e8eaed; }
+        html[data-theme="dark"] .sub,
+        html[data-theme="dark"] .hint,
+        html[data-theme="dark"] .account-info .meta { color: #8a929e; }
+        html[data-theme="dark"] .modal-box input,
+        html[data-theme="dark"] .modal-box select,
+        html[data-theme="dark"] .modal-box textarea,
+        html[data-theme="dark"] .import-area,
+        html[data-theme="dark"] .admin-search-input,
+        html[data-theme="dark"] .login-card input,
+        html[data-theme="dark"] .pass-form input { background: #242930; color: #e8eaed; border-color: #333a44; }
+        html[data-theme="dark"] .btn-ghost { background: #242930; color: #e8eaed; }
+        html[data-theme="dark"] .empty-state { color: #6b7280; }
+        html[data-theme="dark"] .loading-line { background: linear-gradient(90deg,#242930 25%,#2f3640 50%,#242930 75%); background-size: 200% 100%; color: transparent; }
+        html[data-theme="dark"] .tenants-grid .loading-line { background: linear-gradient(90deg,#242930 25%,#2f3640 50%,#242930 75%); background-size: 200% 100%; }
+        html[data-theme="dark"] .admin-stat-text b { color: #e8eaed; }
+        html[data-theme="dark"] .summary-ok { background: #0f2f20; color: #6ee7b7; }
+        html[data-theme="dark"] .summary-err { background: #2f1417; color: #fca5a5; }
+        html[data-theme="dark"] .warn-box { background: #2a2318; color: #fbbf24; }
+        #adminThemeToggle { background: rgba(255,255,255,0.12); color: #fff; border: none; padding: 9px 14px; border-radius: 11px; font-weight: 700; cursor: pointer; font-family: inherit; font-size: .8rem; display: inline-flex; align-items: center; gap: 6px; transition: background .2s; }
+        #adminThemeToggle:hover { background: rgba(255,255,255,0.2); }
+        #adminThemeToggle i { transition: transform .5s cubic-bezier(.34,1.56,.64,1); }
+        #adminThemeToggle.spin i { transform: rotate(360deg); }
+        /* ============ End v4 ============ */
+</style>
+</head>
+<body>
+
+<!-- ============ شاشة تسجيل الدخول ============ -->
+<div id="view-login">
+    <div class="login-card" id="tpl-slot">
+        <div id="loginForm">
+            <div class="login-logo"><i class="fa-solid fa-code"></i></div>
+            <h1>لوحة المطور</h1>
+            <p class="sub">أدخل بيانات حساب المالك للوصول إلى إدارة المنصة</p>
+            <label>البريد الإلكتروني</label>
+            <input type="email" id="loginEmail" dir="ltr" placeholder="owner@example.com">
+            <label>كلمة المرور</label>
+            <input type="password" id="loginPass" dir="ltr" placeholder="••••••••">
+            <div class="login-err" id="loginErr"></div>
+            <button class="btn" id="btnLogin" style="margin-top:24px;">تسجيل الدخول</button>
+            <p class="sub" style="margin-top:18px;">
+                <a href="#" id="forgotOpen" style="color:var(--gold);font-weight:800;">نسيت كلمة المرور؟</a>
+                &nbsp;•&nbsp;
+                <a href="/setup/" style="color:var(--gold);font-weight:800;">الإعداد الأول</a>
+            </p>
+        </div>
+    </div>
+</div>
+
+<script id="tpl-forgot" type="text/html">
+    <div class="login-card">
+        <div class="login-logo"><i class="fa-solid fa-key"></i></div>
+        <h1>استعادة كلمة المرور</h1>
+        <p class="sub">أدخل بريد حساب المالك وسنرسل رابط التغيير</p>
+        <label>البريد الإلكتروني</label>
+        <input type="email" id="forgotEmail" dir="ltr" placeholder="owner@example.com">
+        <div class="login-err" id="forgotErr"></div>
+        <button class="btn" id="btnForgotSend" style="margin-top:24px;">إرسال رابط الاستعادة</button>
+        <button class="btn" id="btnForgotBack" style="margin-top:10px;background:#edf2f7;color:#1e272e;">عودة لتسجيل الدخول</button>
+    </div>
+</script>
+
+<!-- ============ اللوحة ============ -->
+<div id="view-app">
+
+    <div class="topbar">
+        <div class="brand"><div class="brand-badge"><i class="fa-solid fa-utensils"></i></div> Lamsa Menu — لوحة المطور</div>
+        <div class="topbar-user">
+            <span id="whoami"></span>
+            <!-- FIX-M2-NOTIF -->
+            <button class="logout-btn" id="notifBtn" title="الإشعارات" style="position:relative;">
+                <i class="fa-solid fa-bell"></i>
+                <span id="notifBadge" style="display:none; position:absolute; top:-6px; right:-6px; background:#e74c3c; color:#fff; border-radius:50px; min-width:18px; height:18px; line-height:18px; text-align:center; font-size:0.65rem; font-weight:800; padding:0 4px;">0</span>
+            </button>
+            <button class="logout-btn" id="btnLogout"><i class="fa-solid fa-right-from-bracket"></i> خروج</button>
+        </div>
+        <div id="notifPanel" style="display:none; position:fixed; top:70px; left:20px; right:20px; max-width:420px; margin:0 auto; background:#fff; border-radius:18px; box-shadow:0 20px 60px rgba(0,0,0,0.22); z-index:2000; max-height:70vh; overflow-y:auto; direction:rtl;">
+            <div style="padding:14px 18px; border-bottom:1px solid #eef0f3; display:flex; justify-content:space-between; align-items:center;">
+                <b>الإشعارات</b>
+                <button id="notifClear" style="background:none; border:none; color:#e74c3c; font-weight:700; cursor:pointer; font-family:inherit;">مسح الكل</button>
+            </div>
+            <div id="notifList" style="padding:8px 0;"></div>
+        </div>
+    </div>
+
+    <div class="tabs-bar" id="tabsBar">
+        <button class="tab-btn active" data-tab="restaurants"><i class="fa-solid fa-store"></i> المطاعم والكافيهات</button>
+        <button class="tab-btn" data-tab="dashboard"><i class="fa-solid fa-chart-line"></i> Dashboard</button>
+        <button class="tab-btn" data-tab="accounts"><i class="fa-solid fa-users-gear"></i> الحسابات</button>
+        <button class="tab-btn" data-tab="import"><i class="fa-solid fa-file-import"></i> استيراد مطعم (JSON)</button>
+        <button class="tab-btn" data-tab="migrate"><i class="fa-solid fa-boxes-packing"></i> ترحيل الموقع القديم</button>
+    </div>
+
+    <div class="wrap">
+
+        <!-- ===== تبويب المطاعم ===== -->
+        <section id="tab-restaurants">
+            <div class="page-title">
+                <div>
+                    <h2>المطاعم والكافيهات</h2>
+                    <div class="sub">كل مطعم يحصل على منيو مستقل ورابط خاص — تحكم كامل بالبيانات والأسعار</div>
+                </div>
+                <button class="btn btn-gold" id="btnAddTenant"><i class="fa-solid fa-plus"></i> إضافة مطعم</button>
+            </div>
+            <div class="admin-stats-bar" id="adminStatsBar">
+                <div class="admin-stat-card">
+                    <div class="admin-stat-icon s-total"><i class="fa-solid fa-store"></i></div>
+                    <div class="admin-stat-text"><b id="statTotal">0</b><span>إجمالي المطاعم</span></div>
+                </div>
+                <div class="admin-stat-card">
+                    <div class="admin-stat-icon s-on"><i class="fa-solid fa-circle-check"></i></div>
+                    <div class="admin-stat-text"><b id="statActive">0</b><span>مفعّلة</span></div>
+                </div>
+                <div class="admin-stat-card">
+                    <div class="admin-stat-icon s-off"><i class="fa-solid fa-circle-pause"></i></div>
+                    <div class="admin-stat-text"><b id="statInactive">0</b><span>متوقفة</span></div>
+                </div>
+            </div>
+            <div class="admin-search-wrap">
+                <input type="text" class="admin-search-input" id="adminTenantSearch" placeholder="ابحث باسم المطعم أو الرابط...">
+                <i class="fa-solid fa-magnifying-glass admin-search-icon"></i>
+            </div>
+            <div class="tenants-grid" id="tenantsGrid"><div class="loading-line">جاري التحميل...</div></div>
+        </section>
+
+        <!-- ===== تبويب Dashboard ===== -->
+        <section id="tab-dashboard" style="display:none;">
+            <div class="page-title">
+                <div>
+                    <h2>لوحة الإحصائيات</h2>
+                    <div class="sub">نظرة شاملة على أداء المنصة</div>
+                </div>
+                <button class="btn btn-ghost" id="btnRefreshDash"><i class="fa-solid fa-rotate"></i> تحديث</button>
+            </div>
+            <div class="dash-panel">
+                <h3><i class="fa-solid fa-chart-pie" style="color:var(--gold);"></i> الإحصائيات العامة</h3>
+                <div class="dash-grid">
+                    <div class="dash-card d-total"><div class="num" id="dashTotalTenants">—</div><div class="lbl">إجمالي المطاعم</div></div>
+                    <div class="dash-card d-active"><div class="num" id="dashActiveTenants">—</div><div class="lbl">مطاعم مفعّلة</div></div>
+                    <div class="dash-card d-inactive"><div class="num" id="dashInactiveTenants">—</div><div class="lbl">مطاعم موقوفة</div></div>
+                    <div class="dash-card d-cats"><div class="num" id="dashTotalCats">—</div><div class="lbl">إجمالي الأقسام</div></div>
+                    <div class="dash-card d-prods"><div class="num" id="dashTotalProds">—</div><div class="lbl">إجمالي الأصناف</div></div>
+                    <div class="dash-card d-badge"><div class="num" id="dashTotalBadges">—</div><div class="lbl">أصناف مميزة</div></div>
+                </div>
+            </div>
+            <div class="dash-panel">
+                <h3><i class="fa-solid fa-trophy" style="color:var(--gold);"></i> الأقسام الأكثر أصنافاً</h3>
+                <ul class="dash-top-list" id="dashTopCats"><li style="color:#8a8e9b;">جاري التحميل...</li></ul>
+            </div>
+            <div class="dash-panel">
+                <h3><i class="fa-solid fa-store" style="color:var(--gold);"></i> المطاعم الأكثر أصنافاً</h3>
+                <ul class="dash-top-list" id="dashTopTenants"><li style="color:#8a8e9b;">جاري التحميل...</li></ul>
+            </div>
+        </section>
+
+        <!-- ===== تبويب الحسابات ===== -->
+        <section id="tab-accounts" style="display:none;">
+            <div class="page-title">
+                <div>
+                    <h2>حسابات المستخدمين</h2>
+                    <div class="sub">أنت وحدك من ينشئ الحسابات — لا يمكن لأي مدير مطعم إنشاء حساب بنفسه</div>
+                </div>
+            </div>
+
+            <div class="panel">
+                <h3><i class="fa-solid fa-user-plus"></i> إنشاء حساب جديد</h3>
+                <div class="modal-2col">
+                    <div>
+                        <label>اسم صاحب الحساب</label>
+                        <input type="text" id="accName" placeholder="مثال: أبو محمد">
+                    </div>
+                    <div>
+                        <label>البريد الإلكتروني (يُستخدم لتسجيل الدخول) *</label>
+                        <input type="email" id="accEmail" dir="ltr" placeholder="manager@example.com">
+                    </div>
+                    <div>
+                        <label>كلمة المرور *</label>
+                        <input type="password" id="accPass" dir="ltr" placeholder="8 أحرف على الأقل">
+                    </div>
+                    <div>
+                        <label>نوع الحساب</label>
+                        <select id="accRole">
+                            <option value="manager">مدير مطعم (صلاحيات مطعمه فقط)</option>
+                            <option value="owner">مطور / مالك (صلاحيات كاملة ⚠️)</option>
+                        </select>
+                    </div>
+                    <div style="grid-column:1/-1;">
+                        <label>المطعم المسند (لمدير المطعم)</label>
+                        <select id="accTenant"></select>
+                    </div>
+                </div>
+                <div class="modal-actions">
+                    <button class="btn btn-green" id="btnCreateAccount"><i class="fa-solid fa-check"></i> إنشاء الحساب</button>
+                </div>
+                <div class="warn-box" id="pendingAssignBox">
+                    ⚠️ تم إنشاء حساب المصادقة لكن فشل إسناده. <button class="btn btn-sm btn-gold" id="btnRetryAssign">إعادة محاولة الإسناد</button>
+                </div>
+            </div>
+
+            <div class="accounts-list" id="accountsList"><div class="loading-line">جاري التحميل...</div></div>
+        </section>
+
+        <!-- ===== تبويب استيراد JSON ===== -->
+        <section id="tab-import" style="display:none;">
+            <div class="page-title">
+                <div>
+                    <h2>استيراد مطعم كامل بملف JSON</h2>
+                    <div class="sub">ارفع بيانات المطعم كاملة (معلومات + أقسام + أصناف + أسعار) بضغطة واحدة</div>
+                </div>
+                <button class="btn btn-ghost" id="btnDownloadTemplate"><i class="fa-solid fa-download"></i> تحميل القالب الجاهز</button>
+            </div>
+
+            <div class="panel">
+                <h3>1 — اختر ملف JSON أو الصق المحتوى</h3>
+                <div class="file-row">
+                    <label class="btn btn-dark btn-sm" style="cursor:pointer;"><i class="fa-solid fa-folder-open"></i> اختيار ملف
+                        <input type="file" id="importFile" accept=".json,application/json">
+                    </label>
+                    <span class="hint">أو الصق محتوى JSON مباشرة في المربع أدناه</span>
+                </div>
+                <textarea class="import-area" id="importText" spellcheck="false" placeholder='{ "slug": "my-restaurant", "name": "مطعمك", "whatsapp": "9725XXXXXXXX", "categories": [ ... ] }'></textarea>
+                <div class="modal-actions">
+                    <button class="btn btn-blue" id="btnAnalyze"><i class="fa-solid fa-magnifying-glass"></i> فحص وتحليل</button>
+                    <button class="btn btn-green" id="btnExecuteImport" style="display:none;"><i class="fa-solid fa-cloud-arrow-up"></i> تنفيذ الاستيراد</button>
+                </div>
+                <div class="summary-box" id="importSummary"></div>
+                <div class="warn-box" id="overwriteBox">
+                    ⚠️ يوجد مطعم بنفس الرابط المختصر — الاستيراد سيحذف منيو المطعم الحالي ويستبدله ببيانات الملف.
+                    <label style="display:flex;align-items:center;gap:8px;margin-top:8px;cursor:pointer;font-weight:800;color:#8c6d31;">
+                        <input type="checkbox" id="confirmOverwrite" style="width:18px;height:18px;accent-color:#e74c3c;"> نعم، أوافق على الاستبدال الكامل
+                    </label>
+                </div>
+            </div>
+            <div class="panel" style="background:#fdf8ef;">
+                <h3 style="color:#8c6d31;"><i class="fa-solid fa-book-open"></i> دليل التنسيق</h3>
+                <div class="hint" style="font-size:0.8rem;line-height:2;">
+                    يوجد دليل كامل مع أمثلة في ملف <b>README.md</b> وقالب جاهز بزر «تحميل القالب» أعلاه.
+                    أهم القواعد: <b>slug</b> حروف إنجليزية صغيرة فقط (يصبح رابط /r/slug)، <b>whatsapp</b> بصيغة دولية أرقام فقط،
+                    كل قسم يحتوي <b>name</b> و <b>products</b>، وكل صنف يحتوي <b>name</b> و <b>price</b>
+                    (رقم واحد أو كائن <b>{"S":..,"M":..,"L":..}</b> للأحجام)، والإضافة الاختيارية عبر <b>"extra": {"name":..,"price":..}</b>.
+                </div>
+            </div>
+        </section>
+
+        <!-- ===== تبويب الترحيل ===== -->
+        <section id="tab-migrate" style="display:none;">
+            <div class="page-title">
+                <div>
+                    <h2>ترحيل بيانات الموقع القديم</h2>
+                    <div class="sub">ينسخ الأقسام والأصناف من النسخة القديمة (قبل تحويل المنصة إلى SaaS) إلى مطعم جديد</div>
+                </div>
+            </div>
+            <div class="panel">
+                <h3><i class="fa-solid fa-boxes-packing"></i> بيانات المطعم الوجهة</h3>
+                <div class="modal-2col">
+                    <div><label>اسم المطعم</label><input type="text" id="migName" value="مطعم وكافيه الرونق"></div>
+                    <div><label>الرابط المختصر</label><input type="text" id="migSlug" dir="ltr" value="al-rawnaq"></div>
+                    <div><label>الجملة الترحيبية</label><input type="text" id="migTagline" value="أهلاً بك في عالم الضيافة الفاخرة"></div>
+                    <div><label>رمز العملة</label><input type="text" id="migCurrency" value="₪"></div>
+                    <div><label>رقم الواتساب</label><input type="text" id="migWhatsapp" dir="ltr" value="972569665050"></div>
+                    <div><label>رقم الهاتف</label><input type="text" id="migPhone" dir="ltr" value="0599080101"></div>
+                    <div style="grid-column:1/-1;"><label>العنوان</label><input type="text" id="migAddress" value="عين سارة، عمارة زغير، الطابق التاسع"></div>
+                    <div style="grid-column:1/-1;"><label>رابط خرائط جوجل</label><input type="text" id="migMaps" dir="ltr" value="https://maps.app.goo.gl/yhXNgeW9Qnksundy6"></div>
+                    <div style="grid-column:1/-1;"><label>رابط فيسبوك</label><input type="text" id="migFacebook" dir="ltr" value="https://www.facebook.com/AlRauwnaq.Resturant/"></div>
+                    <div style="grid-column:1/-1;"><label>رابط الشعار</label><input type="text" id="migLogo" dir="ltr" value="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRMYcP7xpCJculsZvtGlvk-MmKKr_dhE60ukQ&s"></div>
+                </div>
+                <div class="modal-actions">
+                    <button class="btn btn-gold" id="btnMigrate"><i class="fa-solid fa-boxes-packing"></i> بدء الترحيل</button>
+                </div>
+                <div class="summary-box" id="migrateSummary"></div>
+            </div>
+            <div class="panel" style="background:#eef7f1;">
+                <div class="hint" style="font-size:0.8rem;line-height:2;">
+                    ℹ️ الترحيل يقرأ المجموعات القديمة <b>categories</b> و<b>products</b> من قاعدة البيانات (تبقى كما هي دون مسح) وينشئ نسخة منها
+                    داخل مطعم جديد ببنية المنصة. القيم أعلاه مملوءة مسبقاً ببيانات الموقع القديم — عدّلها إن أردت.
+                </div>
+            </div>
+        </section>
+
+        <!-- ===== شاشة إدارة مطعم واحد ===== -->
+        <section id="view-manage" style="display:none;">
+            <button class="btn btn-ghost btn-sm" id="btnBackToList"><i class="fa-solid fa-arrow-right"></i> عودة لقائمة المطاعم</button>
+            <div class="manage-head" style="margin-top:18px;">
+                <img id="manageLogo" src="" alt="">
+                <div class="manage-title">
+                    <h2 id="manageName"></h2>
+                    <div class="link-line">
+                        <span id="manageLink"></span>
+                        <button class="btn btn-sm btn-ghost" id="btnCopyManageLink"><i class="fa-solid fa-copy"></i> نسخ</button>
+                        <button class="btn btn-sm btn-ghost" id="btnManageQr"><i class="fa-solid fa-qrcode"></i> QR</button>
+                        <button class="btn btn-sm btn-ghost" id="btnExportTenant"><i class="fa-solid fa-file-export"></i> تصدير JSON</button>
+                        <!-- FIX-M2-CSVBTN -->
+                        <button class="btn btn-sm btn-ghost" id="btnExportCsv"><i class="fa-solid fa-file-csv"></i> تصدير CSV</button>
+                        <!-- FIX-M2-IFRAME -->
+                        <button class="btn btn-sm btn-ghost" id="btnTogglePreview"><i class="fa-solid fa-mobile-screen-button"></i> معاينة حية</button>
+                        <a id="manageOpen" href="#" target="_blank" class="btn btn-sm btn-ghost"><i class="fa-solid fa-up-right-from-square"></i> فتح</a>
+                    </div>
+                </div>
+            </div>
+            <div id="tenantInfoMount"></div>
+            <div id="menuMount"></div>
+            <div id="previewMount" style="display:none; margin-bottom:24px;">
+                <div class="panel" style="background:#f7f4ee;">
+                    <h3><i class="fa-solid fa-mobile-screen-button" style="color:var(--gold);"></i> معاينة حية للمنيو <span style="font-size:0.75rem;color:#8a8e9b;font-weight:600;">— تُحدّث بعد كل تعديل</span></h3>
+                    <div style="max-width:400px; margin:14px auto 0; border:12px solid #1e272e; border-radius:34px; overflow:hidden; box-shadow:0 22px 55px rgba(0,0,0,0.28); background:#000;">
+                        <iframe id="previewFrame" src="" style="width:100%; height:640px; border:0; display:block; background:#fff;"></iframe>
+                    </div>
+                    <div style="text-align:center; margin-top:14px;">
+                        <button class="btn btn-sm btn-ghost" id="btnRefreshPreview"><i class="fa-solid fa-rotate"></i> تحديث المعاينة</button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+    </div>
+</div>
+
+<!-- ============ نافذة إضافة مطعم ============ -->
+<div class="modal-overlay" id="tenantModal">
+    <div class="modal-box">
+        <div class="modal-close-row"><button class="btn btn-sm btn-ghost" id="tenantModalClose"><i class="fa-solid fa-xmark"></i></button></div>
+        <h3 id="tenantModalTitle"><i class="fa-solid fa-store"></i> إضافة مطعم جديد</h3>
+        <div class="hint">الحقول المميزة بعلامة * إلزامية</div>
+        <div class="modal-2col">
+            <div><label>اسم المطعم *</label><input type="text" id="tName" placeholder="مطعم وكافيه الرونق"></div>
+            <div><label>الرابط المختصر (إنجليزي) *</label><input type="text" id="tSlug" dir="ltr" placeholder="al-rawnaq">
+                <div class="hint">رابط المنيو سيكون: <b dir="ltr">/r/<span id="slugPreview">...</span></b></div>
+            </div>
+            <div style="grid-column:1/-1;"><label>الجملة الترحيبية</label><input type="text" id="tTagline" placeholder="أهلاً بك في عالم الضيافة الفاخرة"></div>
+            <div style="grid-column:1/-1;"><label>رابط الشعار</label><input type="text" id="tLogo" dir="ltr" placeholder="https://..."></div>
+            <div><label>رمز العملة</label><select id="tCurrency"><option>₪</option><option>$</option><option>€</option><option>JD</option><option>SAR</option><option>AED</option><option>TRY</option></select></div>
+            <div><label>رقم الواتساب (دولي) *</label><input type="text" id="tWhatsapp" dir="ltr" placeholder="972569665050"></div>
+            <div><label>رقم الهاتف</label><input type="text" id="tPhone" dir="ltr" placeholder="0599080101"></div>
+            <div><label>رابط خرائط جوجل</label><input type="text" id="tMaps" dir="ltr" placeholder="https://maps.app.goo.gl/..."></div>
+            <div style="grid-column:1/-1;"><label>العنوان</label><input type="text" id="tAddress" placeholder="المدينة، الحي، الشارع"></div>
+            <div><label>رابط انستغرام</label><input type="text" id="tInstagram" dir="ltr" placeholder="https://instagram.com/..."></div>
+            <div><label>رابط فيسبوك</label><input type="text" id="tFacebook" dir="ltr" placeholder="https://facebook.com/..."></div>
+            <div><label>رابط تيك توك</label><input type="text" id="tTiktok" dir="ltr" placeholder="https://tiktok.com/@..."></div>
+            <div><label>رابط تيليجرام</label><input type="text" id="tTelegram" dir="ltr" placeholder="https://t.me/..."></div>
+            <div><label>رابط سناب شات</label><input type="text" id="tSnapchat" dir="ltr" placeholder="https://snapchat.com/add/..."></div>
+            <div><label>صورة غلاف الهيدر</label><input type="text" id="tHeaderImg" dir="ltr" placeholder="https://..."></div>
+        </div>
+        <div class="modal-actions">
+            <button class="btn btn-green" id="btnSaveTenant"><i class="fa-solid fa-check"></i> حفظ المطعم</button>
+        </div>
+    </div>
+</div>
+
+<!-- ============ نافذة QR ============ -->
+<div class="modal-overlay" id="qrModal">
+    <div class="modal-box" style="max-width:340px;">
+        <div class="modal-close-row"><button class="btn btn-sm btn-ghost" id="qrModalClose"><i class="fa-solid fa-xmark"></i></button></div>
+        <h3 style="text-align:center;"><i class="fa-solid fa-qrcode"></i> رمز QR للمنيو</h3>
+        <div class="qr-canvas-wrap"><canvas id="qrCanvas"></canvas></div>
+        <div class="hint" style="text-align:center;" id="qrLinkLabel"></div>
+    </div>
+</div>
+
+<script type="module">
+    import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-app.js";
+    import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, createUserWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-auth.js";
+    import {
+        getFirestore, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, writeBatch, query, where, serverTimestamp
+    } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-firestore.js";
+    import { firebaseConfig } from "../js/firebase-config.js?v=2";
+    import { toast, copyText, esc, isValidSlug, renderQr, downloadProductsCsv } from "../js/ui-utils.js?v=2";
+    import {
+        emptyTenant, TENANT_FIELDS, validateTenant, parseImportPayload,
+        saveTenantToDb, saveMenuToDb, createMenuEditor, createTenantInfoEditor, loadMenuFromDb, tenantToJson
+    } from "../js/tenant-editor.js?v=2";
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    const $ = (id) => document.getElementById(id);
+    const publicBase = () => location.origin;
+
+    // بيانات مؤقتة للحساب المعلّق (أنشئت مصادقته وفشل الإسناد)
+    let pendingAssign = null;
+
+    // ================== المصادقة ==================
+    onAuthStateChanged(auth, async (user) => {
+        if (!user) { $('view-login').style.display = 'flex'; $('view-app').style.display = 'none'; return; }
+        try {
+            const snap = await getDoc(doc(db, "users", user.uid));
+            const u = snap.data();
+            if (snap.exists() && u.role === 'owner' && u.active !== false) {
+                $('whoami').textContent = (u.name || 'المالك') + ' — ' + user.email;
+                $('view-login').style.display = 'none';
+                $('view-app').style.display = 'block';
+                await loadTenants();
+                loadAccounts();
+            } else {
+                await signOut(auth);
+                $('view-login').style.display = 'flex';
+                showLoginError('هذا الحساب لا يملك صلاحيات المالك.');
+            }
+        } catch (err) {
+            await signOut(auth).catch(() => {});
+            showLoginError('تعذر التحقق من صلاحيات الحساب: ' + err.message);
+        }
+    });
+
+    function showLoginError(msg) {
+        const el = $('loginErr');
+        el.textContent = msg;
+        el.style.display = 'block';
+    }
+
+    $('btnLogin').addEventListener('click', async () => {
+        $('loginErr').style.display = 'none';
+        const email = $('loginEmail').value.trim();
+        const pass = $('loginPass').value;
+        if (!email || !pass) return showLoginError('أدخل البريد وكلمة المرور.');
+        try {
+            await signInWithEmailAndPassword(auth, email, pass);
+        } catch (err) {
+            const map = {
+                'auth/invalid-email': 'صيغة البريد غير صحيحة.',
+                'auth/user-not-found': 'لا يوجد حساب بهذا البريد.',
+                'auth/wrong-password': 'كلمة المرور غير صحيحة.',
+                'auth/too-many-requests': 'محاولات كثيرة — انتظر قليلاً ثم أعد المحاولة.',
+                'auth/network-request-failed': 'تعذر الاتصال بالشبكة.'
+            };
+            showLoginError(map[err.code] || 'فشل تسجيل الدخول: ' + err.message);
+        }
+    });
+
+    $('btnLogout').addEventListener('click', async () => {
+        await signOut(auth);
+        location.reload();
+    });
+
+    // ---------- استعادة كلمة مرور المالك ----------
+    $('forgotOpen').addEventListener('click', () => {
+        $('loginForm').innerHTML = $('tpl-forgot').innerHTML;
+        $('forgotErr').style.display = 'none';
+        $('btnForgotBack').addEventListener('click', () => location.reload());
+        $('btnForgotSend').addEventListener('click', async () => {
+            const email = $('forgotEmail').value.trim();
+            if (!email) { const e = $('forgotErr'); e.textContent = 'أدخل بريدك.'; e.style.display = 'block'; return; }
+            try {
+                const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${firebaseConfig.apiKey}`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ requestType: "PASSWORD_RESET", email })
+                });
+                if (res.ok) {
+                    $('loginForm').innerHTML = `<div class="login-logo"><i class="fa-solid fa-envelope-circle-check"></i></div><h1>تم الإرسال ✓</h1><p class="sub">افتح بريدك واتبع رابط تغيير كلمة المرور ثم أعد فتح صفحة الدخول.</p>`;
+                } else {
+                    const e = $('forgotErr');
+                    e.textContent = 'تعذر الإرسال — تأكد من صحة البريد.';
+                    e.style.display = 'block';
+                }
+            } catch (err) {
+                const e = $('forgotErr');
+                e.textContent = 'تعذر الإرسال: ' + err.message;
+                e.style.display = 'block';
+            }
+        });
+    });
+
+    // ================== التبويبات ==================
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            const tab = btn.dataset.tab;
+            ['restaurants', 'dashboard', 'accounts', 'import', 'migrate'].forEach(t => {
+                const el = $('tab-' + t);
+                if (el) el.style.display = (t === tab) ? 'block' : 'none';
+            });
+            if (tab === 'dashboard') loadDashboard();
+        });
+    });
+
+    function switchTab(name) {
+        document.querySelector(`.tab-btn[data-tab="${name}"]`)?.click();
+    }
+
+    // ================== المطاعم ==================
+    let tenantsCache = [];
+
+    async function loadTenants() {
+        const grid = $('tenantsGrid');
+        try {
+            const snap = await getDocs(collection(db, "tenants"));
+            tenantsCache = [];
+            snap.forEach(d => tenantsCache.push({ slug: d.id, ...d.data() }));
+            renderTenants();
+            loadTenantSelect();
+        } catch (err) {
+            grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">تعذر تحميل المطاعم: ${esc(err.message)}</div>`;
+        }
+    }
+
+    function renderTenants() {
+        const grid = $('tenantsGrid');
+        if (!tenantsCache.length) {
+            grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><i class="fa-solid fa-store"></i>لا توجد مطاعم بعد — أضف أول مطعم أو استورد ملف JSON.</div>`;
+            return;
+        }
+        grid.innerHTML = tenantsCache.map(t => `
+            <div class="tenant-card">
+                <div class="tenant-head">
+                    ${t.logo
+                        ? `<img class="tenant-logo" src="${esc(t.logo)}" onerror="this.outerHTML='<div class=tenant-logo>${esc((t.name || '؟')[0])}</div>'">`
+                        : `<div class="tenant-logo">${esc((t.name || '؟')[0])}</div>`}
+                    <div>
+                        <h3>${esc(t.name || t.slug)}</h3>
+                        <div class="tenant-slug">/r/${esc(t.slug)}</div>
+                        <span class="badge ${t.active !== false ? 'badge-on' : 'badge-off'}">${t.active !== false ? 'مفعّل' : 'متوقف'}</span>
+                    </div>
+                </div>
+                <div class="tenant-actions">
+                    <button class="btn btn-dark btn-sm" data-act="manage" data-slug="${esc(t.slug)}"><i class="fa-solid fa-sliders"></i> إدارة</button>
+                    <button class="btn btn-ghost btn-sm" data-act="qr" data-slug="${esc(t.slug)}"><i class="fa-solid fa-qrcode"></i> QR</button>
+                    <button class="btn btn-ghost btn-sm" data-act="copy" data-slug="${esc(t.slug)}"><i class="fa-solid fa-copy"></i> نسخ الرابط</button>
+                    <button class="btn btn-ghost btn-sm" data-act="open" data-slug="${esc(t.slug)}"><i class="fa-solid fa-up-right-from-square"></i> فتح</button>
+                    <button class="btn btn-red btn-sm" data-act="del" data-slug="${esc(t.slug)}"><i class="fa-solid fa-trash-can"></i> حذف</button>
+                </div>
+            </div>`).join('');
+    }
+
+    $('tenantsGrid').addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-act]');
+        if (!btn) return;
+        const slug = btn.dataset.slug;
+        const t = tenantsCache.find(x => x.slug === slug);
+        const act = btn.dataset.act;
+        if (act === 'manage') openManage(slug);
+        if (act === 'copy') {
+            const ok = await copyText(`${publicBase()}/r/${slug}`);
+            toast(ok ? 'تم نسخ رابط المنيو' : 'تعذر النسخ', ok ? 'success' : 'error');
+        }
+        if (act === 'open') window.open(`/r/${slug}`, '_blank');
+        if (act === 'qr') openQr(`${publicBase()}/r/${slug}`);
+        if (act === 'del') deleteTenant(slug, t);
+    });
+
+    function openQr(link) {
+        $('qrLinkLabel').textContent = link;
+        $('qrModal').classList.add('open');
+        renderQr($('qrCanvas'), link).catch(err => toast('تعذر توليد QR: ' + err.message, 'error'));
+    }
+    $('qrModalClose').addEventListener('click', () => $('qrModal').classList.remove('open'));
+
+    // ---------- إضافة مطعم ----------
+    const tenantModal = $('tenantModal');
+    $('btnAddTenant').addEventListener('click', () => {
+        tenantModal.querySelectorAll('input[type=text], input[type=url]').forEach(i => i.value = '');
+        $('slugPreview').textContent = '...';
+        tenantModal.classList.add('open');
+    });
+    $('tenantModalClose').addEventListener('click', () => tenantModal.classList.remove('open'));
+
+    $('tSlug').addEventListener('input', () => {
+        $('slugPreview').textContent = $('tSlug').value.trim().toLowerCase() || '...';
+    });
+
+    $('btnSaveTenant').addEventListener('click', async () => {
+        const t = emptyTenant();
+        t.name = $('tName').value.trim();
+        t.slug = $('tSlug').value.trim().toLowerCase();
+        t.tagline = $('tTagline').value.trim() || "أهلاً وسهلاً بكم";
+        t.logo = $('tLogo').value.trim();
+        t.headerImage = $('tHeaderImg').value.trim();
+        t.currency = $('tCurrency').value;
+        t.whatsapp = $('tWhatsapp').value.trim();
+        t.phone = $('tPhone').value.trim();
+        t.address = $('tAddress').value.trim();
+        t.mapsUrl = $('tMaps').value.trim();
+        t.instagram = $('tInstagram').value.trim();
+        t.facebook = $('tFacebook').value.trim();
+        t.tiktok = $('tTiktok').value.trim();
+        t.telegram = $('tTelegram').value.trim();
+        t.snapchat = $('tSnapchat').value.trim();
+
+        const errors = validateTenant(t, { requireSlug: true });
+        if (errors.length) return toast(errors.join(' • '), 'error');
+        if (tenantsCache.some(x => x.slug === t.slug)) return toast('الرابط المختصر مستخدم لمطعم آخر', 'error');
+
+        const btn = $('btnSaveTenant');
+        btn.disabled = true;
+        try {
+            await saveTenantToDb(db, t, { isNew: true });
+            tenantModal.classList.remove('open');
+            window.lamsaNotify && lamsaNotify('مطعم جديد', `تم إنشاء «${t.name}»`, 'success');
+            toast(`تم إنشاء مطعم «${t.name}» — أضف الأقسام والأصناف من زر الإدارة`);
+            await loadTenants();
+        } catch (err) {
+            toast('فشل الحفظ: ' + err.message, 'error');
+        } finally { btn.disabled = false; }
+    });
+
+    // ---------- حذف مطعم ----------
+    async function deleteTenant(slug, t) {
+        if (!confirm(`⚠️ حذف مطعم «${t?.name || slug}» نهائياً؟\nسيتم حذف بياناته وأقسامه وأصنافه وحسابات مدرائه المرتبطة به.`)) return;
+        try {
+            // فصل الحسابات المرتبطة بهذا المطعم
+            const q = query(collection(db, "users"), where("tenantId", "==", slug));
+            const usersSnap = await getDocs(q);
+            const detach = [];
+            usersSnap.forEach(d => { if (d.data().role === 'manager') detach.push(updateDoc(d.ref, { tenantId: null, active: false })); });
+            await Promise.all(detach);
+
+            // حذف الأقسام والأصناف ثم بطاقة المطعم
+            const cats = await getDocs(collection(db, "tenants", slug, "categories"));
+            const prods = await getDocs(collection(db, "tenants", slug, "products"));
+            const batch = writeBatch(db);
+            cats.forEach(d => batch.delete(d.ref));
+            prods.forEach(d => batch.delete(d.ref));
+            batch.delete(doc(db, "tenants", slug));
+            await batch.commit();
+
+            window.lamsaNotify && lamsaNotify('حذف مطعم', `تم حذف «${t?.name || slug}»`, 'warning');
+            toast('تم حذف المطعم وكل بياناته');
+            await loadTenants(); loadAccounts();
+        } catch (err) {
+            toast('فشل الحذف: ' + err.message, 'error');
+        }
+    }
+
+    // ---------- إدارة مطعم ----------
+    let currentManageSlug = null;
+    async function openManage(slug) {
+        currentManageSlug = slug;
+        const t = tenantsCache.find(x => x.slug === slug);
+        $('manageName').textContent = t?.name || slug;
+        $('manageLogo').src = t?.logo || 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg"/%3E';
+        const link = `${publicBase()}/r/${slug}`;
+        $('manageLink').textContent = link;
+        $('manageOpen').href = link;
+        $('btnCopyManageLink').onclick = async () => { const ok = await copyText(link); toast(ok ? 'تم النسخ' : 'تعذر النسخ', ok ? 'success' : 'error'); };
+        $('btnManageQr').onclick = () => openQr(link);
+        // FIX-M2-IFRAME
+        const pm = $('previewMount');
+        const pf = $('previewFrame');
+        const pt = $('btnTogglePreview');
+        if (pt && pm && pf) {
+            pf.src = link;
+            pt.onclick = () => {
+                const show = pm.style.display === 'none';
+                pm.style.display = show ? 'block' : 'none';
+                if (show) { pf.src = link + '?_=' + Date.now(); pm.scrollIntoView({ behavior: 'smooth' }); }
+            };
+            const rp = $('btnRefreshPreview');
+            if (rp) rp.onclick = () => { pf.src = link + '?_=' + Date.now(); };
+        }
+        $('btnExportTenant').onclick = async () => {
+            try {
+                const { categories, products } = await loadMenuFromDb(db, slug);
+                const t = tenantsCache.find(x => x.slug === slug) || { slug };
+                const json = tenantToJson({ ...t, slug }, categories, products);
+                const blob = new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' });
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = slug + '-export.json';
+                a.click();
+                URL.revokeObjectURL(a.href);
+                toast('تم تصدير بيانات المطعم بنجاح');
+            } catch (err) {
+                toast('فشل التصدير: ' + err.message, 'error');
+            }
+        };
+
+        ['restaurants', 'accounts', 'import', 'migrate'].forEach(x => $('tab-' + x).style.display = 'none');
+        $('view-manage').style.display = 'block';
+
+        createTenantInfoEditor($('tenantInfoMount'), {
+            db, tenantSlug: slug, canEditStatus: true,
+            getPublicLink: (s) => `${publicBase()}/r/${s}`,
+            onSaved: () => { loadTenants(); const _pf = document.getElementById('previewFrame'); if (_pf && _pf.src) _pf.src = link + '?_=' + Date.now(); }
+        });
+        createMenuEditor($('menuMount'), {
+            db, tenantSlug: slug,
+            tenantCurrency: t?.currency || '₪',
+            onDirty: () => { loadTenants(); const _pf = document.getElementById('previewFrame'); if (_pf && _pf.src) _pf.src = link + '?_=' + Date.now(); }
+        });
+    }
+
+    $('btnBackToList').addEventListener('click', () => {
+        $('view-manage').style.display = 'none';
+        // تفريغ المحررات قبل العودة
+        $('tenantInfoMount').innerHTML = '';
+        $('menuMount').innerHTML = '';
+        switchTab('restaurants');
+    });
+
+    // ================== Dashboard ==================
+    async function loadDashboard() {
+        try {
+            const tenantsSnap = await getDocs(collection(db, "tenants"));
+            const tenants = [];
+            tenantsSnap.forEach(d => tenants.push({ slug: d.id, ...d.data() }));
+
+            let totalCats = 0, totalProds = 0, totalBadges = 0;
+            const topCats = [];
+            const tenantStats = [];
+
+            for (const t of tenants) {
+                const catsSnap = await getDocs(collection(db, "tenants", t.slug, "categories"));
+                const prodsSnap = await getDocs(collection(db, "tenants", t.slug, "products"));
+                let catsCount = 0, prodsCount = 0, badgesCount = 0;
+                // FIX-AUDIT-M2 — ربط الأصناف بقسمها الصحيح عبر cat.id
+                const topCatsMap = new Map();
+                catsSnap.forEach(d => {
+                    catsCount++;
+                    const c = d.data();
+                    topCatsMap.set(d.id, { id: d.id, name: c.name, tenant: t.name || t.slug, count: 0 });
+                });
+                prodsSnap.forEach(d => {
+                    prodsCount++;
+                    const p = d.data();
+                    if (p.badge) badgesCount++;
+                    const entry = topCatsMap.get(p.cat);
+                    if (entry) entry.count++;
+                });
+                topCatsMap.forEach(v => topCats.push(v));
+                totalCats += catsCount;
+                totalProds += prodsCount;
+                totalBadges += badgesCount;
+                tenantStats.push({ name: t.name || t.slug, slug: t.slug, count: prodsCount });
+            }
+
+            const active = tenants.filter(t => t.active !== false).length;
+            const inactive = tenants.length - active;
+
+            $('dashTotalTenants').textContent = tenants.length;
+            $('dashActiveTenants').textContent = active;
+            $('dashInactiveTenants').textContent = inactive;
+            $('dashTotalCats').textContent = totalCats;
+            $('dashTotalProds').textContent = totalProds;
+            $('dashTotalBadges').textContent = totalBadges;
+
+            topCats.sort((a, b) => b.count - a.count);
+            const topCatsList = $('dashTopCats');
+            if (!topCats.length) topCatsList.innerHTML = '<li style="color:#8a8e9b;">لا توجد بيانات.</li>';
+            else topCatsList.innerHTML = topCats.slice(0, 8).map((c, i) => `
+                <li><span class="medal m${i + 1}">${i + 1}</span><span>${esc(c.name)}</span><span style="color:#8a8e9b;font-size:.72rem;">— ${esc(c.tenant)}</span><span class="count">${c.count} صنف</span></li>
+            `).join('');
+
+            tenantStats.sort((a, b) => b.count - a.count);
+            const topTenantsList = $('dashTopTenants');
+            if (!tenantStats.length) topTenantsList.innerHTML = '<li style="color:#8a8e9b;">لا توجد بيانات.</li>';
+            else topTenantsList.innerHTML = tenantStats.slice(0, 8).map((t, i) => `
+                <li><span class="medal m${i + 1}">${i + 1}</span><span>${esc(t.name)}</span><span class="count">${t.count} صنف</span></li>
+            `).join('');
+
+        } catch (err) {
+            toast('فشل تحميل الإحصائيات: ' + err.message, 'error');
+        }
+    }
+    $('btnRefreshDash').addEventListener('click', loadDashboard);
+
+    // ================== الحسابات ==================
+    function loadTenantSelect() {
+        $('accTenant').innerHTML = `<option value="">— اختر المطعم —</option>` +
+            tenantsCache.map(t => `<option value="${esc(t.slug)}">${esc(t.name || t.slug)}</option>`).join('');
+    }
+
+    async function loadAccounts() {
+        const list = $('accountsList');
+        try {
+            const snap = await getDocs(collection(db, "users"));
+            const users = [];
+            snap.forEach(d => users.push({ uid: d.id, ...d.data() }));
+            users.sort((a, b) => (a.role === 'owner' ? -1 : 1) - (b.role === 'owner' ? -1 : 1) || String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
+
+            if (!users.length) {
+                list.innerHTML = `<div class="empty-state"><i class="fa-solid fa-users"></i>لا توجد حسابات.</div>`;
+                return;
+            }
+            list.innerHTML = users.map(u => {
+                const tenant = tenantsCache.find(t => t.slug === u.tenantId);
+                return `
+                <div class="account-row">
+                    <div class="account-info">
+                        <div>
+                            <div style="font-weight:800;">${esc(u.name || 'بدون اسم')} ${u.active === false ? '<span class="badge badge-off">معطّل</span>' : ''}</div>
+                            <div class="meta">${esc(u.email || '')}</div>
+                        </div>
+                        <span class="role-badge ${u.role === 'owner' ? 'role-owner' : 'role-manager'}">${u.role === 'owner' ? 'مالك / مطور' : 'مدير مطعم'}</span>
+                        ${u.role === 'manager' ? `<span class="hint">${tenant ? '🍽️ ' + esc(tenant.name) : '⚠️ غير مسند لمطعم'}</span>` : ''}
+                    </div>
+                    <div class="account-actions">
+                        ${u.role === 'manager' ? `
+                            <button class="btn btn-sm ${u.active === false ? 'btn-green' : 'btn-gray'}" data-acc="toggle" data-uid="${esc(u.uid)}" data-active="${u.active !== false}">${u.active === false ? 'تفعيل' : 'إيقاف'}</button>
+                            <button class="btn btn-sm btn-blue" data-acc="reset" data-email="${esc(u.email || '')}"><i class="fa-solid fa-key"></i> إرسال بريد تغيير كلمة المرور</button>
+                            <button class="btn btn-sm btn-red" data-acc="delete" data-uid="${esc(u.uid)}" data-name="${esc(u.name || u.email || '')}"><i class="fa-solid fa-trash-can"></i> حذف</button>
+                        ` : ''}
+                    </div>
+                </div>`;
+            }).join('');
+        } catch (err) {
+            list.innerHTML = `<div class="empty-state">تعذر تحميل الحسابات: ${esc(err.message)}</div>`;
+        }
+    }
+
+    $('accountsList').addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-acc]');
+        if (!btn) return;
+        const uid = btn.dataset.uid;
+        if (btn.dataset.acc === 'toggle') {
+            try {
+                await updateDoc(doc(db, "users", uid), { active: btn.dataset.active === 'true' ? false : true });
+                toast('تم تحديث حالة الحساب'); loadAccounts();
+            } catch (err) { toast('فشل التحديث: ' + err.message, 'error'); }
+        }
+        if (btn.dataset.acc === 'reset') {
+            const email = btn.dataset.email;
+            if (!email) return toast('لا يوجد بريد لهذا الحساب', 'error');
+            try {
+                const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${firebaseConfig.apiKey}`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ requestType: "PASSWORD_RESET", email })
+                });
+                if (res.ok) toast('تم إرسال بريد تغيير كلمة المرور إلى ' + email);
+                else toast('فشل الإرسال — تأكد من صحة البريد', 'error');
+            } catch (err) { toast('فشل الإرسال: ' + err.message, 'error'); }
+        }
+        if (btn.dataset.acc === 'delete') {
+            if (!confirm(`حذف حساب «${btn.dataset.name}»؟\nلن يستطيع صاحبه تسجيل الدخول بعد الآن (يمكنك لاحقاً إسناد بريد جديد لمطعمه).`)) return;
+            try {
+                await deleteDoc(doc(db, "users", uid));
+                toast('تم حذف الحساب'); loadAccounts();
+            } catch (err) { toast('فشل الحذف: ' + err.message, 'error'); }
+        }
+    });
+
+    $('accRole').addEventListener('change', () => {
+        $('accTenant').parentElement.style.display = $('accRole').value === 'manager' ? 'block' : 'none';
+    });
+
+    $('btnCreateAccount').addEventListener('click', async () => {
+        const name = $('accName').value.trim();
+        const email = $('accEmail').value.trim();
+        const pass = $('accPass').value;
+        const role = $('accRole').value;
+        const tenantId = role === 'manager' ? ($('accTenant').value || null) : null;
+
+        if (!name) return toast('اكتب اسم صاحب الحساب', 'error');
+        if (!email || !/^\S+@\S+\.\S+$/.test(email)) return toast('أدخل بريداً إلكترونياً صحيحاً', 'error');
+        if (pass.length < 8) return toast('كلمة المرور 8 أحرف على الأقل', 'error');
+        if (role === 'manager' && !tenantId) return toast('اختر المطعم المسند للحساب', 'error');
+
+        const btn = $('btnCreateAccount');
+        btn.disabled = true; btn.textContent = 'جاري الإنشاء...';
+        pendingAssign = null;
+        $('pendingAssignBox').style.display = 'none';
+        try {
+            // تطبيق مؤقت لإنشاء المستخدم دون الخروج من جلسة المالك
+            const tempApp = initializeApp(firebaseConfig, 'temp-create-' + Date.now());
+            const tempAuth = getAuth(tempApp);
+            let uid;
+            try {
+                const cred = await createUserWithEmailAndPassword(tempAuth, email, pass);
+                uid = cred.user.uid;
+                await setDoc(doc(db, "users", uid), {
+                    role, tenantId, name, email, active: true, createdAt: serverTimestamp()
+                });
+            } catch (inner) {
+                // إن نجح إنشاء المصادقة وفشل الإسناد (خطأ شبكة مثلاً) → قابل لإعادة المحاولة
+                if (inner.code === 'auth/email-already-in-use') throw inner;
+                if (uid) pendingAssign = { uid, email, name, tenantId, role };
+                throw inner;
+            } finally {
+                await signOut(tempAuth).catch(() => {});
+                await deleteApp(tempApp).catch(() => {});
+            }
+            toast('تم إنشاء الحساب بنجاح');
+            ['accName', 'accEmail', 'accPass'].forEach(id => $(id).value = '');
+            $('pendingAssignBox').style.display = 'none';
+            loadAccounts();
+        } catch (err) {
+            const map = {
+                'auth/email-already-in-use': 'هذا البريد مستخدم مسبقاً — اختر بريداً آخر.',
+                'auth/invalid-email': 'صيغة البريد غير صحيحة.',
+                'auth/weak-password': 'كلمة المرور ضعيفة.',
+                'auth/operation-not-allowed': 'فعّل تسجيل البريد/كلمة المرور من Firebase Console.'
+            };
+            if (pendingAssign) {
+                $('pendingAssignBox').style.display = 'block';
+                toast('فشل إسناد الحساب — استخدم زر «إعادة محاولة الإسناد»', 'error');
+            } else {
+                toast(map[err.code] || 'فشل الإنشاء: ' + err.message, 'error');
+            }
+        } finally {
+            btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-check"></i> إنشاء الحساب';
+        }
+    });
+
+    $('btnRetryAssign').addEventListener('click', async () => {
+        if (!pendingAssign) return;
+        try {
+            await setDoc(doc(db, "users", pendingAssign.uid), {
+                role: pendingAssign.role, tenantId: pendingAssign.tenantId,
+                name: pendingAssign.name, email: pendingAssign.email, active: true, createdAt: serverTimestamp()
+            });
+            pendingAssign = null;
+            $('pendingAssignBox').style.display = 'none';
+            toast('تم الإسناد بنجاح');
+            loadAccounts();
+        } catch (err) {
+            toast('ما زال الإسناد يفشل: ' + err.message, 'error');
+        }
+    });
+
+    // ================== استيراد JSON ==================
+    const TEMPLATE_JSON = {
+        slug: "my-restaurant",
+        name: "اسم مطعمك هنا",
+        tagline: "جملة ترحيبية تظهر تحت اسم المطعم",
+        logo: "https://example.com/logo.png",
+        headerImage: "https://example.com/cover.jpg",
+        currency: "₪",
+        whatsapp: "9725XXXXXXXX",
+        phone: "05XXXXXXXX",
+        address: "المدينة، الحي، الشارع",
+        mapsUrl: "https://maps.app.goo.gl/xxxxx",
+        instagram: "https://instagram.com/yourpage",
+        facebook: "https://facebook.com/yourpage",
+        tiktok: "",
+        telegram: "",
+        snapchat: "",
+        loadingIcon: "",
+        active: true,
+        categories: [
+            {
+                name: "☕ المشروبات الساخنة",
+                products: [
+                    { name: "كابتشينو", desc: "إسبريسو مختص مع رغوة حليب مخملية", img: "https://example.com/cappuccino.jpg", price: 12, extra: { name: "شوكولاتة إضافية", price: 2 } },
+                    { name: "لاتيه", desc: "", img: "", price: { "S": 10, "M": 13, "L": 16 } }
+                ]
+            },
+            {
+                name: "🧇 الحلويات",
+                products: [
+                    { name: "وافل بلجيكي", desc: "مع صوص الشوكولاتة", img: "", price: 18 }
+                ]
+            }
+        ]
+    };
+
+    let analyzedImport = null;
+
+    $('btnDownloadTemplate').addEventListener('click', () => {
+        const blob = new Blob([JSON.stringify(TEMPLATE_JSON, null, 4)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'restaurant-template.json';
+        a.click();
+        URL.revokeObjectURL(a.href);
+        toast('تم تحميل القالب — عدّل بياناته ثم استورده');
+    });
+
+    $('importFile').addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => { $('importText').value = reader.result; toast('تم قراءة الملف — اضغط «فحص وتحليل»'); };
+        reader.readAsText(file);
+        e.target.value = '';
+    });
+
+    $('btnAnalyze').addEventListener('click', async () => {
+        const summary = $('importSummary');
+        summary.className = 'summary-box';
+        analyzedImport = null;
+        $('btnExecuteImport').style.display = 'none';
+        $('overwriteBox').style.display = 'none';
+
+        const text = $('importText').value.trim();
+        if (!text) { toast('الصق محتوى JSON أو اختر ملفاً أولاً', 'error'); return; }
+
+        try {
+            const parsed = parseImportPayload(text);
+            const errors = validateTenant(parsed.tenant, { requireSlug: true });
+            if (!parsed.categories.length) errors.push('لا توجد أقسام في الملف');
+            if (errors.length) {
+                summary.classList.add('summary-err');
+                summary.innerHTML = `❌ أخطاء تمنع الاستيراد:<br>• ${errors.map(esc).join('<br>• ')}`;
+                return;
+            }
+            // هل الرابط مستخدم؟
+            const existing = await getDoc(doc(db, "tenants", parsed.tenant.slug));
+            analyzedImport = { ...parsed, exists: existing.exists() };
+
+            const warningsHtml = parsed.warnings.length
+                ? `<div class="warn-box" style="display:block;">${parsed.warnings.map(esc).join('<br>')}</div>` : '';
+
+            summary.classList.add('summary-ok');
+            summary.innerHTML = `
+                ✓ الملف سليم وجاهز للاستيراد — <b>${esc(parsed.tenant.name)}</b>
+                <div class="stats-line">
+                    <span><b>${parsed.categories.length}</b> أقسام</span>
+                    <span><b>${parsed.products.length}</b> أصناف</span>
+                    <span>الرابط: <b dir="ltr">/r/${esc(parsed.tenant.slug)}</b></span>
+                    ${analyzedImport.exists ? '<span style="color:#e74c3c;">⚠️ يوجد مطعم بنفس الرابط</span>' : ''}
+                </div>
+                ${warningsHtml}`;
+            if (analyzedImport.exists) $('overwriteBox').style.display = 'block';
+            $('btnExecuteImport').style.display = 'inline-flex';
+        } catch (err) {
+            summary.classList.add('summary-err');
+            summary.innerHTML = `❌ ${esc(err.message)}`;
+        }
+    });
+
+    $('btnExecuteImport').addEventListener('click', async () => {
+        if (!analyzedImport) return;
+        if (analyzedImport.exists && !$('confirmOverwrite').checked) {
+            return toast('يوجد مطعم بنفس الرابط — يجب الموافقة على الاستبدال', 'error');
+        }
+        const btn = $('btnExecuteImport');
+        btn.disabled = true; btn.textContent = 'جاري الاستيراد...';
+        try {
+            const { tenant, categories, products, exists } = analyzedImport;
+            await saveTenantToDb(db, tenant, { isNew: !exists });
+            await saveMenuToDb(db, tenant.slug, categories, products, { replace: exists });
+            window.lamsaNotify && lamsaNotify('استيراد JSON', `${tenant.name} (${categories.length} قسم / ${products.length} صنف)`, 'success');
+            toast(`تم استيراد «${tenant.name}» بنجاح (${categories.length} أقسام / ${products.length} أصناف) ✓`);
+            $('importText').value = '';
+            $('importSummary').className = 'summary-box';
+            $('btnExecuteImport').style.display = 'none';
+            $('overwriteBox').style.display = 'none';
+            $('confirmOverwrite').checked = false;
+            analyzedImport = null;
+            await loadTenants();
+            switchTab('restaurants');
+        } catch (err) {
+            toast('فشل الاستيراد: ' + err.message, 'error');
+        } finally {
+            btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-cloud-arrow-up"></i> تنفيذ الاستيراد';
+        }
+    });
+
+    // ================== ترحيل البيانات القديمة ==================
+    $('btnMigrate').addEventListener('click', async () => {
+        const btn = $('btnMigrate');
+        const summary = $('migrateSummary');
+        summary.className = 'summary-box';
+
+        const slug = $('migSlug').value.trim().toLowerCase();
+        if (!isValidSlug(slug)) return toast('الرابط المختصر غير صالح', 'error');
+
+        btn.disabled = true; btn.textContent = 'جاري الترحيل...';
+        try {
+            // قراءة البنية القديمة
+            const oldCatsSnap = await getDocs(collection(db, "categories"));
+            const oldProdsSnap = await getDocs(collection(db, "products"));
+            const oldCats = [];
+            oldCatsSnap.forEach(d => oldCats.push({ id: d.id, ...d.data() }));
+            const oldProds = [];
+            oldProdsSnap.forEach(d => oldProds.push({ id: d.id, ...d.data() }));
+
+            if (!oldCats.length && !oldProds.length) {
+                summary.classList.add('summary-err');
+                summary.innerHTML = '❌ لا توجد بيانات في المجموعات القديمة (categories / products).';
+                return;
+            }
+
+            // بناء حمولة الاستيراد
+            const categories = oldCats.map((c, i) => ({ id: `legacy-cat-${i}-${Date.now().toString(36)}`, name: String(c.name || `قسم ${i + 1}`) }));
+            const idMap = new Map();
+            oldCats.forEach((c, i) => idMap.set(c.id, categories[i].id));
+            let orphan = 0;
+            const products = oldProds.map(p => {
+                const cat = idMap.get(p.cat);
+                if (!cat) orphan++;
+                return {
+                    name: String(p.name || 'صنف'),
+                    cat: cat || null,
+                    img: p.img || "", desc: p.desc || "",
+                    hasSizes: !!p.hasSizes, hasExtras: !!p.hasExtras,
+                    prices: p.prices || (p.hasSizes ? { S: 0, M: 0, L: 0 } : { "عادي": 0 }),
+                    extraData: p.extraData || null
+                };
+            });
+
+            const tenant = emptyTenant();
+            tenant.slug = slug;
+            tenant.name = $('migName').value.trim() || 'مطعمنا';
+            tenant.tagline = $('migTagline').value.trim() || 'أهلاً وسهلاً بكم';
+            tenant.currency = $('migCurrency').value.trim() || '₪';
+            tenant.whatsapp = $('migWhatsapp').value.replace(/\D/g, '');
+            tenant.phone = $('migPhone').value.replace(/\D/g, '');
+            tenant.address = $('migAddress').value.trim();
+            tenant.mapsUrl = $('migMaps').value.trim();
+            tenant.facebook = $('migFacebook').value.trim();
+            tenant.logo = $('migLogo').value.trim();
+
+            const errors = validateTenant(tenant, { requireSlug: true });
+            if (errors.length) { summary.classList.add('summary-err'); summary.innerHTML = '❌ ' + errors.map(esc).join('<br>❌ '); return; }
+
+            const exists = (await getDoc(doc(db, "tenants", slug))).exists();
+            if (exists && !confirm('يوجد مطعم بنفس الرابط — سيتم استبدال منيوه بالكامل. متابعة؟')) return;
+
+            await saveTenantToDb(db, tenant, { isNew: !exists });
+            await saveMenuToDb(db, slug, categories, products, { replace: exists });
+
+            summary.classList.add('summary-ok');
+            summary.innerHTML = `✓ تم الترحيل بنجاح — <b>${esc(tenant.name)}</b>
+                <div class="stats-line"><span><b>${categories.length}</b> أقسام</span><span><b>${products.length}</b> أصناف</span>
+                ${orphan ? `<span style="color:#e74c3c;"><b>${orphan}</b> أصناف غير مصنفة</span>` : ''}</div>
+                <a href="/r/${esc(slug)}" target="_blank" style="color:var(--gold);font-weight:800;">فتح المنيو →</a>`;
+            toast('تم ترحيل البيانات القديمة بنجاح ✓');
+            await loadTenants();
+        } catch (err) {
+            summary.classList.add('summary-err');
+            summary.innerHTML = '❌ فشل الترحيل: ' + esc(err.message);
+        } finally {
+            btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-boxes-packing"></i> بدء الترحيل';
+        }
+    });
+</script>
+
+
+
+
+<script>
+(function(){
+  if (window.__adminInitV3) return; window.__adminInitV3 = true;
+
+  function updateStats() {
+    var grid = document.getElementById('tenantsGrid');
+    if (!grid) return;
+    var cards = grid.querySelectorAll('.tenant-card');
+    var total = cards.length, active = 0, inactive = 0;
+    cards.forEach(function(c) {
+      var b = c.querySelector('.badge');
+      if (!b) return;
+      if (b.classList.contains('badge-on')) active++;
+      else if (b.classList.contains('badge-off')) inactive++;
+    });
+    var a = document.getElementById('statTotal'); if (a) a.textContent = total;
+    var b2 = document.getElementById('statActive'); if (b2) b2.textContent = active;
+    var c2 = document.getElementById('statInactive'); if (c2) c2.textContent = inactive;
+  }
+  window.__updateAdminStats = updateStats;
+
+  function fireConfetti() {
+    var colors = ['#b38f4f','#d4a961','#1e272e','#e74c3c','#008450','#3498db','#f39c12'];
+    for (var i = 0; i < 90; i++) {
+      (function(){
+        var el = document.createElement('div');
+        el.className = 'confetti-piece';
+        var size = 6 + Math.random() * 8;
+        el.style.left = (Math.random() * 100) + 'vw';
+        el.style.width = size + 'px';
+        el.style.height = (size * 1.6) + 'px';
+        el.style.background = colors[Math.floor(Math.random() * colors.length)];
+        document.body.appendChild(el);
+        var dur = 1800 + Math.random() * 1400;
+        var delay = Math.random() * 200;
+        var xDrift = (Math.random() - 0.5) * 260;
+        var rot = Math.random() * 900 - 450;
+        var vy = window.innerHeight + 60;
+        el.animate([
+          { transform: 'translate(0,0) rotate(0deg)', opacity: 1 },
+          { transform: 'translate(' + xDrift + 'px,' + vy + 'px) rotate(' + rot + 'deg)', opacity: 0.85 }
+        ], { duration: dur, delay: delay, easing: 'cubic-bezier(.3,.6,.6,1)', fill: 'forwards' })
+        .onfinish = function(){ el.remove(); };
+      })();
+    }
+  }
+
+  var firstLoad = true;
+  var lastFire = 0;
+  setTimeout(function(){ firstLoad = false; }, 2500);
+
+  function init() {
+    var grid = document.getElementById('tenantsGrid');
+    if (!grid) { setTimeout(init, 400); return; }
+
+    // Search filter
+    var search = document.getElementById('adminTenantSearch');
+    if (search && !search.dataset.bound) {
+      search.dataset.bound = '1';
+      search.addEventListener('input', function() {
+        var q = search.value.trim().toLowerCase();
+        grid.querySelectorAll('.tenant-card').forEach(function(card) {
+          var name = (card.querySelector('h3') ? card.querySelector('h3').textContent : '').toLowerCase();
+          var slug = (card.querySelector('.tenant-slug') ? card.querySelector('.tenant-slug').textContent : '').toLowerCase();
+          var ok = !q || name.indexOf(q) > -1 || slug.indexOf(q) > -1;
+          card.classList.toggle('hide-by-search', !ok);
+        });
+      });
+    }
+
+    new MutationObserver(function(muts) {
+      var hasAdd = false;
+      muts.forEach(function(m){
+        if (m.addedNodes) {
+          m.addedNodes.forEach(function(n){
+            if (n.nodeType === 1 && n.classList && n.classList.contains('tenant-card')) hasAdd = true;
+          });
+        }
+      });
+      if (hasAdd && !firstLoad) {
+        var now = Date.now();
+        if (now - lastFire > 1500) { lastFire = now; fireConfetti(); }
+      }
+      updateStats();
+    }).observe(grid, { childList: true });
+
+    updateStats();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
+</script>
+
+
+<script>
+(function(){
+  if (window.__adminThemeV4) return; window.__adminThemeV4 = true;
+  var key = 'lamsa-admin-theme';
+  var saved = null;
+  try { saved = localStorage.getItem(key); } catch(e){}
+  var pref = saved || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  function apply(t) {
+    document.documentElement.setAttribute('data-theme', t);
+    try { localStorage.setItem(key, t); } catch(e){}
+    var btn = document.getElementById('adminThemeToggle');
+    if (btn) {
+      var icon = btn.querySelector('i');
+      if (icon) icon.className = t === 'dark' ? 'fa-solid fa-sun' : 'fa-solid fa-moon';
+      btn.classList.add('spin');
+      setTimeout(function(){ btn.classList.remove('spin'); }, 550);
+    }
+  }
+  apply(pref);
+  window.toggleAdminTheme = function() {
+    var cur = document.documentElement.getAttribute('data-theme') || 'light';
+    apply(cur === 'dark' ? 'light' : 'dark');
+  };
+  function inject() {
+    var actions = document.querySelector('.topbar-actions') || document.querySelector('.topbar-user');
+    if (actions && !document.getElementById('adminThemeToggle')) {
+      var b = document.createElement('button');
+      b.id = 'adminThemeToggle';
+      b.type = 'button';
+      b.title = 'تبديل الوضع الليلي';
+      var t = document.documentElement.getAttribute('data-theme');
+      b.innerHTML = '<i class="' + (t === 'dark' ? 'fa-solid fa-sun' : 'fa-solid fa-moon') + '"></i>';
+      b.addEventListener('click', window.toggleAdminTheme);
+      actions.insertBefore(b, actions.firstChild);
+      return true;
+    }
+    return false;
+  }
+  if (!inject()) {
+    var tries = 0;
+    var iv = setInterval(function(){ if (inject() || ++tries > 40) clearInterval(iv); }, 200);
+  }
+})();
+</script>
+
+    <script src="/js/ripple.js" defer></script>
+</body>
+</html>

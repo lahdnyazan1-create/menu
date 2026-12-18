@@ -1,0 +1,39 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isOwner() {
+      return signedIn()
+        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
+        && userDoc().role == 'owner'
+        && userDoc().active != false;
+    }
+
+    function isManagerOf(tenantId) {
+      return signedIn()
+        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
+        && userDoc().role == 'manager'
+        && userDoc().active != false
+        && userDoc().tenantId == tenantId;
+    }
+
+    function canManageTenant(tenantId) {
+      return isOwner() || isManagerOf(tenantId);
+    }
+
+    match /tenants/{tenantId}/{allPaths=**} {
+      allow read: if true;
+      allow write: if canManageTenant(tenantId)
+        && request.resource.size < 6 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+  }
+}

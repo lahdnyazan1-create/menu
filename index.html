@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lamsa Menu — منصة قوائم الطعام الرقمية للمطاعم</title>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        :root { --gold:#b38f4f; --dark:#1e272e; --bg:#fcfcfc; --gray:#8a8e9b; }
+        * { box-sizing:border-box; font-family:'Cairo',sans-serif; margin:0; }
+        body { background:var(--bg); color:var(--dark); }
+
+        .hero { min-height:100vh; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:40px 20px; background:linear-gradient(180deg,#fff 0%,#f7f4ee 100%); }
+        .hero-logo { width:92px; height:92px; border-radius:26px; background:var(--dark); color:var(--gold); display:flex; align-items:center; justify-content:center; font-size:2.3rem; margin-bottom:20px; box-shadow:0 12px 30px rgba(30,39,46,0.18); }
+        .hero h1 { font-size:2rem; font-weight:900; max-width:640px; line-height:1.5; }
+        .hero h1 span { color:var(--gold); }
+        .hero p { color:var(--gray); font-weight:600; max-width:560px; line-height:2; margin:16px 0 30px; }
+        .hero-btns { display:flex; gap:12px; flex-wrap:wrap; justify-content:center; }
+        .btn { border:none; border-radius:15px; padding:15px 28px; font-weight:800; font-size:0.95rem; cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; gap:9px; font-family:inherit; transition:filter .2s, transform .1s; }
+        .btn:active { transform:scale(0.97); }
+        .btn-dark { background:var(--dark); color:#fff; }
+        .btn-gold { background:var(--gold); color:#fff; }
+        .btn-ghost { background:#fff; color:var(--dark); border:2px solid #e4e7eb; }
+
+        .features { max-width:900px; margin:0 auto; padding:30px 20px 70px; display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:18px; }
+        .feature { background:#fff; border-radius:20px; padding:26px 22px; box-shadow:0 8px 22px rgba(0,0,0,0.04); text-align:center; }
+        .feature i { font-size:1.7rem; color:var(--gold); margin-bottom:12px; }
+        .feature h3 { font-size:0.98rem; margin-bottom:7px; }
+        .feature p { color:var(--gray); font-size:0.82rem; font-weight:600; line-height:1.9; }
+
+        .dev-footer { text-align:center; padding:26px 20px; color:#b5b8c4; font-size:0.8rem; border-top:1px solid #f0f0f0; }
+    
+        /* ============ UI Enhancements v2 ============ */
+        body { animation: pageFadeV2 .45s ease-out; }
+        @keyframes pageFadeV2 { from { opacity: 0; } to { opacity: 1; } }
+        .rp-btn { position: relative; overflow: hidden !important; }
+        .rp-btn .rp-ink { position: absolute; border-radius: 50%; transform: scale(0); animation: rp-anim .65s ease-out; pointer-events: none; z-index: 2; }
+        @keyframes rp-anim { to { transform: scale(4); opacity: 0; } }
+        @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+
+        .hero h1, .hero p, .hero-btns { opacity: 0; animation: heroFadeV2 .7s ease-out forwards; }
+        .hero h1 { animation-delay: .15s; }
+        .hero p { animation-delay: .28s; }
+        .hero-btns { animation-delay: .42s; }
+        @keyframes heroFadeV2 { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: none; } }
+        .hero-logo { opacity: 0; animation: logoEnterV2 .9s cubic-bezier(.34,1.56,.64,1) forwards; }
+        @keyframes logoEnterV2 { 0% { opacity: 0; transform: scale(.55) translateY(20px); } 60% { opacity: 1; transform: scale(1.06) translateY(-3px); } 100% { opacity: 1; transform: scale(1) translateY(0); } }
+        .feature { opacity: 0; animation: featureInV2 .6s cubic-bezier(.34,1.4,.5,1) forwards; transition: transform .3s cubic-bezier(.34,1.56,.64,1), box-shadow .3s ease; }
+        .feature:nth-child(1) { animation-delay: .5s; }
+        .feature:nth-child(2) { animation-delay: .62s; }
+        .feature:nth-child(3) { animation-delay: .74s; }
+        .feature:nth-child(4) { animation-delay: .86s; }
+        @keyframes featureInV2 { from { opacity: 0; transform: translateY(24px) scale(.96); } to { opacity: 1; transform: none; } }
+        .feature:hover { transform: translateY(-6px); box-shadow: 0 18px 40px rgba(0,0,0,0.09); }
+        .btn { transition: filter .2s ease, transform .15s ease, box-shadow .25s ease; }
+        .btn:hover { box-shadow: 0 10px 22px rgba(0,0,0,.15); }
+        .btn:active { transform: scale(.97); }
+        /* ============ End v2 ============ */
+</style>
+</head>
+<body>
+
+<div class="hero">
+    <div class="hero-logo"><i class="fa-solid fa-utensils"></i></div>
+    <h1>قوائم طعام رقمية <span>باسم مطعمك</span> في دقائق</h1>
+    <p>منصة Lamsa Menu تحوّل مطعمك إلى تجربة طلب رقمية أنيقة — منيو بتصميم عصري، طلبات عبر واتساب، ورمز QR قابل للطباعة على بطاقة NFC.</p>
+    <div class="hero-btns">
+        <a class="btn btn-dark" href="/manager/"><i class="fa-solid fa-user-tie"></i> دخول مدراء المطاعم</a>
+        <a class="btn btn-gold" href="/r/al-rawnaq"><i class="fa-solid fa-qr-code"></i> شاهد منيو تجريبي</a>
+    </div>
+</div>
+
+<div class="features">
+    <div class="feature">
+        <i class="fa-solid fa-qrcode"></i>
+        <h3>منيو + QR فوري</h3>
+        <p>لكل مطعم رابط خاص ورمز QR جاهز للطباعة — يمسحه الزبون وتظهر القائمة فوراً على جواله.</p>
+    </div>
+    <div class="feature">
+        <i class="fa-brands fa-whatsapp"></i>
+        <h3>طلبات واتساب مباشرة</h3>
+        <p>الزبون يبني طلبه بالأحجام والإضافات ويُرسل كرسالة منسقة إلى رقم المطعم مباشرة.</p>
+    </div>
+    <div class="feature">
+        <i class="fa-solid fa-cloud-arrow-up"></i>
+        <h3>تحكم كامل بالأسعار</h3>
+        <p>مدير المطعم يعدّل الأصناف والأسعار والصور لحظياً من لوحة سهلة دون أي خبرة تقنية.</p>
+    </div>
+    <div class="feature">
+        <i class="fa-solid fa-shield-halved"></i>
+        <h3>فصل صلاحيات آمن</h3>
+        <p>كل مدير يرى مطعمه فقط — وإدارة المنصة تتحكم بالمطاعم والحسابات من مكان واحد.</p>
+    </div>
+</div>
+
+<footer class="dev-footer">
+    تعمل هذه المنصة بواسطة <b style="color:#2d3436">Lamsa Menu Platform — Yazan 2026</b>
+</footer>
+
+
+
+    <script src="/js/ripple.js" defer></script>
+</body>
+</html>

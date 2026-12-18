@@ -1,0 +1,31 @@
+{
+  "name": "Lamsa Menu — قائمة الطعام",
+  "short_name": "Lamsa Menu",
+  "description": "قائمة طعام رقمية أنيقة — تصفح واطلب مباشرة عبر واتساب",
+  "start_url": "/r/",
+  "scope": "/r/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#fcfcfc",
+  "theme_color": "#1e272e",
+  "lang": "ar",
+  "dir": "rtl",
+  "categories": [
+    "food",
+    "shopping"
+  ],
+  "icons": [
+    {
+      "src": "/r/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "منيو تجريبي",
+      "url": "/r/al-rawnaq"
+    }
+  ]
+}

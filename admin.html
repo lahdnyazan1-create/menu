@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>لوحة الإشراف الكاملة - إدارة المنيو الديناميكي</title>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        :root {
+            --primary: #1e272e;
+            --accent: #b38f4f;
+            --success: #008450;
+            --danger: #e74c3c;
+            --bg: #f5f6fa;
+            --white: #ffffff;
+            --gray: #7f8c8d;
+        }
+
+        * { box-sizing: border-box; font-family: 'Cairo', sans-serif; }
+        body { background: var(--bg); margin: 0; padding: 20px; color: var(--primary); }
+
+        .admin-container { max-width: 950px; margin: auto; background: var(--white); padding: 30px; border-radius: 24px; box-shadow: 0 10px 30px rgba(0,0,0,0.05); }
+        
+        .shop-header-banner { background: #edf2f7; padding: 15px 25px; border-radius: 16px; margin-bottom: 25px; border-right: 5px solid var(--accent); display: flex; justify-content: space-between; align-items: center; }
+        .shop-header-banner h2 { margin:0; font-size: 1.4rem; font-weight: 900; }
+
+        .section-block { background: #fdfdfd; border: 1px solid #e4e7eb; padding: 20px; border-radius: 18px; margin-bottom: 25px; }
+
+        h3 { font-weight: 700; margin-top: 0; color: var(--primary); display: flex; align-items: center; gap: 8px; }
+        label { font-weight: 700; font-size: 0.9rem; display: block; margin-top: 12px; }
+        input, select, textarea { width: 100%; padding: 12px 15px; margin-top: 6px; border-radius: 12px; border: 1px solid #e4e7eb; background: #fafafa; font-size: 0.95rem; }
+        input:focus, select:focus, textarea:focus { border-color: var(--accent); background: var(--white); outline: none; }
+        
+        .checkbox-group { display: flex; gap: 20px; margin: 15px 0; background: #f5f6fa; padding: 12px; border-radius: 12px; }
+        .checkbox-group label { display: flex; align-items: center; gap: 8px; margin: 0; cursor: pointer; }
+        .checkbox-group input { width: auto; margin: 0; accent-color: var(--success); }
+
+        .price-row { display: flex; gap: 15px; margin-top: 5px; }
+        .price-group { flex: 1; }
+
+        .btn-group { display: flex; gap: 10px; margin-top: 20px; }
+        button { background: var(--success); color: white; border: none; padding: 14px 20px; border-radius: 14px; font-weight: 700; font-size: 1rem; cursor: pointer; display: flex; justify-content: center; align-items: center; gap: 8px; width: 100%; }
+        .btn-save { flex: 2; }
+        .btn-cancel { background: var(--gray); flex: 1; display: none; }
+        .btn-danger { background: var(--danger); padding: 8px 12px; width: auto; border-radius: 8px; font-size: 0.85rem; }
+
+        .cat-list { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+        .cat-badge { background: #edf2f7; padding: 6px 14px; border-radius: 50px; display: flex; align-items: center; gap: 8px; font-size: 0.9rem; font-weight: 600; border: 1px solid #cbd5e0; }
+
+        .product-grid { display: grid; grid-template-columns: 1fr; gap: 20px; margin-top: 15px; }
+        @media(min-width: 750px) { .product-grid { grid-template-columns: 1fr 1fr; } }
+        
+        .product-card { background: #fafafa; border: 1px solid #e4e7eb; border-radius: 18px; padding: 15px; display: flex; flex-direction: column; justify-content: space-between; gap: 12px; }
+        .product-main-info { display: flex; align-items: center; justify-content: space-between; gap: 15px; width: 100%; }
+        .product-details { display: flex; align-items: center; gap: 12px; }
+        .prod-img-preview { width: 55px; height: 55px; border-radius: 12px; object-fit: cover; background: #eee; }
+        .prod-info-text h4 { margin: 0; font-size: 0.95rem; font-weight: 700; }
+        .prod-info-text p { margin: 3px 0 0 0; font-size: 0.8rem; color: var(--gray); }
+        
+        .actions { display: flex; gap: 8px; }
+        .action-btn { width: 36px; height: 36px; border-radius: 10px; display: flex; justify-content: center; align-items: center; cursor: pointer; color: white; border: none; }
+        .edit-btn { background: #3498db; }
+        .delete-btn { background: var(--danger); }
+
+        .quick-url-box { display: flex; gap: 6px; background: #edf2f7; padding: 8px; border-radius: 12px; border: 1px dashed #cbd5e0; margin-top: 5px; }
+        .quick-url-input { padding: 6px 10px; font-size: 0.8rem; border-radius: 8px; border: 1px solid #cbd5e0; background: var(--white); margin: 0; }
+        .quick-url-btn { width: auto; font-size: 0.8rem; padding: 6px 12px; border-radius: 8px; background: var(--accent); white-space: nowrap; }
+    </style>
+</head>
+<body>
+
+<div class="admin-container">
+    <div class="shop-header-banner">
+        <div>
+            <h2>لوحة إدارة المنيو الرقمي الديناميكي</h2>
+            <span style="font-size: 0.8rem; color: var(--gray);">تحكم بالأقسام، أضف الأصناف، وحدث روابط الصور مباشرة وبكل سهولة</span>
+        </div>
+        <i class="fa-solid fa-sliders" style="font-size: 1.8rem; color: var(--accent);"></i>
+    </div>
+    
+    <div class="section-block">
+        <h3><i class="fa-solid fa-folder-plus"></i> إدارة أقسام المنيو</h3>
+        <div style="display: flex; gap: 10px; margin-bottom: 15px;">
+            <input type="text" id="newCatName" placeholder="اسم القسم الجديد (مثال: 🧇 وافل وكريب)">
+            <button style="width: 150px;" onclick="addCategory()">إضافة قسم</button>
+        </div>
+        <div class="cat-list" id="categoriesContainer">جاري تحميل الأقسام...</div>
+    </div>
+
+    <div class="section-block">
+        <h3 id="formTitle"><i class="fa-solid fa-circle-plus"></i> إضافة صنف جديد</h3>
+        
+        <label>اسم الصنف:</label>
+        <input type="text" id="pName" placeholder="مثال: بيتزا أو وافل أو كابتشينو">
+        
+        <label>قسم المنيو (التصنيف):</label>
+        <select id="pCat"></select>
+        
+        <label>رابط صورة الصنف (URL):</label>
+        <div style="display: flex; gap: 10px; margin-top: 6px;">
+            <input type="text" id="pImg" placeholder="أدخل رابطاً مباشراً ومستقراً للصورة هنا" style="margin-top:0;">
+        </div>
+        <div id="imagePreviewContainer" style="margin-top: 10px; display: none;">
+            <span style="font-size: 0.8rem; color: var(--gray);">معاينة الصورة المختارة:</span><br>
+            <img id="formImgPreview" src="" style="width: 70px; height: 70px; border-radius: 12px; object-fit: cover; border: 2px solid var(--accent); margin-top: 5px;">
+        </div>
+        
+        <label>وصف ومكونات الصنف (اختياري):</label>
+        <textarea id="pDesc" rows="2" placeholder="اكتب المكونات أو تفاصيل العرض هنا..."></textarea>
+        
+        <div class="checkbox-group">
+            <label><input type="checkbox" id="hasSizes" onchange="toggleFormFields()"> يحتوي على أحجام (صغير، وسط، كبير)</label>
+            <label><input type="checkbox" id="hasExtras" onchange="toggleFormFields()"> يحتوي على إضافات (مكسرات، جبنة، صوص...)</label>
+        </div>
+
+        <div id="priceSection" style="margin-top: 15px;">
+            <label><i class="fa-solid fa-tags"></i> تسعير المنتج (₪):</label>
+            
+            <div class="price-row" id="sizePricesRow" style="display:none;">
+                <div class="price-group"><input type="number" id="priceS" placeholder="سعر صغير S"></div>
+                <div class="price-group"><input type="number" id="priceM" placeholder="سعر وسط M"></div>
+                <div class="price-group"><input type="number" id="priceL" placeholder="سعر كبير L"></div>
+            </div>
+
+            <div id="normalPriceRow">
+                <input type="number" id="priceNormal" placeholder="أدخل السعر الموحد">
+            </div>
+        </div>
+
+        <div id="extrasSection" style="display: none; margin-top: 15px;">
+            <label><i class="fa-solid fa-circle-info"></i> الإضافات المتاحة لهذا المنتج:</label>
+            <div class="price-row">
+                <div class="price-group"><input type="text" id="extraName" placeholder="اسم الإضافة (مثال: صوص إضافي)"></div>
+                <div class="price-group"><input type="number" id="extraPrice" placeholder="سعر الإضافة (₪)"></div>
+            </div>
+        </div>
+
+        <div class="btn-group">
+            <button class="btn-save" id="btnSubmit" onclick="saveProduct()"><i class="fa-solid fa-cloud-arrow-up"></i> حفظ ونشر الصنف بالمنيو</button>
+            <button class="btn-cancel" id="btnCancel" onclick="resetForm()"><i class="fa-solid fa-ban"></i> إلغاء التعديل</button>
+        </div>
+    </div>
+
+    <hr style="border:0; border-top:1px solid #e4e7eb; margin:40px 0 20px 0;">
+    
+    <h3><i class="fa-solid fa-list-ul"></i> الأصناف الحالية بمطعمكم (<span id="itemsCount">0</span> صنف)</h3>
+    <div class="product-grid" id="adminList">جاري تحميل قائمة الطعام...</div>
+</div>
+
+
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-app.js";
+    import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, getDocs, addDoc, deleteDoc, doc, updateDoc } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-firestore.js";
+
+    const firebaseConfig = {
+        apiKey: "AIzaSyC_gYwjk2sWtQ4wAx2jA8-2qHDuMlLbUs4",
+        authDomain: "lamsa-menu.firebaseapp.com",
+        projectId: "lamsa-menu",
+        storageBucket: "lamsa-menu.firebasestorage.app",
+        messagingSenderId: "739543716415",
+        appId: "1:739543716415:web:7690854f6c2b50132cde8a"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    
+    const db = initializeFirestore(app, {
+        localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager()
+        })
+    });
+
+    let currentEditingId = null;
+    let cachedCategories = []; 
+    let cachedProducts = [];
+
+    window.toggleFormFields = () => {
+        const hasSizes = document.getElementById('hasSizes').checked;
+        const hasExtras = document.getElementById('hasExtras').checked;
+
+        document.getElementById('sizePricesRow').style.display = hasSizes ? 'flex' : 'none';
+        document.getElementById('normalPriceRow').style.display = hasSizes ? 'none' : 'block';
+        document.getElementById('extrasSection').style.display = hasExtras ? 'block' : 'none';
+    };
+
+    window.loadCategories = async () => {
+        const container = document.getElementById('categoriesContainer');
+        const select = document.getElementById('pCat');
+        container.innerHTML = "جاري المزامنة...";
+        select.innerHTML = "";
+
+        try {
+            const snap = await getDocs(collection(db, "categories"));
+            container.innerHTML = "";
+            cachedCategories = [];
+            
+            snap.forEach(docSnap => {
+                const cat = docSnap.data();
+                const id = docSnap.id;
+                cachedCategories.push({ id, ...cat });
+
+                container.innerHTML += `
+                    <div class="cat-badge">
+                        ${cat.name}
+                        <i class="fa-solid fa-circle-xmark" style="color:var(--danger); cursor:pointer;" onclick="deleteCategory('${id}', '${cat.name.replace(/'/g, "\\'")}')"></i>
+                    </div>
+                `;
+                select.innerHTML += `<option value="${id}">${cat.name}</option>`;
+            });
+
+            if(cachedCategories.length === 0) {
+                container.innerHTML = "<span style='color:var(--gray)'>لا توجد أقسام حالياً.</span>";
+            }
+        } catch (err) {
+            container.innerHTML = "خطأ في تحميل الأقسام: " + err.message;
+        }
+    };
+
+    window.addCategory = async () => {
+        const name = document.getElementById('newCatName').value.trim();
+        if(!name) return alert("يرجى كتابة اسم القسم أولاً.");
+        try {
+            await addDoc(collection(db, "categories"), { name, createdAt: new Date() });
+            document.getElementById('newCatName').value = "";
+            await loadCategories();
+        } catch (err) {
+            alert("خطأ: " + err.message);
+        }
+    };
+
+    // إصلاح ثغرة "الأصناف اليتيمة": التحقق من وجود منتجات تابعة للقسم قبل السماح بحذفه لضمان سلامة قاعدة البيانات
+    window.deleteCategory = async (id, name) => {
+        const hasLinkedProducts = cachedProducts.some(p => p.cat === id);
+        if (hasLinkedProducts) {
+            alert(`❌ لا يمكن حذف قسم (${name}) لأنه يحتوي على أصناف نشطة بالمنيو! يرجى نقل الأصناف أو حذفها أولاً.`);
+            return;
+        }
+
+        if(confirm(`⚠️ هل أنت متأكد من حذف قسم (${name}) بالكامل؟`)) {
+            try {
+                await deleteDoc(doc(db, "categories", id));
+                await loadCategories();
+                loadAdminMenu(); 
+            } catch (err) {
+                alert("خطأ أثناء الحذف: " + err.message);
+            }
+        }
+    };
+
+    window.saveProduct = async () => {
+        const name = document.getElementById('pName').value.trim();
+        const cat = document.getElementById('pCat').value;
+        const img = document.getElementById('pImg').value.trim();
+        const desc = document.getElementById('pDesc').value.trim();
+        const hasSizes = document.getElementById('hasSizes').checked;
+        const hasExtras = document.getElementById('hasExtras').checked;
+        
+        if(!name) { alert("يرجى كتابة اسم الصنف."); return; }
+        if(!cat) { alert("يرجى تحديد أو إنشاء قسم للمنتج."); return; }
+
+        let prices = {};
+        if(hasSizes) {
+            prices = {
+                "S": Number(document.getElementById('priceS').value) || 0,
+                "M": Number(document.getElementById('priceM').value) || 0,
+                "L": Number(document.getElementById('priceL').value) || 0
+            };
+        } else {
+            prices = { "عادي": Number(document.getElementById('priceNormal').value) || 0 };
+        }
+
+        let extraData = null;
+        if(hasExtras) {
+            extraData = {
+                name: document.getElementById('extraName').value.trim() || "إضافة مميزة",
+                price: Number(document.getElementById('extraPrice').value) || 0
+            };
+        }
+
+        const productPayload = { name, cat, img, desc, hasSizes, hasExtras, prices, extraData };
+
+        try {
+            if(currentEditingId) {
+                await updateDoc(doc(db, "products", currentEditingId), productPayload);
+                alert("👍 تم تحديث بيانات الصنف بنجاح دون تكرار!");
+            } else {
+                await addDoc(collection(db, "products"), { ...productPayload, createdAt: new Date() });
+                alert("✅ تم حفظ الصنف وإضافته للمنيو!");
+            }
+            resetForm();
+            loadAdminMenu();
+        } catch (error) {
+            alert("حدث خطأ أثناء حفظ البيانات: " + error.message);
+        }
+    };
+
+    window.quickUpdateImageUrl = async (id) => {
+        const inputField = document.getElementById(`quickInput-${id}`);
+        const newUrl = inputField.value.trim();
+        
+        if(!newUrl) {
+            alert("الرجاء وضع رابط الصورة داخل المربع أولاً قبل الضغط على حفظ!");
+            return;
+        }
+
+        try {
+            await updateDoc(doc(db, "products", id), { img: newUrl });
+            loadAdminMenu(); 
+        } catch (error) {
+            alert("فشل تحديث الرابط السريع: " + error.message);
+        }
+    };
+
+    window.startEdit = (id) => {
+        const p = cachedProducts.find(prod => prod.id === id);
+        if (!p) return;
+
+        currentEditingId = id; 
+        document.getElementById('formTitle').innerHTML = `<i class="fa-solid fa-pen-to-square" style="color: #3498db;"></i> تعديل الصنف: <span style="color:#3498db;">${p.name}</span>`;
+        document.getElementById('pName').value = p.name;
+        document.getElementById('pCat').value = p.cat;
+        document.getElementById('pImg').value = p.img || '';
+        document.getElementById('pDesc').value = p.desc || '';
+        
+        if(p.img) {
+            document.getElementById('formImgPreview').src = p.img;
+            document.getElementById('imagePreviewContainer').style.display = 'block';
+        } else {
+            document.getElementById('imagePreviewContainer').style.display = 'none';
+        }
+
+        document.getElementById('hasSizes').checked = p.hasSizes;
+        document.getElementById('hasExtras').checked = p.hasExtras;
+        
+        toggleFormFields();
+        
+        if(p.hasSizes) {
+            document.getElementById('priceS').value = p.prices["S"] || "";
+            document.getElementById('priceM').value = p.prices["M"] || "";
+            document.getElementById('priceL').value = p.prices["L"] || "";
+            document.getElementById('priceNormal').value = ""; // تفريغ الحقل المقابل منعاً للتضارب بملف التعديل
+        } else {
+            document.getElementById('priceNormal').value = p.prices["عادي"] || "";
+            document.getElementById('priceS').value = "";
+            document.getElementById('priceM').value = "";
+            document.getElementById('priceL').value = "";
+        }
+
+        if(p.hasExtras && p.extraData) {
+            document.getElementById('extraName').value = p.extraData.name || "";
+            document.getElementById('extraPrice').value = p.extraData.price || "";
+        } else {
+            document.getElementById('extraName').value = "";
+            document.getElementById('extraPrice').value = "";
+        }
+
+        document.getElementById('btnSubmit').innerHTML = `<i class="fa-solid fa-rotate"></i> حفظ وتثبيت التعديل`;
+        document.getElementById('btnSubmit').style.background = "#3498db";
+        document.getElementById('btnCancel').style.display = "block";
+        window.scrollTo({ top: 100, behavior: 'smooth' });
+    };
+
+    window.resetForm = () => {
+        currentEditingId = null;
+        document.getElementById('formTitle').innerHTML = `<i class="fa-solid fa-circle-plus"></i> إضافة صنف جديد`;
+        document.getElementById('pName').value = "";
+        document.getElementById('pImg').value = "";
+        document.getElementById('pDesc').value = "";
+        document.getElementById('priceS').value = "";
+        document.getElementById('priceM').value = "";
+        document.getElementById('priceL').value = "";
+        document.getElementById('priceNormal').value = "";
+        document.getElementById('extraName').value = "";
+        document.getElementById('extraPrice').value = "";
+        document.getElementById('hasSizes').checked = false;
+        document.getElementById('hasExtras').checked = false;
+        document.getElementById('imagePreviewContainer').style.display = 'none';
+        document.getElementById('formImgPreview').src = "";
+        toggleFormFields();
+
+        document.getElementById('btnSubmit').innerHTML = `<i class="fa-solid fa-cloud-arrow-up"></i> حفظ ونشر الصنف بالمنيو`;
+        document.getElementById('btnSubmit').style.background = "var(--success)";
+        document.getElementById('btnCancel').style.display = "none";
+    };
+
+    window.loadAdminMenu = async () => {
+        try {
+            const querySnapshot = await getDocs(collection(db, "products"));
+            cachedProducts = [];
+            querySnapshot.forEach((docSnap) => {
+                cachedProducts.push({ id: docSnap.id, ...docSnap.data() });
+            });
+
+            renderAdminGrid();
+
+        } catch (error) {
+            document.getElementById('adminList').innerHTML = `<div style="grid-column: 1/-1; text-align:center; color: var(--danger); padding:20px;">خطأ في جلب البيانات: ${error.message}</div>`;
+        }
+    };
+
+    function renderAdminGrid() {
+        const list = document.getElementById('adminList');
+        const countSpan = document.getElementById('itemsCount');
+        list.innerHTML = "";
+        let counter = 0;
+
+        cachedProducts.forEach((p) => {
+            counter++;
+            const itemPrice = p.hasSizes ? (p.prices["M"] || p.prices["S"] || 0) : (p.prices["عادي"] || 0);
+            
+            const linkedCategory = cachedCategories.find(c => c.id === p.cat);
+            const categoryDisplayName = linkedCategory ? linkedCategory.name : '<span style="color:var(--danger)">غير مخصّص ⚠️</span>';
+
+            const card = document.createElement('div');
+            card.className = 'product-card';
+            card.innerHTML = `
+                <div class="product-main-info">
+                    <div class="product-details">
+                        <img src="${p.img || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?q=80&w=100'}" class="prod-img-preview" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?q=80&w=100'">
+                        <div class="prod-info-text">
+                            <h4>${p.name}</h4>
+                            <p style="margin: 2px 0; color:var(--accent); font-weight:700;">القسم: ${categoryDisplayName}</p>
+                            <p>السعر: ${itemPrice} ₪ ${p.hasSizes ? '(متعدد)' : ''}</p>
+                        </div>
+                    </div>
+                    <div class="actions">
+                        <button class="action-btn edit-btn" onclick="startEdit('${p.id}')">
+                            <i class="fa-solid fa-pen"></i>
+                        </button>
+                        <button class="action-btn delete-btn" onclick="deleteProduct('${p.id}', '${p.name.replace(/'/g, "\\'")}')">
+                            <i class="fa-solid fa-trash-can"></i>
+                        </button>
+                    </div>
+                </div>
+                
+                <div class="quick-url-box">
+                    <input type="text" id="quickInput-${p.id}" class="quick-url-input" placeholder="ألصق رابط الصورة الجديد هنا مباشرة..." value="${p.img || ''}">
+                    <button class="quick-url-btn" onclick="quickUpdateImageUrl('${p.id}')">
+                        <i class="fa-solid fa-floppy-disk"></i> حفظ الرابط
+                    </button>
+                </div>
+            `;
+            list.appendChild(card);
+        });
+        
+        countSpan.innerText = counter;
+        if(counter === 0) {
+            list.innerHTML = `<div style="grid-column: 1/-1; text-align:center; color: var(--gray); padding:30px;"><i class="fa-solid fa-folder-open"></i> المنيو فارغ.</div>`;
+        }
+    }
+
+    window.deleteProduct = async (id, name) => {
+        if(confirm(`⚠️ هل أنت متأكد من حذف (${name})؟`)) {
+            try {
+                await deleteDoc(doc(db, "products", id));
+                if(currentEditingId === id) resetForm();
+                loadAdminMenu();
+            } catch (error) {
+                alert("فشل الحذف: " + error.message);
+            }
+        }
+    };
+
+    document.getElementById('pImg').addEventListener('input', (e) => {
+        const url = e.target.value.trim();
+        const previewContainer = document.getElementById('imagePreviewContainer');
+        const imgPreview = document.getElementById('formImgPreview');
+        
+        if (url) {
+            imgPreview.src = url;
+            previewContainer.style.display = 'block';
+        } else {
+            previewContainer.style.display = 'none';
+            imgPreview.src = '';
+        }
+    });
+
+    async function startAdminApp() {
+        await loadCategories();
+        await loadAdminMenu();
+    }
+
+    startAdminApp();
+</script>
+</body>
+</html>

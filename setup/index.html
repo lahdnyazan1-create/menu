@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <title>الإعداد الأول — Lamsa Menu</title>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        :root { --gold:#b38f4f; --dark:#1e272e; --bg:#f5f6fa; --danger:#e74c3c; --success:#008450; }
+        * { box-sizing:border-box; font-family:'Cairo',sans-serif; }
+        body { background:var(--bg); margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; color:var(--dark); }
+        .card { background:#fff; max-width:520px; width:100%; border-radius:26px; padding:36px 30px; box-shadow:0 15px 40px rgba(0,0,0,0.07); }
+        .logo-circle { width:70px; height:70px; border-radius:20px; background:var(--dark); color:var(--gold); display:flex; align-items:center; justify-content:center; font-size:1.8rem; margin:0 auto 15px; }
+        h1 { font-size:1.35rem; text-align:center; margin:0 0 6px; }
+        .sub { text-align:center; color:#8a8e9b; font-size:0.85rem; font-weight:600; margin:0 0 25px; }
+        label { font-weight:700; font-size:0.85rem; display:block; margin-top:14px; }
+        input { width:100%; padding:13px 15px; margin-top:6px; border-radius:13px; border:1px solid #e4e7eb; background:#fafafa; font-size:0.95rem; }
+        input:focus { border-color:var(--gold); background:#fff; outline:none; }
+        .btn { background:var(--dark); color:#fff; width:100%; padding:15px; border:none; border-radius:15px; font-weight:700; font-size:1rem; cursor:pointer; margin-top:25px; }
+        .btn:active { transform:scale(0.98); }
+        .btn:disabled { background:#aab2bd; cursor:wait; }
+        .note { background:#fff8e6; border:1px solid #f1dfa8; border-radius:13px; padding:12px 15px; font-size:0.78rem; font-weight:600; color:#8c6d31; margin-top:18px; line-height:1.7; }
+        .done-box { text-align:center; padding:20px 0; }
+        .done-icon { font-size:3rem; color:var(--success); margin-bottom:10px; }
+        .err { color:var(--danger); font-size:0.8rem; font-weight:700; text-align:center; margin-top:14px; display:none; }
+        a { color:var(--gold); font-weight:800; }
+    
+        /* ============ UI Enhancements v2 ============ */
+        body { animation: pageFadeV2 .45s ease-out; }
+        @keyframes pageFadeV2 { from { opacity: 0; } to { opacity: 1; } }
+        .rp-btn { position: relative; overflow: hidden !important; }
+        .rp-btn .rp-ink { position: absolute; border-radius: 50%; transform: scale(0); animation: rp-anim .65s ease-out; pointer-events: none; z-index: 2; }
+        @keyframes rp-anim { to { transform: scale(4); opacity: 0; } }
+        @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+
+        .card { animation: cardInV2 .6s cubic-bezier(.34,1.4,.5,1); }
+        @keyframes cardInV2 { from { opacity: 0; transform: translateY(24px) scale(.97); } to { opacity: 1; transform: none; } }
+        .logo-circle { animation: logoPulseV2 .8s cubic-bezier(.34,1.56,.64,1); }
+        @keyframes logoPulseV2 { 0% { transform: scale(.6) rotate(-8deg); opacity: 0; } 60% { transform: scale(1.08) rotate(2deg); } 100% { transform: scale(1) rotate(0); opacity: 1; } }
+        input { transition: border-color .25s ease, background .25s ease, box-shadow .25s ease; }
+        input:focus { box-shadow: 0 0 0 4px rgba(179,143,79,.12); }
+        .btn { transition: filter .2s ease, transform .15s ease; }
+        .btn:active { transform: scale(.98); }
+        /* ============ End v2 ============ */
+</style>
+</head>
+<body>
+
+<div class="card">
+    <div id="setupForm">
+        <div class="logo-circle"><i class="fa-solid fa-user-shield"></i></div>
+        <h1>الإعداد الأول للمنصة</h1>
+        <p class="sub">أنشئ حساب المالك (المطور) — هذه الخطوة تُنفَّذ مرة واحدة فقط</p>
+
+        <label>اسمك (يظهر في اللوحة)</label>
+        <input type="text" id="ownerName" placeholder="مثال: يزن">
+
+        <label>البريد الإلكتروني للحساب *</label>
+        <input type="email" id="ownerEmail" placeholder="you@example.com" dir="ltr">
+
+        <label>كلمة المرور *</label>
+        <input type="password" id="ownerPass" placeholder="8 أحرف على الأقل" dir="ltr">
+
+        <label>تأكيد كلمة المرور *</label>
+        <input type="password" id="ownerPass2" placeholder="أعد كتابة كلمة المرور" dir="ltr">
+
+        <label>مفتاح الإعداد *</label>
+        <input type="text" id="setupKey" placeholder="مفتاح الإعداد الموثّق في README" dir="ltr">
+        <div class="note">
+            <i class="fa-solid fa-triangle-exclamation" style="color:#e67e22;margin-left:4px;"></i> مفتاح الإعداد موجود في ملف <b>firestore.rules</b> داخل المشروع (وفي README).
+            يُستخدم مرة واحدة لإنشاء حساب المالك ثم يصبح عديم الفائدة نهائياً.
+        </div>
+
+        <div class="err" id="errMsg"></div>
+        <button class="btn" id="btnSetup"><i class="fa-solid fa-user-shield"></i> إنشاء حساب المالك</button>
+    </div>
+
+    <div id="doneBox" style="display:none;">
+        <div class="done-box">
+            <div class="done-icon"><i class="fa-solid fa-circle-check"></i></div>
+            <h1>تم إنشاء حساب المالك بنجاح!</h1>
+            <p class="sub">يمكنك الآن تسجيل الدخول من لوحة المطور وإدارة مطاعمك.</p>
+            <a href="/admin/" style="display:block;text-decoration:none;"><button class="btn" style="background:var(--gold);">الانتقال إلى لوحة المطور →</button></a>
+        </div>
+    </div>
+
+    <div id="alreadyBox" style="display:none;">
+        <div class="done-box">
+            <div class="done-icon" style="color:#e67e22;"><i class="fa-solid fa-circle-exclamation"></i></div>
+            <h1>الإعداد منجز مسبقاً</h1>
+            <p class="sub">تم إنشاء حساب المالك سابقاً ولا يمكن تكرار هذه الخطوة.</p>
+            <a href="/admin/" style="display:block;text-decoration:none;"><button class="btn">تسجيل الدخول →</button></a>
+        </div>
+    </div>
+</div>
+
+<script type="module">
+    import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-app.js";
+    import { getAuth, createUserWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-auth.js";
+    import { getFirestore, doc, getDoc, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-firestore.js";
+    import { firebaseConfig } from "../js/firebase-config.js";
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    const $ = (id) => document.getElementById(id);
+    const showErr = (msg) => { const el = $('errMsg'); el.textContent = msg; el.style.display = 'block'; };
+
+    // هل تم الإعداد مسبقاً؟ (config/bootstrap قابل للقراءة العامة حسب القواعد)
+    async function checkBootstrap() {
+        try {
+            const snap = await getDoc(doc(db, "config", "bootstrap"));
+            if (snap.exists()) {
+                $('setupForm').style.display = 'none';
+                $('alreadyBox').style.display = 'block';
+                return true;
+            }
+        } catch (err) {
+            showErr('تعذر الاتصال بقاعدة البيانات: ' + err.message);
+        }
+        return false;
+    }
+
+    $('btnSetup').addEventListener('click', async () => {
+        $('errMsg').style.display = 'none';
+        const name = $('ownerName').value.trim();
+        const email = $('ownerEmail').value.trim();
+        const pass = $('ownerPass').value;
+        const pass2 = $('ownerPass2').value;
+        const key = $('setupKey').value.trim();
+
+        if (!email || !pass) return showErr('البريد وكلمة المرور مطلوبان.');
+        if (pass.length < 8) return showErr('كلمة المرور يجب أن تكون 8 أحرف على الأقل.');
+        if (pass !== pass2) return showErr('كلمتا المرور غير متطابقتين.');
+        if (!key) return showErr('مفتاح الإعداد مطلوب — تجده في README أو firestore.rules');
+
+        const btn = $('btnSetup');
+        btn.disabled = true; btn.textContent = 'جاري الإنشاء...';
+
+        try {
+            // 1) إنشاء حساب المصادقة
+            const cred = await createUserWithEmailAndPassword(auth, email, pass);
+            const uid = cred.user.uid;
+
+            try {
+                // 2) تسجيل الدور owner (يتحقق من المفتاح عبر قواعد الأمان)
+                await setDoc(doc(db, "users", uid), {
+                    role: 'owner', name: name || 'المالك', email,
+                    active: true, setupKey: key, createdAt: serverTimestamp()
+                });
+                // 3) قفل الإعداد نهائياً — لا يمكن إنشاء مالك آخر بهذا المفتاح
+                await setDoc(doc(db, "config", "bootstrap"), {
+                    uid, setupKey: key, createdAt: serverTimestamp()
+                });
+            } catch (inner) {
+                await signOut(auth).catch(() => {});
+                const msg = inner.code === 'permission-denied'
+                    ? 'المفتاح غير صحيح، أو أن الإعداد منجز مسبقاً.'
+                    : 'فشل تسجيل الدور: ' + inner.message;
+                throw new Error(msg);
+            }
+
+            await signOut(auth).catch(() => {});
+            $('setupForm').style.display = 'none';
+            $('doneBox').style.display = 'block';
+        } catch (err) {
+            const map = {
+                'auth/email-already-in-use': 'هذا البريد مستخدم مسبقاً في نظام المصادقة.',
+                'auth/invalid-email': 'صيغة البريد غير صحيحة.',
+                'auth/weak-password': 'كلمة المرور ضعيفة (8 أحرف على الأقل).',
+                'auth/operation-not-allowed': 'لم يتم تفعيل تسجيل الدخول بالبريد/كلمة المرور من Firebase Console → Authentication.',
+                'auth/network-request-failed': 'تعذر الاتصال بالشبكة.'
+            };
+            showErr(map[err.code] || err.message);
+            btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-user-shield"></i> إنشاء حساب المالك';
+        }
+    });
+
+    checkBootstrap();
+</script>
+
+
+
+    <script src="/js/ripple.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,149 @@
+rules_version = '2';
+
+// ============================================================
+//  قواعد أمان منصة Lamsa Menu SaaS (متعددة المستأجرين)
+// ------------------------------------------------------------
+//  البنية:
+//    tenants/{slug}                  → بطاقة المطعم (اسم، شعار، تواصل، active...)
+//    tenants/{slug}/categories/{id}  → أقسام المنيو
+//    tenants/{slug}/products/{id}    → أصناف المنيو
+//    users/{uid}                     → { role: owner|manager, tenantId?, name, active }
+//    config/bootstrap                 → علامة "تم الإعداد الأول" (تُقرأ عام، وتمنع
+//                                       إنشاء حساب مالك ثانٍ بمفتاح الإعداد)
+//
+//  ملاحظة مهمة: مفتاح الإعداد (LAMSA-OWNER-SETUP-2026) يظهر هنا فقط ولا يظهر
+//  في أي ملف عام. يمكنك تغييره قبل أول نشر — لكن غيّره هنا فقط.
+// ============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function userExists() {
+      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    // المالك / المطور: صلاحيات كاملة على المنصة كلها
+    function isOwner() {
+      return userExists() && userData().role == 'owner' && userData().active != false;
+    }
+
+    // مدير مطعم: صلاحيات على مطعمه فقط (ولا يمكنه تعديل حالة التفعيل أو الرابط)
+    function isManagerOf(tenantId) {
+      return userExists()
+        && userData().role == 'manager'
+        && userData().active != false
+        && userData().tenantId == tenantId;
+    }
+
+    function canManageTenant(tenantId) {
+      return isOwner() || isManagerOf(tenantId);
+    }
+
+    // ============ علامة الإعداد الأول ============
+    // عامة القراءة (لتعرف صفحة /setup إن كان الإعداد منجزاً قبل أي محاولة)
+    // تُنشأ مرة واحدة فقط بمعرفة مفتاح الإعداد، ولا يمكن تعديلها أو حذفها أبداً
+    match /config/bootstrap {
+      allow read: if true;
+      allow create: if request.resource.data.setupKey == 'LAMSA-OWNER-SETUP-2026'
+        && !exists(/databases/$(database)/documents/config/bootstrap);
+      allow update, delete: if false;
+    }
+
+    // ============ سجل المستخدمين والأدوار ============
+    match /users/{uid} {
+      // المالك يقرأ الكل، والمستخدم يقرأ بطاقته فقط (لاحتياج تسجيل الدخول لفحص دوره)
+      allow get, list: if isOwner() || (signedIn() && request.auth.uid == uid);
+
+      // المالك ينشئ الحسابات (مديري المطاعم والملاك الإضافيين).
+      // حساب المالك الأول يُنشأ بدون تسجيل دخول عبر مفتاح الإ-setup مرة واحدة فقط.
+      allow create: if isOwner()
+        || (signedIn()
+            && request.resource.data.role == 'owner'
+            && request.resource.data.setupKey == 'LAMSA-OWNER-SETUP-2026'
+            && !exists(/databases/$(database)/documents/config/bootstrap));
+
+      // المالك فقط يعدل الحسابات، مع منع تخفيض رتبة أي مالك
+      allow update: if isOwner()
+        && !(resource.data.role == 'owner' && request.resource.data.role != 'owner');
+
+      // المالك يحذف أي حساب ما عدا حسابات الملاك
+      allow delete: if isOwner() && resource.data.role != 'owner';
+    }
+
+    // ============ المطاعم (المستأجرون) ============
+    match /tenants/{tenantId} {
+      // بطاقة المطعم: عامة القراءة للمطاعم المفعّلة فقط
+      // (السطر الأول يسمح بقراءة المستند غير الموجود كي تعرض صفحة المنيو رسالة "غير موجود" بدل خطأ صلاحيات)
+      allow get: if !exists(/databases/$(database)/documents/tenants/$(tenantId))
+        || resource.data.active == true
+        || canManageTenant(tenantId);
+      allow list: if isOwner() || resource.data.active == true;
+
+      // إنشاء وحذف المطاعم: المالك فقط
+      allow create, delete: if isOwner();
+
+      // التعديل: المالك أو مدير المطعم نفسه، مع منع المدير من العبث
+      // بحالة التفعيل (active) أو بالرابط (slug = معرف المستند)
+      allow update: if canManageTenant(tenantId) && (
+        isOwner()
+        || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['active', 'slug'])
+      );
+
+      // ---- الأقسام والأصنام: عامة للقراءة للمطاعم المفعّلة ----
+      match /categories/{catId} {
+        allow read: if get(/databases/$(database)/documents/tenants/$(tenantId)).data.active == true
+          || canManageTenant(tenantId);
+        allow write: if canManageTenant(tenantId);
+      }
+      match /products/{prodId} {
+        allow read: if get(/databases/$(database)/documents/tenants/$(tenantId)).data.active == true
+          || canManageTenant(tenantId);
+        allow write: if canManageTenant(tenantId);
+      }
+
+      match /orders/{orderId} {
+        allow read: if canManageTenant(tenantId);
+        allow create: if get(/databases/$(database)/documents/tenants/$(tenantId)).data.active == true
+          && request.resource.data.keys().hasOnly(['customerName', 'location', 'orderType', 'items', 'total', 'status', 'createdAt', 'source'])
+          && request.resource.data.customerName is string
+          && request.resource.data.customerName.size() > 0
+          && request.resource.data.customerName.size() <= 80
+          && request.resource.data.location is string
+          && request.resource.data.location.size() > 0
+          && request.resource.data.location.size() <= 200
+          && request.resource.data.orderType is string
+          && request.resource.data.orderType.size() <= 40
+          && request.resource.data.items is list
+          && request.resource.data.items.size() > 0
+          && request.resource.data.items.size() <= 40
+          && request.resource.data.total is number
+          && request.resource.data.total >= 0
+          && request.resource.data.total <= 1000000
+          && request.resource.data.status == 'new'
+          && request.resource.data.source == 'whatsapp';
+        allow update: if canManageTenant(tenantId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+        allow delete: if isOwner();
+      }
+    }
+
+    // ============ البنية القديمة (نسخة ما قبل SaaS) ============
+    // للقراءة فقط بواسطة المالك — تستخدمها أداة "ترحيل البيانات القديمة"
+    match /categories/{catId} {
+      allow read: if isOwner();
+      allow write: if false;
+    }
+    match /products/{prodId} {
+      allow read: if isOwner();
+      allow write: if false;
+    }
+  }
+}

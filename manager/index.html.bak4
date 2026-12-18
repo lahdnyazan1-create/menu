@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <title>لوحة مدير المطعم — Lamsa Menu</title>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script type="module">import * as __qrcodelib from "https://cdn.jsdelivr.net/npm/qrcode@1.5.3/+esm"; window.qrcode = __qrcodelib;</script>
+    <style>
+        :root { --gold:#b38f4f; --dark:#1e272e; --bg:#f5f6fa; --success:#008450; --danger:#e74c3c; --gray:#7f8c8d; }
+        * { box-sizing:border-box; font-family:'Cairo',sans-serif; margin:0; }
+        body { background:var(--bg); color:var(--dark); min-height:100vh; }
+
+        #view-login { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; }
+        .login-card { background:#fff; max-width:430px; width:100%; border-radius:26px; padding:40px 32px; box-shadow:0 15px 40px rgba(0,0,0,0.07); }
+        .login-logo { width:74px; height:74px; border-radius:22px; background:var(--dark); color:var(--gold); display:flex; align-items:center; justify-content:center; font-size:1.9rem; margin:0 auto 16px; }
+        .login-card h1 { font-size:1.25rem; text-align:center; margin-bottom:4px; }
+        .login-card .sub { text-align:center; color:#8a8e9b; font-size:0.83rem; font-weight:600; margin-bottom:24px; line-height:1.8; }
+        .login-card label { font-weight:700; font-size:0.85rem; display:block; margin-top:13px; }
+        .login-card input { width:100%; padding:13px 15px; margin-top:6px; border-radius:13px; border:1px solid #e4e7eb; background:#fafafa; font-size:0.95rem; }
+        .login-card input:focus { border-color:var(--gold); background:#fff; outline:none; }
+        .btn { border:none; border-radius:13px; padding:13px 20px; font-weight:700; font-size:0.9rem; cursor:pointer; font-family:inherit; display:inline-flex; align-items:center; gap:8px; justify-content:center; transition:filter .2s; }
+        .btn:active { transform:scale(0.98); }
+        .btn:disabled { background:#aab2bd !important; cursor:wait; }
+        .btn-dark { background:var(--dark); color:#fff; }
+        .btn-gold { background:var(--gold); color:#fff; }
+        .btn-ghost { background:#edf2f7; color:var(--dark); }
+        .btn-sm { padding:8px 13px; font-size:0.78rem; border-radius:10px; }
+        .login-err { color:var(--danger); font-size:0.8rem; font-weight:700; text-align:center; margin-top:14px; display:none; }
+
+        #view-app { display:none; }
+        .topbar { background:var(--dark); color:#fff; padding:16px 20px; display:flex; align-items:center; justify-content:space-between; gap:12px; position:sticky; top:0; z-index:100; }
+        .brand { display:flex; align-items:center; gap:12px; min-width:0; }
+        .brand img { width:44px; height:44px; border-radius:13px; object-fit:cover; background:#eee; }
+        .brand-text { font-weight:900; font-size:0.95rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .brand-text small { display:block; font-size:0.68rem; font-weight:700; color:#cfd6de; }
+        .topbar-actions { display:flex; gap:8px; }
+        .logout-btn { background:rgba(255,255,255,0.12); color:#fff; border:none; padding:9px 15px; border-radius:11px; font-weight:700; cursor:pointer; font-family:inherit; font-size:0.78rem; }
+        .logout-btn:hover { background:var(--danger); }
+
+        .wrap { max-width:900px; margin:0 auto; padding:24px 16px 90px; }
+        .page-title h2 { font-size:1.2rem; }
+        .page-title .sub { color:#8a8e9b; font-size:0.8rem; font-weight:600; margin-top:3px; }
+
+        .panel { background:#fff; border-radius:22px; padding:24px; box-shadow:0 6px 18px rgba(0,0,0,0.05); margin-bottom:22px; }
+        .panel h3 { font-size:1.02rem; margin-bottom:14px; }
+
+        .link-card { display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+        .link-card .url { flex:1; min-width:220px; background:#f5f6fa; border:1px dashed #cbd5e0; padding:13px 16px; border-radius:13px; direction:ltr; text-align:left; font-size:0.82rem; font-weight:700; color:#555; word-break:break-all; }
+        .link-actions { display:flex; gap:8px; flex-wrap:wrap; }
+        .qr-wrap { text-align:center; margin-top:16px; }
+        .qr-wrap canvas { border-radius:16px; box-shadow:0 4px 14px rgba(0,0,0,0.08); }
+
+        .pass-form { max-width:430px; }
+        .pass-form label { font-weight:700; font-size:0.83rem; display:block; margin-top:12px; }
+        .pass-form input { width:100%; padding:12px 14px; margin-top:6px; border-radius:12px; border:1px solid #e4e7eb; background:#fafafa; font-size:0.92rem; }
+
+        .no-tenant-box { background:#fdeaea; color:#8f2717; border-radius:18px; padding:22px; font-weight:700; text-align:center; line-height:2; }
+    
+        /* ============ UI Enhancements v2 ============ */
+        body { animation: pageFadeV2 .45s ease-out; }
+        @keyframes pageFadeV2 { from { opacity: 0; } to { opacity: 1; } }
+        .rp-btn { position: relative; overflow: hidden !important; }
+        .rp-btn .rp-ink { position: absolute; border-radius: 50%; transform: scale(0); animation: rp-anim .65s ease-out; pointer-events: none; z-index: 2; }
+        @keyframes rp-anim { to { transform: scale(4); opacity: 0; } }
+        @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+
+        .panel { animation: panelInV2 .5s ease-out backwards; }
+        .panel:nth-child(1) { animation-delay: .05s; }
+        .panel:nth-child(2) { animation-delay: .12s; }
+        .panel:nth-child(3) { animation-delay: .19s; }
+        @keyframes panelInV2 { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+        .btn { transition: filter .2s ease, transform .15s ease; }
+        .btn:active { transform: scale(.97); }
+        .link-card .url { transition: box-shadow .25s ease; }
+        .link-card .url:hover { box-shadow: 0 4px 14px rgba(179,143,79,.15); }
+        /* ============ End v2 ============ */
+
+        /* ============ UI Enhancements v4 — Dark Mode ============ */
+        html[data-theme="dark"] body { background: #0f1216; color: #e8eaed; }
+        html[data-theme="dark"] .topbar { background: #1a1f26; }
+        html[data-theme="dark"] .tabs-bar { background: #16191f; box-shadow: 0 2px 10px rgba(0,0,0,0.3); }
+        html[data-theme="dark"] .tab-btn { background: #242930; color: #b5b8c4; }
+        html[data-theme="dark"] .tab-btn.active { background: var(--gold); color: #1a1f26; }
+        html[data-theme="dark"] .panel,
+        html[data-theme="dark"] .tenant-card,
+        html[data-theme="dark"] .account-row,
+        html[data-theme="dark"] .modal-box,
+        html[data-theme="dark"] .login-card,
+        html[data-theme="dark"] .admin-stat-card { background: #1c2128; color: #e8eaed; }
+        html[data-theme="dark"] .tenant-head h3,
+        html[data-theme="dark"] .account-info div,
+        html[data-theme="dark"] .page-title h2,
+        html[data-theme="dark"] .panel h3 { color: #e8eaed; }
+        html[data-theme="dark"] .sub,
+        html[data-theme="dark"] .hint,
+        html[data-theme="dark"] .account-info .meta { color: #8a929e; }
+        html[data-theme="dark"] .modal-box input,
+        html[data-theme="dark"] .modal-box select,
+        html[data-theme="dark"] .modal-box textarea,
+        html[data-theme="dark"] .import-area,
+        html[data-theme="dark"] .admin-search-input,
+        html[data-theme="dark"] .login-card input,
+        html[data-theme="dark"] .pass-form input { background: #242930; color: #e8eaed; border-color: #333a44; }
+        html[data-theme="dark"] .btn-ghost { background: #242930; color: #e8eaed; }
+        html[data-theme="dark"] .empty-state { color: #6b7280; }
+        html[data-theme="dark"] .loading-line { background: linear-gradient(90deg,#242930 25%,#2f3640 50%,#242930 75%); background-size: 200% 100%; color: transparent; }
+        html[data-theme="dark"] .tenants-grid .loading-line { background: linear-gradient(90deg,#242930 25%,#2f3640 50%,#242930 75%); background-size: 200% 100%; }
+        html[data-theme="dark"] .admin-stat-text b { color: #e8eaed; }
+        html[data-theme="dark"] .summary-ok { background: #0f2f20; color: #6ee7b7; }
+        html[data-theme="dark"] .summary-err { background: #2f1417; color: #fca5a5; }
+        html[data-theme="dark"] .warn-box { background: #2a2318; color: #fbbf24; }
+        #adminThemeToggle { background: rgba(255,255,255,0.12); color: #fff; border: none; padding: 9px 14px; border-radius: 11px; font-weight: 700; cursor: pointer; font-family: inherit; font-size: .8rem; display: inline-flex; align-items: center; gap: 6px; transition: background .2s; }
+        #adminThemeToggle:hover { background: rgba(255,255,255,0.2); }
+        #adminThemeToggle i { transition: transform .5s cubic-bezier(.34,1.56,.64,1); }
+        #adminThemeToggle.spin i { transform: rotate(360deg); }
+        /* ============ End v4 ============ */
+</style>
+</head>
+<body>
+
+<!-- ============ تسجيل الدخول ============ -->
+<div id="view-login">
+    <div class="login-card">
+        <div class="login-logo"><i class="fa-solid fa-user-tie"></i></div>
+        <h1>لوحة مدير المطعم</h1>
+        <p class="sub">لا يمكن إنشاء حساب من هنا — الحسابات تُنشأ وتُسند للمطاعم بواسطة إدارة المنصة فقط.<br>إذا نسيت كلمة المرور تواصل مع إدارة المنصة.</p>
+        <label>البريد الإلكتروني</label>
+        <input type="email" id="loginEmail" dir="ltr" placeholder="you@example.com">
+        <label>كلمة المرور</label>
+        <input type="password" id="loginPass" dir="ltr" placeholder="••••••••">
+        <div class="login-err" id="loginErr"></div>
+        <button class="btn btn-dark" id="btnLogin" style="margin-top:24px;width:100%;">تسجيل الدخول</button>
+    </div>
+</div>
+
+<!-- ============ اللوحة ============ -->
+<div id="view-app">
+    <div class="topbar">
+        <div class="brand">
+            <img id="brandLogo" src="" alt="" style="display:none;">
+            <div class="brand-text">
+                <span id="brandName">لوحة المدير</span>
+                <small id="brandEmail"></small>
+            </div>
+        </div>
+        <div class="topbar-actions">
+            <!-- FIX-M2-MGR -->
+            <button class="logout-btn" id="notifBtn" title="الإشعارات" style="position:relative;">
+                <i class="fa-solid fa-bell"></i>
+                <span id="notifBadge" style="display:none; position:absolute; top:-6px; right:-6px; background:#e74c3c; color:#fff; border-radius:50px; min-width:18px; height:18px; line-height:18px; text-align:center; font-size:0.65rem; font-weight:800; padding:0 4px;">0</span>
+            </button>
+            <button class="logout-btn" id="btnChangePassOpen"><i class="fa-solid fa-key"></i> كلمة المرور</button>
+            <button class="logout-btn" id="btnLogout"><i class="fa-solid fa-right-from-bracket"></i> خروج</button>
+        </div>
+        <div id="notifPanel" style="display:none; position:fixed; top:70px; left:20px; right:20px; max-width:420px; margin:0 auto; background:#fff; border-radius:18px; box-shadow:0 20px 60px rgba(0,0,0,0.22); z-index:2000; max-height:70vh; overflow-y:auto; direction:rtl;">
+            <div style="padding:14px 18px; border-bottom:1px solid #eef0f3; display:flex; justify-content:space-between; align-items:center;">
+                <b>الإشعارات</b>
+                <button id="notifClear" style="background:none; border:none; color:#e74c3c; font-weight:700; cursor:pointer; font-family:inherit;">مسح الكل</button>
+            </div>
+            <div id="notifList" style="padding:8px 0;"></div>
+        </div>
+    </div>
+
+    <div class="wrap">
+        <div class="page-title" style="margin-bottom:18px;">
+            <h2>أهلاً بك 👋 <span id="welcomeName"></span></h2>
+            <div class="sub">من هنا تدير بيانات مطعمك وقائمتك الرقمية — أي تعديل يظهر للعملاء فوراً</div>
+        </div>
+
+        <div id="noTenantBox" class="no-tenant-box" style="display:none;">
+            ⚠️ لا يوجد مطعم مسند لهذا الحساب حالياً.<br>تواصل مع إدارة المنصة لإسناد حسابك إلى مطعمك.
+        </div>
+
+        <div id="dashboardContent" style="display:none;">
+            <!-- رابط المنيو + QR -->
+            <div class="panel">
+                <h3><i class="fa-solid fa-link" style="color:var(--gold);"></i> رابط منيو مطعمك</h3>
+                <div class="link-card">
+                    <div class="url" id="menuUrl"></div>
+                    <div class="link-actions">
+                        <button class="btn btn-gold btn-sm" id="btnCopyLink"><i class="fa-solid fa-copy"></i> نسخ</button>
+                        <a id="btnOpenMenu" href="#" target="_blank" class="btn btn-dark btn-sm" style="text-decoration:none;"><i class="fa-solid fa-up-right-from-square"></i> فتح المنيو</a>
+                    </div>
+                </div>
+                <div class="qr-wrap"><canvas id="qrCanvas"></canvas></div>
+            </div>
+
+            <!-- بيانات المطعم -->
+            <div id="tenantInfoMount"></div>
+
+            <!-- المنيو -->
+            <div style="text-align:left; margin:10px 0;">
+            <button class="btn btn-gold btn-sm" id="btnExportCsv" style="font-size:0.8rem;"><i class="fa-solid fa-file-csv"></i> تصدير قائمة الأصناف CSV</button>
+        </div>
+        <div id="menuMount"></div>
+        </div>
+
+        <!-- تغيير كلمة المرور -->
+        <div class="panel pass-form" id="passPanel" style="display:none;">
+            <h3><i class="fa-solid fa-key" style="color:var(--gold);"></i> تغيير كلمة المرور</h3>
+            <label>كلمة المرور الحالية</label>
+            <input type="password" id="curPass" dir="ltr">
+            <label>كلمة المرور الجديدة (8 أحرف على الأقل)</label>
+            <input type="password" id="newPass" dir="ltr">
+            <label>تأكيد كلمة المرور الجديدة</label>
+            <input type="password" id="newPass2" dir="ltr">
+            <div style="display:flex;gap:10px;margin-top:18px;">
+                <button class="btn btn-gold" id="btnSavePass">حفظ كلمة المرور الجديدة</button>
+                <button class="btn btn-ghost" id="btnCancelPass">إلغاء</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-app.js";
+    import {
+        getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut,
+        updatePassword, reauthenticateWithCredential, EmailAuthProvider
+    } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-auth.js";
+    import { getFirestore, doc, getDoc } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-firestore.js";
+    import { firebaseConfig } from "../js/firebase-config.js";
+    import { toast, copyText, esc, renderQr, downloadProductsCsv } from "../js/ui-utils.js";
+    import { createMenuEditor, createTenantInfoEditor, loadMenuFromDb } from "../js/tenant-editor.js";
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    const $ = (id) => document.getElementById(id);
+    const publicBase = () => location.origin;
+
+    function showLoginError(msg) {
+        const el = $('loginErr');
+        el.textContent = msg;
+        el.style.display = 'block';
+    }
+
+    onAuthStateChanged(auth, async (user) => {
+        if (!user) {
+            $('view-login').style.display = 'flex';
+            $('view-app').style.display = 'none';
+            return;
+        }
+        try {
+            const snap = await getDoc(doc(db, "users", user.uid));
+            const u = snap.data();
+            const isManager = snap.exists() && u.role === 'manager' && u.active !== false;
+            const isOwner = snap.exists() && u.role === 'owner' && u.active !== false;
+
+            // المطور يدخل من لوحته الخاصة وليس من هنا
+            if (!isManager && !isOwner) {
+                await signOut(auth);
+                showLoginError('هذا الحساب غير مفعل أو لا يملك صلاحيات — تواصل مع إدارة المنصة.');
+                return;
+            }
+
+            $('view-login').style.display = 'none';
+            $('view-app').style.display = 'block';
+            $('brandEmail').textContent = user.email;
+            $('welcomeName').textContent = u.name || '';
+
+            const tenantId = u.tenantId;
+            if (!tenantId) {
+                $('noTenantBox').style.display = 'block';
+                $('dashboardContent').style.display = 'none';
+                return;
+            }
+
+            const tenantSnap = await getDoc(doc(db, "tenants", tenantId));
+            if (!tenantSnap.exists()) {
+                $('noTenantBox').style.display = 'block';
+                $('dashboardContent').style.display = 'none';
+                return;
+            }
+            const t = { slug: tenantId, ...tenantSnap.data() };
+            $('dashboardContent').style.display = 'block';
+
+            $('brandName').textContent = t.name || tenantId;
+            if (t.logo) { $('brandLogo').src = t.logo; $('brandLogo').style.display = 'block'; }
+
+            const link = `${publicBase()}/r/${tenantId}`;
+            $('menuUrl').textContent = link;
+            $('btnOpenMenu').href = link;
+            $('btnCopyLink').onclick = async () => {
+                const ok = await copyText(link);
+                toast(ok ? 'تم نسخ الرابط — شاركه مع عملائك أو اطبعه على بطاقة NFC' : 'تعذر النسخ', ok ? 'success' : 'error');
+            };
+            renderQr($('qrCanvas'), link).catch(() => {});
+
+            // FIX-M2-MGR — CSV export
+            const csvBtn = document.getElementById('btnExportCsv');
+            if (csvBtn) {
+                csvBtn.onclick = async () => {
+                    try {
+                        const { categories, products } = await loadMenuFromDb(db, tenantId);
+                        if (!products.length) { toast('لا توجد أصناف للتصدير', 'error'); return; }
+                        downloadProductsCsv(products, categories, t.name || tenantId);
+                        toast(`تم تصدير ${products.length} صنف إلى CSV`);
+                        window.lamsaNotify && lamsaNotify('تصدير CSV', `${products.length} صنف من ${t.name || tenantId}`, 'success');
+                    } catch (err) { toast('فشل التصدير: ' + err.message, 'error'); }
+                };
+            }
+
+            createTenantInfoEditor($('tenantInfoMount'), {
+                db, tenantSlug: tenantId, canEditStatus: false,
+                getPublicLink: (s) => `${publicBase()}/r/${s}`
+            });
+            createMenuEditor($('menuMount'), {
+                db, tenantSlug: tenantId, tenantCurrency: t.currency || '₪'
+            });
+        } catch (err) {
+            showLoginError('تعذر التحقق من الحساب: ' + err.message);
+        }
+    });
+
+    $('btnLogin').addEventListener('click', async () => {
+        $('loginErr').style.display = 'none';
+        const email = $('loginEmail').value.trim();
+        const pass = $('loginPass').value;
+        if (!email || !pass) return showLoginError('أدخل البريد وكلمة المرور.');
+        try {
+            await signInWithEmailAndPassword(auth, email, pass);
+        } catch (err) {
+            const map = {
+                'auth/invalid-email': 'صيغة البريد غير صحيحة.',
+                'auth/user-not-found': 'لا يوجد حساب بهذا البريد.',
+                'auth/wrong-password': 'كلمة المرور غير صحيحة.',
+                'auth/too-many-requests': 'محاولات كثيرة — انتظر قليلاً ثم أعد المحاولة.',
+                'auth/network-request-failed': 'تعذر الاتصال بالشبكة.'
+            };
+            showLoginError(map[err.code] || 'فشل تسجيل الدخول: ' + err.message);
+        }
+    });
+
+    $('btnLogout').addEventListener('click', async () => {
+        await signOut(auth);
+        location.reload();
+    });
+
+    // ---------- تغيير كلمة المرور ----------
+    $('btnChangePassOpen').addEventListener('click', () => {
+        const p = $('passPanel');
+        p.style.display = p.style.display === 'none' ? 'block' : 'none';
+        if (p.style.display === 'block') p.scrollIntoView({ behavior: 'smooth' });
+    });
+    $('btnCancelPass').addEventListener('click', () => $('passPanel').style.display = 'none');
+
+    $('btnSavePass').addEventListener('click', async () => {
+        const cur = $('curPass').value;
+        const nw = $('newPass').value;
+        const nw2 = $('newPass2').value;
+        if (!cur) return toast('أدخل كلمة المرور الحالية', 'error');
+        if (nw.length < 8) return toast('كلمة المرور الجديدة 8 أحرف على الأقل', 'error');
+        if (nw !== nw2) return toast('كلمتا المرور الجديدتان غير متطابقتين', 'error');
+
+        const user = auth.currentUser;
+        if (!user) return;
+        const btn = $('btnSavePass');
+        btn.disabled = true;
+        try {
+            const cred = EmailAuthProvider.credential(user.email, cur);
+            await reauthenticateWithCredential(user, cred);
+            await updatePassword(user, nw);
+            toast('تم تغيير كلمة المرور بنجاح');
+            $('curPass').value = $('newPass').value = $('newPass2').value = '';
+            $('passPanel').style.display = 'none';
+        } catch (err) {
+            const map = {
+                'auth/wrong-password': 'كلمة المرور الحالية غير صحيحة.',
+                'auth/weak-password': 'كلمة المرور الجديدة ضعيفة.',
+                'auth/too-many-requests': 'محاولات كثيرة — انتظر قليلاً.'
+            };
+            toast(map[err.code] || 'فشل التغيير: ' + err.message, 'error');
+        } finally { btn.disabled = false; }
+    });
+</script>
+
+
+
+
+<script>
+(function(){
+  if (window.__adminThemeV4) return; window.__adminThemeV4 = true;
+  var key = 'lamsa-admin-theme';
+  var saved = null;
+  try { saved = localStorage.getItem(key); } catch(e){}
+  var pref = saved || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  function apply(t) {
+    document.documentElement.setAttribute('data-theme', t);
+    try { localStorage.setItem(key, t); } catch(e){}
+    var btn = document.getElementById('adminThemeToggle');
+    if (btn) {
+      var icon = btn.querySelector('i');
+      if (icon) icon.className = t === 'dark' ? 'fa-solid fa-sun' : 'fa-solid fa-moon';
+      btn.classList.add('spin');
+      setTimeout(function(){ btn.classList.remove('spin'); }, 550);
+    }
+  }
+  apply(pref);
+  window.toggleAdminTheme = function() {
+    var cur = document.documentElement.getAttribute('data-theme') || 'light';
+    apply(cur === 'dark' ? 'light' : 'dark');
+  };
+  function inject() {
+    var actions = document.querySelector('.topbar-actions') || document.querySelector('.topbar-user');
+    if (actions && !document.getElementById('adminThemeToggle')) {
+      var b = document.createElement('button');
+      b.id = 'adminThemeToggle';
+      b.type = 'button';
+      b.title = 'تبديل الوضع الليلي';
+      var t = document.documentElement.getAttribute('data-theme');
+      b.innerHTML = '<i class="' + (t === 'dark' ? 'fa-solid fa-sun' : 'fa-solid fa-moon') + '"></i>';
+      b.addEventListener('click', window.toggleAdminTheme);
+      actions.insertBefore(b, actions.firstChild);
+      return true;
+    }
+    return false;
+  }
+  if (!inject()) {
+    var tries = 0;
+    var iv = setInterval(function(){ if (inject() || ++tries > 40) clearInterval(iv); }, 200);
+  }
+})();
+</script>
+
+    <script src="/js/ripple.js" defer></script>
+<script>
+(function(){
+  if (window.__m2notif) return; window.__m2notif = true;
+  const KEY = 'lamsa-notifs-v1';
+  const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch(_) { return []; } };
+  const save = (a) => { try { localStorage.setItem(KEY, JSON.stringify(a.slice(0,50))); } catch(_){} };
+  window.lamsaNotify = function(t, b, ty) { const a = load(); a.unshift({ id: Date.now()+Math.random(), title: t, body: b || '', type: ty || 'info', ts: Date.now(), read: false }); save(a); render(); };
+  function ago(ts) { const s = Math.floor((Date.now()-ts)/1000); if (s<60) return 'الآن'; if (s<3600) return Math.floor(s/60)+' د'; if (s<86400) return Math.floor(s/3600)+' س'; return Math.floor(s/86400)+' يوم'; }
+  function render() {
+    const l = document.getElementById('notifList'); const b = document.getElementById('notifBadge');
+    if (!l || !b) return;
+    const a = load(); const u = a.filter(n => !n.read).length;
+    if (u) { b.textContent = u > 9 ? '9+' : u; b.style.display = ''; } else b.style.display = 'none';
+    if (!a.length) { l.innerHTML = '<div style="padding:30px; text-align:center; color:#9aa3b0; font-weight:600;">لا توجد إشعارات</div>'; return; }
+    const im = { info:'fa-circle-info', success:'fa-circle-check', warning:'fa-triangle-exclamation' };
+    const cm = { info:'#3498db', success:'#008450', warning:'#f39c12' };
+    l.innerHTML = a.map(n => `<div style="padding:12px 18px; border-bottom:1px solid #f3f5f7; display:flex; gap:12px; ${n.read ? 'opacity:0.6;' : ''}"><i class="fa-solid ${im[n.type]||im.info}" style="color:${cm[n.type]||cm.info};"></i><div style="flex:1;"><div style="font-weight:800; font-size:0.9rem;">${n.title}</div>${n.body?`<div style="font-size:0.78rem; color:#6a7280; margin-top:3px;">${n.body}</div>`:''}<div style="font-size:0.7rem; color:#9aa3b0; margin-top:5px;">${ago(n.ts)}</div></div></div>`).join('');
+  }
+  function init() {
+    const bt = document.getElementById('notifBtn'); const p = document.getElementById('notifPanel'); const c = document.getElementById('notifClear');
+    if (!bt || !p) return;
+    bt.addEventListener('click', (e) => { e.stopPropagation(); const s = p.style.display === 'none'; p.style.display = s ? 'block' : 'none'; if (s) { const a = load(); a.forEach(n => n.read = true); save(a); setTimeout(render, 800); } });
+    document.addEventListener('click', (e) => { if (!p.contains(e.target) && e.target !== bt && !bt.contains(e.target)) p.style.display = 'none'; });
+    if (c) c.addEventListener('click', () => { save([]); render(); });
+    render();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();
+</script>
+</body>
+</html>

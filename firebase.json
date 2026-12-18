@@ -1,0 +1,46 @@
+{
+  "hosting": {
+    "public": ".",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**",
+      "venv/**",
+      "examples/**",
+      "README.md",
+      "firestore.rules",
+      "firestore.indexes.json",
+      "_legacy-backup/**",
+      "_dev/**",
+      "admin.html",
+      "run-tests.mjs",
+      "gui-test-screenshots/**",
+      "project_context.txt",
+      "dj.py",
+      "*.py",
+      "_ui-backup-*/**",
+      "_snapchat-backup-*/**",
+      "_emoji-backup-*/**",
+      "_fix-audit-backup-*/**",
+      "_v*-backup*/**",
+      "_*-backup*/**",
+      "_edit-category-backup-*/**",
+      "_remove-i18n-backup-*/**",
+      "_mission2-backup-*/**"
+    ],
+    "cleanUrls": true,
+    "rewrites": [
+      {
+        "source": "/r/**",
+        "destination": "/r/index.html"
+      }
+    ]
+  },
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "storage": {
+    "rules": "storage.rules"
+  }
+}

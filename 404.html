@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>الصفحة غير موجودة — Lamsa Menu</title>
+    <style>
+        body { background:#f5f6fa; color:#1e272e; font-family:'Cairo',system-ui,sans-serif; margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; }
+        .box { background:#fff; max-width:400px; width:100%; border-radius:24px; padding:40px 30px; text-align:center; box-shadow:0 12px 34px rgba(0,0,0,0.06); }
+        .code { font-size:2.6rem; font-weight:900; color:#b38f4f; }
+        h1 { font-size:1.2rem; margin:8px 0 10px; }
+        p { color:#7f8c8d; font-size:0.88rem; font-weight:600; line-height:1.9; margin:0 0 22px; }
+        a { display:block; background:#1e272e; color:#fff; text-decoration:none; font-weight:800; padding:14px; border-radius:14px; font-size:0.92rem; }
+    
+        /* ============ UI Enhancements v2 ============ */
+        body { animation: pageFadeV2 .45s ease-out; }
+        @keyframes pageFadeV2 { from { opacity: 0; } to { opacity: 1; } }
+        .rp-btn { position: relative; overflow: hidden !important; }
+        .rp-btn .rp-ink { position: absolute; border-radius: 50%; transform: scale(0); animation: rp-anim .65s ease-out; pointer-events: none; z-index: 2; }
+        @keyframes rp-anim { to { transform: scale(4); opacity: 0; } }
+        @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+
+        .box { animation: boxBounceV2 .7s cubic-bezier(.34,1.56,.64,1); }
+        @keyframes boxBounceV2 { 0% { opacity: 0; transform: scale(.85) translateY(20px); } 60% { transform: scale(1.03) translateY(-3px); } 100% { opacity: 1; transform: scale(1) translateY(0); } }
+        .code { animation: codeGlowV2 2.5s ease-in-out infinite; }
+        @keyframes codeGlowV2 { 0%,100% { text-shadow: 0 0 0 rgba(179,143,79,0); } 50% { text-shadow: 0 0 24px rgba(179,143,79,.35); } }
+        a { transition: transform .2s ease, background .2s ease; }
+        a:hover { background: #2d3748 !important; }
+        a:active { transform: scale(.98); }
+        /* ============ End v2 ============ */
+</style>
+</head>
+<body>
+    <div class="box">
+        <div class="code">404</div>
+        <h1>الصفحة غير موجودة</h1>
+        <p>الرابط الذي طلبته غير متاح.<br>تأكد من صحة رابط المنيو — روابط المطاعم تبدأ بـ /r/ متبوعة باسم المطعم.</p>
+        <a href="/">العودة للصفحة الرئيسية</a>
+    </div>
+
+
+
+    <script src="/js/ripple.js" defer></script>
+</body>
+</html>
