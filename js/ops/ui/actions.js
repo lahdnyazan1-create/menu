@@ -1,0 +1,636 @@
+// ============================================================
+//  Lamsa Ops — إجراءات التشغيل (Actions)
+//  تجمع محرك العمليات مع المخزن والواجهة: تنفيذ، حفظ، تنبيه.
+//  في الوضع السحابي تُنفّذ العمليات المركّبة على السيرفر أولاً،
+//  وإن لم تتوفر Functions نعود للتنفيذ المحلي مع تنبيه.
+// ============================================================
+import * as ops from '../domain/operations.js';
+import { createRecipe, computeRecipeCost } from '../domain/recipes.js';
+import { createJournal } from '../domain/ledger.js';
+import { DEFAULT_LOYALTY } from '../domain/loyalty.js';
+import { buildInsights, answerLocally } from '../domain/forecast.js';
+import { GATEWAYS } from '../domain/payments.js';
+import { getPlan, checkLimit, PLAN_IDS, PLANS } from '../domain/subscription.js';
+import { newId, normalizeHostname, isValidHostname } from '../core/id.js';
+import { pct } from '../core/money.js';
+
+export function createActions(app) {
+    const get = () => app.store.getState();
+    const set = (updater) => app.store.setState(updater);
+
+    function ok(message) { app.toast(message, 'ok'); }
+    function fail(err) { app.toast(err?.message || String(err), 'danger'); }
+
+    function perform(fn, success, { silent = false } = {}) {
+        try {
+            const result = fn();
+            if (success) ok(success);
+            if (!silent) app.rerender();
+            return result;
+        } catch (err) {
+            console.error('[ops action]', err);
+            fail(err);
+            return null;
+        }
+    }
+
+    function touch(entity, detail) {
+        set(state => ({
+            ...state,
+            auditLog: [{
+                id: newId('log'), at: new Date().toISOString(), action: entity, entity,
+                entityId: null, by: app.user?.name || 'manager', detail
+            }, ...(state.auditLog || [])].slice(0, 500)
+        }));
+    }
+
+    return {
+        toast: app.toast,
+
+        // ---------------- البيع ----------------
+        async commitSale(draft) {
+            try {
+                if (app.store.mode === 'cloud' && app.store.commitSale) {
+                    try {
+                        const result = await app.store.commitSale(draft, { by: app.user?.name || 'cashier' });
+                        await app.store.reload();
+                        ok('تم تسجيل الفاتورة');
+                        app.rerender();
+                        return result?.sale || null;
+                    } catch (err) {
+                        console.warn('[ops] cloud sale failed, falling back local', err);
+                        app.toast('تعذر الاتصال بالسيرفر — تم الحفظ محلياً', 'warn');
+                    }
+                }
+                const result = ops.commitSale(get(), draft, { by: app.user?.name || 'cashier' });
+                set(result.state);
+                ok(`تم تسجيل الفاتورة ${result.sale.number}`);
+                app.rerender();
+                return result;
+            } catch (err) {
+                fail(err);
+                return null;
+            }
+        },
+
+        refundSale(saleId, amount, reason) {
+            return perform(
+                () => {
+                    const result = ops.refundSaleCompletely(get(), saleId, { amount, reason, by: app.user?.name || 'manager' });
+                    set(result.state);
+                    return result;
+                },
+                'تم تنفيذ الاسترداد وعكس القيد'
+            );
+        },
+
+        // ---------------- المخزون ----------------
+        addItem(itemDraft, branchId, openingQty) {
+            return perform(
+                () => {
+                    const result = ops.addInventoryItem(get(), itemDraft, { branchId, openingQty, by: app.user?.name });
+                    set(result.state);
+                    return result;
+                },
+                'تمت إضافة المادة للمخزون'
+            );
+        },
+
+        quickReceive({ itemId, qty, unitCost, supplierId, branchId, invoiceNo }) {
+            return perform(
+                () => {
+                    const state = get();
+                    const result = ops.receiveDirect(state, {
+                        supplierId, branchId, invoiceNo,
+                        lines: [{ itemId, qty, unitCost }],
+                        paid: Math.round(qty * unitCost),
+                        paymentMethod: 'cash',
+                        by: app.user?.name || 'storekeeper'
+                    });
+                    set(result.state);
+                    return result;
+                },
+                'تم استلام الكمية وتحديث متوسط التكلفة'
+            );
+        },
+
+        recordWaste({ itemId, qty, reason, branchId }) {
+            return perform(
+                () => {
+                    const result = ops.recordWaste(get(), { itemId, qty, reason, branchId, by: app.user?.name || 'staff' });
+                    set(result.state);
+                    return result;
+                },
+                'تم تسجيل التالف وقيده محاسبياً'
+            );
+        },
+
+        stockCount(rows, branchId) {
+            return perform(
+                () => {
+                    const result = ops.stockCount(get(), { branchId, counts: rows, by: app.user?.name });
+                    set(result.state);
+                    return result;
+                },
+                'تم حفظ الجرد وتسوية الفروقات'
+            );
+        },
+
+        transferStock({ fromBranchId, toBranchId, lines, note }) {
+            return perform(
+                () => {
+                    const result = ops.transferStock(get(), { fromBranchId, toBranchId, lines, note, by: app.user?.name });
+                    set(result.state);
+                    return result;
+                },
+                'تم تحويل المخزون بين الفرعين'
+            );
+        },
+
+        updateItem(itemId, patch) {
+            return perform(() => {
+                set(state => ({
+                    ...state,
+                    items: state.items.map(i => i.id === itemId ? { ...i, ...patch } : i)
+                }));
+            }, 'تم تحديث بيانات المادة', { silent: true });
+        },
+
+        createPO(draft) {
+            return perform(
+                () => {
+                    const result = ops.createPurchaseOrder(get(), draft);
+                    set(result.state);
+                    return result;
+                },
+                'تم إنشاء أمر الشراء'
+            );
+        },
+
+        sendPO(poId) {
+            return perform(
+                () => {
+                    const result = ops.sendPurchaseOrder(get(), poId, app.user?.name);
+                    set(result.state);
+                    return result;
+                },
+                'تم إرسال أمر الشراء للمورد'
+            );
+        },
+
+        receivePO(poId, { receivedLines, paid, paymentMethod, invoiceNo }) {
+            return perform(
+                () => {
+                    const result = ops.receivePurchaseOrder(get(), poId, {
+                        receivedLines, paid, paymentMethod, invoiceNo,
+                        by: app.user?.name || 'storekeeper'
+                    });
+                    set(result.state);
+                    return result;
+                },
+                'تم الاستلام وتحديث المخزون والقيود'
+            );
+        },
+
+        addSupplier(draft) {
+            return perform(() => {
+                set(state => ({ ...state, suppliers: [...state.suppliers, { ...draft, id: newId('sup'), rating: 4 }] }));
+            }, 'تمت إضافة المورد');
+        },
+
+        // ---------------- الوصفات ----------------
+        saveRecipe(recipeDraft) {
+            return perform(
+                () => {
+                    const recipe = createRecipe(recipeDraft);
+                    set(state => {
+                        const idx = state.recipes.findIndex(r => r.productId === recipe.productId);
+                        const recipes = idx >= 0
+                            ? state.recipes.map((r, i) => (i === idx ? recipe : r))
+                            : [...state.recipes, recipe];
+                        return {
+                            ...state,
+                            recipes,
+                            products: state.products.map(p => p.id === recipe.productId
+                                ? { ...p, hasRecipe: true, recipeUpdatedAt: recipe.updatedAt }
+                                : p)
+                        };
+                    });
+                    return recipe;
+                },
+                'تم حفظ الوصفة وإعادة حساب التكلفة'
+            );
+        },
+
+        applyPrice(productId, priceMajor) {
+            return perform(() => {
+                set(state => ({
+                    ...state,
+                    products: state.products.map(p => p.id === productId
+                        ? { ...p, prices: { ...(p.prices || {}), 'عادي': Number(priceMajor) }, updatedAt: new Date().toISOString() }
+                        : p)
+                }));
+            }, 'تم تحديث سعر البيع');
+        },
+
+        // ---------------- المحاسبة ----------------
+        addJournal({ date, memo, lines }) {
+            return perform(
+                () => {
+                    const state = get();
+                    const journal = createJournal({ date, memo, lines, refType: 'manual', createdBy: app.user?.name });
+                    journal.id = `JV-M-${newId('')}`.slice(0, 18).toUpperCase();
+                    set({
+                        ...state,
+                        journals: [...state.journals, journal],
+                        auditLog: [{
+                            id: newId('log'), at: new Date().toISOString(), action: 'journal.add',
+                            entity: 'journal', entityId: journal.id, by: app.user?.name || 'accountant', detail: memo
+                        }, ...(state.auditLog || [])].slice(0, 500)
+                    });
+                    return journal;
+                },
+                'تم ترحيل القيد بنجاح'
+            );
+        },
+
+        settleVat() {
+            return perform(
+                () => {
+                    const result = ops.settleVat(get(), { by: app.user?.name || 'accountant' });
+                    set(result.state);
+                    return result;
+                },
+                'تم إقفال ضريبة القيمة المضافة'
+            );
+        },
+
+        // ---------------- الورديات ----------------
+        openShift(branchId, openingFloat) {
+            return perform(
+                () => {
+                    const result = ops.openShift(get(), { branchId, cashier: app.user?.name || 'cashier', openingFloat });
+                    set(result.state);
+                    return result;
+                },
+                'تم فتح الوردية'
+            );
+        },
+
+        closeShift(sessionId, countedCash, notes) {
+            return perform(
+                () => {
+                    const result = ops.closeShift(get(), { sessionId, countedCash, notes, by: app.user?.name || 'cashier' });
+                    set(result.state);
+                    return result;
+                },
+                'تم إقفال الوردية'
+            );
+        },
+
+        // ---------------- التوصيل ----------------
+        assignDelivery(deliveryId, driverId) {
+            return perform(
+                () => {
+                    const result = ops.assignDelivery(get(), { deliveryId, driverId, by: app.user?.name || 'dispatcher' });
+                    set(result.state);
+                    return result;
+                },
+                'تم إسناد التوصيل'
+            );
+        },
+
+        updateDeliveryStatus(deliveryId, status) {
+            return perform(
+                () => {
+                    const result = ops.updateDeliveryStatus(get(), { deliveryId, status, by: app.user?.name });
+                    set(result.state);
+                    return result;
+                },
+                'تم تحديث حالة التوصيل'
+            );
+        },
+
+        settleDriverCash(driverId, amount) {
+            return perform(
+                () => {
+                    const result = ops.settleDriverCash(get(), { driverId, amount, by: app.user?.name || 'accountant' });
+                    set(result.state);
+                    return result;
+                },
+                'تمت تسوية عهدة السائق'
+            );
+        },
+
+        payDriverCommission(driverId, amount) {
+            return perform(
+                () => {
+                    const result = ops.payDriverCommission(get(), { driverId, amount, by: app.user?.name || 'accountant' });
+                    set(result.state);
+                    return result;
+                },
+                'تم صرف مستحقات السائق'
+            );
+        },
+
+        saveDriver(draft) {
+            return perform(() => {
+                set(state => {
+                    if (draft.id) {
+                        return { ...state, drivers: state.drivers.map(d => d.id === draft.id ? { ...d, ...draft } : d) };
+                    }
+                    return {
+                        ...state,
+                        drivers: [...state.drivers, {
+                            id: newId('drv'), status: 'available', active: true, maxConcurrent: 3,
+                            activeDeliveries: 0, cashOnHand: 0, earningsPending: 0, deliveriesToday: 0,
+                            rating: 4.5, zoneIds: [], commissionModel: 'flat_plus_pct',
+                            joinedAt: new Date().toISOString(), ...draft
+                        }]
+                    };
+                });
+            }, draft.id ? 'تم تحديث السائق' : 'تمت إضافة السائق');
+        },
+
+        // ---------------- الولاء ----------------
+        adjustPoints(customerId, deltaPoints, reason = 'تعديل يدوي') {
+            return perform(() => {
+                set(state => ({
+                    ...state,
+                    customers: state.customers.map(c => c.id === customerId
+                        ? { ...c, points: Math.max(0, (c.points || 0) + Math.round(Number(deltaPoints) || 0)) }
+                        : c)
+                }));
+            }, 'تم تعديل نقاط العميل');
+        },
+
+        saveCoupon(couponDraft) {
+            return perform(() => {
+                set(state => {
+                    const code = String(couponDraft.code || '').toUpperCase().trim();
+                    if (!code) throw new Error('كود الكوبون مطلوب');
+                    const exists = state.coupons.find(c => c.code === code);
+                    const coupon = {
+                        code,
+                        type: couponDraft.type || 'percent',
+                        value: Number(couponDraft.value) || 0,
+                        minSubtotal: Math.round((Number(couponDraft.minSubtotal) || 0) * 100),
+                        maxDiscount: couponDraft.maxDiscount ? Math.round(Number(couponDraft.maxDiscount) * 100) : null,
+                        maxUses: Number(couponDraft.maxUses) || null,
+                        uses: exists ? exists.uses : 0,
+                        perCustomerLimit: Number(couponDraft.perCustomerLimit) || null,
+                        active: couponDraft.active !== false,
+                        stackable: !!couponDraft.stackable,
+                        expiresAt: couponDraft.expiresAt || null,
+                        description: couponDraft.description || '',
+                        channels: couponDraft.channels || [],
+                        productIds: couponDraft.productIds || []
+                    };
+                    return {
+                        ...state,
+                        coupons: exists
+                            ? state.coupons.map(c => c.code === code ? coupon : c)
+                            : [...state.coupons, coupon]
+                    };
+                });
+            }, 'تم حفظ الكوبون');
+        },
+
+        toggleCoupon(code) {
+            return perform(() => {
+                set(state => ({
+                    ...state,
+                    coupons: state.coupons.map(c => c.code === code ? { ...c, active: !c.active } : c)
+                }));
+            }, 'تم تحديث حالة الكوبون');
+        },
+
+        saveLoyaltySettings(patch) {
+            return perform(() => {
+                set(state => ({
+                    ...state,
+                    settings: {
+                        ...state.settings,
+                        loyalty: { ...DEFAULT_LOYALTY, ...(state.settings.loyalty || {}), ...patch }
+                    }
+                }));
+            }, 'تم حفظ إعدادات الولاء');
+        },
+
+        // ---------------- الفروع ----------------
+        saveBranch(draft) {
+            return perform(() => {
+                set(state => {
+                    if (draft.id) {
+                        return { ...state, branches: state.branches.map(b => b.id === draft.id ? { ...b, ...draft } : b) };
+                    }
+                    const branch = { id: newId('br'), active: true, ...draft };
+                    return {
+                        ...state,
+                        branches: [...state.branches, branch],
+                        levels: state.levels
+                    };
+                });
+            }, draft.id ? 'تم تحديث الفرع' : 'تمت إضافة الفرع');
+        },
+
+        // ---------------- المدفوعات ----------------
+        saveGateway(gatewayId, config) {
+            return perform(() => {
+                set(state => ({
+                    ...state,
+                    paymentSettings: {
+                        ...(state.paymentSettings || {}),
+                        gateways: {
+                            ...(state.paymentSettings?.gateways || {}),
+                            [gatewayId]: { ...(state.paymentSettings?.gateways?.[gatewayId] || {}), ...config }
+                        }
+                    }
+                }));
+            }, `تم حفظ إعدادات ${GATEWAYS[gatewayId]?.name || gatewayId}`);
+        },
+
+        createPaymentIntent({ amount, gateway = 'stripe', method = 'online', description = '' }) {
+            return perform(() => {
+                const intent = {
+                    id: newId('pay'),
+                    amount: Math.round(Number(amount) || 0),
+                    currency: 'ILS',
+                    method,
+                    gateway,
+                    status: 'requires_payment',
+                    description,
+                    createdAt: new Date().toISOString(),
+                    updatedAt: new Date().toISOString(),
+                    refunds: [],
+                    attempts: [],
+                    simulated: true
+                };
+                set(state => ({ ...state, payments: [...(state.payments || []), intent] }));
+                return intent;
+            }, 'تم إنشاء عملية دفع تجريبية');
+        },
+
+        setPaymentStatus(paymentId, status) {
+            return perform(() => {
+                set(state => ({
+                    ...state,
+                    payments: state.payments.map(p => p.id === paymentId
+                        ? { ...p, status, updatedAt: new Date().toISOString(), ...(status === 'paid' ? { paidAt: new Date().toISOString() } : {}) }
+                        : p)
+                }));
+            }, 'تم تحديث حالة الدفع');
+        },
+
+        // ---------------- الدومين ----------------
+        addDomain(host) {
+            return perform(() => {
+                const clean = normalizeHostname(host);
+                if (!isValidHostname(clean)) throw new Error('صيغة النطاق غير صحيحة');
+                set(state => {
+                    if (state.domains.some(d => d.host === clean)) throw new Error('النطاق مضاف مسبقاً');
+                    return {
+                        ...state,
+                        domains: [...state.domains, {
+                            host: clean, status: 'pending_dns', createdAt: new Date().toISOString(),
+                            ssl: 'pending', primary: false
+                        }]
+                    };
+                });
+            }, 'تمت إضافة النطاق — أضف سجلات DNS للتحقق');
+        },
+
+        verifyDomain(host) {
+            return perform(() => {
+                set(state => ({
+                    ...state,
+                    domains: state.domains.map(d => d.host === host
+                        ? { ...d, status: 'verified', ssl: 'active', verifiedAt: new Date().toISOString() }
+                        : d)
+                }));
+            }, 'تم التحقق من النطاق وتفعيل شهادة SSL (محاكاة)');
+        },
+
+        removeDomain(host) {
+            return perform(() => {
+                set(state => ({ ...state, domains: state.domains.filter(d => d.host !== host) }));
+            }, 'تم حذف النطاق');
+        },
+
+        // ---------------- الإعدادات ----------------
+        saveSettings(patch) {
+            return perform(() => {
+                set(state => ({ ...state, settings: { ...state.settings, ...patch } }));
+            }, 'تم حفظ الإعدادات');
+        },
+
+        saveTenantInfo(patch) {
+            return perform(() => {
+                set(state => ({ ...state, tenant: { ...state.tenant, ...patch } }));
+            }, 'تم حفظ بيانات المطعم');
+        },
+
+        changePlan(planId) {
+            return perform(() => {
+                set(state => ({
+                    ...state,
+                    subscription: {
+                        ...(state.subscription || {}),
+                        planId,
+                        status: planId === 'trial' ? 'trialing' : 'active',
+                        changedAt: new Date().toISOString()
+                    }
+                }));
+            }, `تم تفعيل خطة ${getPlan(planId).name}`);
+        },
+
+        saveMember(draft) {
+            return perform(() => {
+                set(state => {
+                    if (draft.id) {
+                        return { ...state, members: state.members.map(m => m.id === draft.id ? { ...m, ...draft } : m) };
+                    }
+                    return {
+                        ...state,
+                        members: [...state.members, {
+                            id: newId('mem'), active: true, branchIds: [], ...draft
+                        }]
+                    };
+                });
+            }, 'تم حفظ عضو الفريق');
+        },
+
+        toggleMember(memberId) {
+            return perform(() => {
+                set(state => ({
+                    ...state,
+                    members: state.members.map(m => m.id === memberId ? { ...m, active: m.active === false } : m)
+                }));
+            }, 'تم تحديث حالة العضو');
+        },
+
+        // ---------------- الذكاء الاصطناعي ----------------
+        runInsights() {
+            return buildInsights(get());
+        },
+
+        askAi(question) {
+            return answerLocally(question, {
+                ...get(),
+                levels: get().levels,
+                stockMoves: get().stockMoves
+            });
+        },
+
+        // ---------------- البيانات ----------------
+        resetDemo() {
+            app.store.resetDemo();
+            ok('تمت إعادة تعيين البيانات التجريبية');
+            app.rerender();
+        },
+
+        exportData() {
+            const json = app.store.exportJson ? app.store.exportJson() : JSON.stringify(get(), null, 2);
+            const blob = new Blob([json], { type: 'application/json' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = `lamsa-ops-${new Date().toISOString().slice(0, 10)}.json`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(a.href);
+            ok('تم تصدير نسخة كاملة من البيانات');
+        },
+
+        importData(jsonText) {
+            try {
+                app.store.importJson(jsonText);
+                ok('تم استيراد البيانات');
+                app.rerender();
+            } catch (err) {
+                fail(err);
+            }
+        },
+
+        // ---------------- أدوات ----------------
+        planInfo() {
+            const state = get();
+            const planId = state.subscription?.planId || 'pro';
+            return {
+                plan: getPlan(planId),
+                branchLimit: checkLimit(planId, 'branches', state.branches.length),
+                userLimit: checkLimit(planId, 'users', state.members.length),
+                productLimit: checkLimit(planId, 'products', state.products.length)
+            };
+        },
+
+        computeRecipe(productId) {
+            const state = get();
+            const recipe = state.recipes.find(r => r.productId === productId);
+            if (!recipe) return null;
+            return computeRecipeCost(recipe, state.items, state.levels, app.branchId === 'all' ? null : app.branchId);
+        }
+    };
+}
+
+export { PLAN_IDS, PLANS, pct };

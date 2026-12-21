@@ -1,0 +1,103 @@
+// ============================================================
+//  دخان المتصفح — يشغّل قشرة /ops داخل DOM حقيقي (jsdom)
+//  يتحقق من: الإقلاع، التنقل بين 12 مساراً، إضافة أصناف للسلة،
+//  فتح مودال الدفع، وتأكيد البيع.
+//  التشغيل:  npm run smoke   (يتطلب: npm i -D jsdom)
+// ============================================================
+import { JSDOM } from 'jsdom';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const html = readFileSync(path.join(root, 'ops', 'index.html'), 'utf8');
+
+const dom = new JSDOM(html, { url: 'https://example.com/ops/#/dashboard', pretendToBeVisual: true });
+const { window } = dom;
+for (const key of ['window', 'document', 'localStorage', 'location', 'history', 'HTMLElement', 'Node',
+    'Event', 'CustomEvent', 'MouseEvent', 'getComputedStyle', 'confirm', 'alert', 'FileReader', 'Blob', 'FormData']) {
+    if (window[key] !== undefined) { try { globalThis[key] = window[key]; } catch { /* getter-only */ } }
+}
+try { Object.defineProperty(globalThis, 'navigator', { value: window.navigator, configurable: true }); } catch { /* ignore */ }
+globalThis.requestAnimationFrame = window.requestAnimationFrame?.bind(window) || (fn => setTimeout(fn, 0));
+globalThis.matchMedia ||= () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} });
+window.print = () => {};
+globalThis.print = () => {};
+
+const errors = [];
+window.addEventListener('error', e => errors.push(String(e.error?.stack || e.message)));
+process.on('unhandledRejection', e => errors.push('rejection: ' + (e?.stack || e)));
+
+const results = [];
+const fail = (name, detail) => { results.push({ name, ok: false, detail }); };
+const pass = (name, detail = '') => { results.push({ name, ok: true, detail }); };
+
+const { boot } = await import(path.join(root, 'js/ops/ui/app.js'));
+await boot();
+const doc = window.document;
+const app = doc.getElementById('app');
+const wait = ms => new Promise(r => setTimeout(r, ms));
+await wait(200);
+
+const nav = (hash) => {
+    window.location.hash = `#/${hash}`;
+    window.dispatchEvent(new window.HashChangeEvent('hashchange'));
+};
+
+if (app.textContent.length > 1000) pass('إقلاع القشرة', `${app.textContent.length} حرفاً`);
+else fail('إقلاع القشرة', 'مخرجات فارغة');
+
+const routes = ['dashboard', 'pos', 'sales', 'inventory', 'recipes', 'accounting',
+    'drivers', 'loyalty', 'branches', 'payments', 'ai', 'settings'];
+for (const route of routes) {
+    nav(route);
+    await wait(120);
+    const markup = app.innerHTML;
+    if (/NaN|undefined|\[object Object\]/.test(markup)) fail(`مسار ${route}`, 'قيم تالفة في HTML');
+    else if (markup.length < 500) fail(`مسار ${route}`, `مخرجات قصيرة (${markup.length})`);
+    else pass(`مسار ${route}`, `${markup.length} حرفاً`);
+}
+
+// ---------- تدفق بيع كامل ----------
+nav('pos');
+await wait(200);
+const tiles = app.querySelectorAll('[data-act="add-product"]');
+if (!tiles.length) fail('سلة نقطة البيع', 'لا توجد أصناف قابلة للإضافة');
+else {
+    tiles[0].dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await wait(60);
+    app.querySelectorAll('[data-act="add-product"]')[1]?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await wait(80);
+    const payBtn = app.querySelector('[data-act="pay"]');
+    if (payBtn?.disabled) fail('سلة نقطة البيع', 'زر الدفع معطّل بعد إضافة أصناف');
+    else pass('سلة نقطة البيع', 'أُضيف صنفان');
+
+    payBtn?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await wait(150);
+    const modalRoot = doc.getElementById('modal-root');
+    const confirm = modalRoot.querySelector('[data-act="confirm"]');
+    if (!confirm) fail('مودال الدفع', 'لم يُفتح أو لا يوجد زر تأكيد');
+    else {
+        pass('مودال الدفع', 'يفتح مع خيارات الدفع');
+        confirm.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        await wait(500);
+        const visible = `${doc.getElementById('app').textContent} ${doc.getElementById('toast-root').textContent}`;
+        const badText = visible.match(/.{0,40}(تعذر|فشل|حدث خطأ).{0,40}/);
+        if (badText) fail('تأكيد البيع', `ظهر خطأ في الواجهة: ${badText[0]}`);
+        else pass('تأكيد البيع', 'تمت العملية بلا أخطاء');
+        nav('sales');
+        await wait(300);
+        if (/INV-\d{4}-\d{6}/.test(app.innerHTML)) pass('سجل الفواتير', 'الفاتورة الجديدة ظاهرة');
+        else fail('سجل الفواتير', 'الفاتورة الجديدة غير ظاهرة');
+    }
+}
+
+if (errors.length) fail('أخطاء JavaScript', errors.slice(0, 2).join(' | '));
+else pass('أخطاء JavaScript', 'لا أخطاء');
+
+for (const r of results) {
+    console.log(`${r.ok ? '\x1b[32m✓\x1b[0m' : '\x1b[31m✗\x1b[0m'} ${r.name.padEnd(18)} ${r.detail}`);
+}
+const failed = results.filter(r => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} فحص متصفح ناجح`);
+if (failed.length) process.exit(1);

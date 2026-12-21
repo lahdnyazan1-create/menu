@@ -8,6 +8,10 @@
       "venv/**",
       "examples/**",
       "README.md",
+      "docs/OPS_ROADMAP.md",
+      "js/ops/self-check.mjs",
+      "tests/**",
+      "functions/**",
       "firestore.rules",
       "firestore.indexes.json",
       "_legacy-backup/**",
@@ -42,5 +46,12 @@
   },
   "storage": {
     "rules": "storage.rules"
+  },
+  "functions": {
+    "source": "functions",
+    "runtime": "nodejs20",
+    "predeploy": [
+      "npm --prefix \"$RESOURCE_DIR\" run build"
+    ]
   }
 }

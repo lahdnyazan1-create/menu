@@ -1,0 +1,336 @@
+// ============================================================
+//  الولاء والعملاء — نقاط، مستويات، كوبونات، شرائح، وحملات
+// ============================================================
+import {
+    normalizeLoyalty, tierFor, nextTier, pointsValue,
+    segmentCustomer, segmentCustomers, SEGMENT_LABELS, suggestedCampaign, generateCouponCode
+} from '../../domain/loyalty.js';
+import { kpiCard, panel, table, badge, button, esc, num, tabs, emptyState, avatar, progressBar } from '../components.js';
+import { bindActs, downloadCsv } from '../dom.js';
+import { formatDate, relativeTime } from '../../core/dates.js';
+import { sum } from '../../core/money.js';
+
+const TIER_TONE = { bronze: 'bronze', silver: 'silver', gold: 'gold' };
+const SEGMENT_TONE = { vip: 'accent', loyal: 'ok', active: 'info', at_risk: 'warn', dormant: 'danger', new: 'default' };
+
+export default {
+    title: 'الولاء والعملاء',
+    subtitle: 'نقاط ومستويات وكوبونات وحملات موجهة لشرائح العملاء',
+
+    render(ctx) {
+        const state = ctx.state;
+        const settings = normalizeLoyalty(ctx.settings.loyalty);
+        const customers = state.customers || [];
+        const couponRows = state.coupons || [];
+        const totalPoints = sum(customers.map(c => c.points || 0));
+        const liability = pointsValue(totalPoints, settings);
+        const avgVisits = customers.length ? (sum(customers.map(c => c.visits || 0)) / customers.length) : 0;
+        const segments = segmentCustomers(customers, { settings });
+        const tierCounts = customers.reduce((acc, c) => {
+            const t = tierFor(c.totalSpend || 0, settings);
+            acc[t.id] = (acc[t.id] || 0) + 1;
+            return acc;
+        }, {});
+        const tab = ctx.vs.tab || 'customers';
+
+        ctx.vs.pageActions = [
+            button({ label: 'كوبون جديد', act: 'new-coupon', tone: 'primary', icon: 'ticket' }),
+            button({ label: 'تصدير العملاء', act: 'export-customers', tone: 'ghost', icon: 'file-csv' })
+        ].join('');
+
+        return `
+        <div class="grid grid-4">
+            ${kpiCard({ label: 'أعضاء الولاء', value: num(customers.length), icon: 'users', hint: `${num(customers.filter(c => (c.visits || 0) > 1).length)} عميل متكرر` })}
+            ${kpiCard({ label: 'نقاط قائمة', value: num(totalPoints), icon: 'star', tone: 'info', hint: `التزام مالي ${ctx.fmt(liability)}` })}
+            ${kpiCard({ label: 'متوسط الزيارات', value: avgVisits.toFixed(1), icon: 'repeat', hint: 'لكل عميل منذ الانضمام' })}
+            ${kpiCard({ label: 'كوبونات نشطة', value: num(couponRows.filter(c => c.active).length), icon: 'ticket', tone: 'ok', hint: `${num(sum(couponRows.map(c => c.uses || 0)))} استخدام` })}
+        </div>
+
+        ${panel({
+            className: 'mt-16',
+            title: 'إدارة الولاء',
+            body: tabs({
+                items: [
+                    { id: 'customers', label: 'العملاء', count: customers.length, icon: 'users' },
+                    { id: 'coupons', label: 'الكوبونات', count: couponRows.length, icon: 'ticket' },
+                    { id: 'segments', label: 'الشرائح والحملات', count: Object.keys(segments).length, icon: 'bullseye' },
+                    { id: 'settings', label: 'إعدادات البرنامج', icon: 'gear' }
+                ],
+                active: tab,
+                act: 'tab'
+            }) + renderTab(ctx, { tab, customers, couponRows, settings, segments, tierCounts, liability })
+        })}`;
+    },
+
+    mount(ctx, root) {
+        const state = () => ctx.app.store.getState();
+
+        function openCustomer(customerId) {
+            const st = state();
+            const customer = st.customers.find(c => c.id === customerId);
+            if (!customer) return;
+            const settings = normalizeLoyalty(ctx.settings.loyalty);
+            const info = segmentCustomer(customer, { settings });
+            const progress = nextTier(customer.totalSpend || 0, settings);
+            const orders = st.sales.filter(s => s.customerId === customer.id).slice(-10).reverse();
+            ctx.app.openModal({
+                title: customer.name,
+                size: 'wide',
+                body: `<div class="stack">
+                    <div class="row between">
+                        <div class="row">
+                            ${avatar(customer.name, { size: 46 })}
+                            <div><b style="font-size:1rem">${esc(customer.name)}</b><br><span class="notice" dir="ltr">${esc(customer.phone || '')}</span></div>
+                        </div>
+                        <div class="row">${badge(SEGMENT_LABELS[info.segment], SEGMENT_TONE[info.segment])}<span class="tier ${customer.tier || 'bronze'}">${esc(settings.tiers.find(t => t.id === customer.tier)?.name || 'فضي')}</span></div>
+                    </div>
+                    <dl class="kv">
+                        <div><dt>النقاط</dt><dd>${num(customer.points)}</dd></div>
+                        <div><dt>قيمتها</dt><dd>${ctx.fmt(pointsValue(customer.points, settings))}</dd></div>
+                        <div><dt>إجمالي الإنفاق</dt><dd>${ctx.fmt(customer.totalSpend || 0)}</dd></div>
+                        <div><dt>الزيارات</dt><dd>${num(customer.visits || 0)}</dd></div>
+                        <div><dt>آخر زيارة</dt><dd>${customer.lastVisitAt ? relativeTime(customer.lastVisitAt) : '—'}</dd></div>
+                        <div><dt>متوسط الفاتورة</dt><dd>${ctx.fmt(info.avgTicket)}</dd></div>
+                    </dl>
+                    ${progress.next ? `<div>${progressBar(progress.progressPct, { tone: 'accent', label: `${ctx.fmt(progress.remaining)} للوصول إلى ${progress.next.name}` })}</div>` : ''}
+                    <div class="row">
+                        <label class="field" style="flex:1"><span class="field-label">إضافة / خصم نقاط</span>
+                            <input name="points" type="number" step="10" value="100"></label>
+                        <button class="btn primary" data-act="adjust" style="align-self:flex-end">تطبيق</button>
+                    </div>
+                    <h4 style="font-size:0.84rem">أحدث الطلبات</h4>
+                    ${table({
+                        columns: [
+                            { label: 'الفاتورة', render: s => esc(s.number) },
+                            { label: 'التاريخ', render: s => formatDate(s.createdAt) },
+                            { label: 'الإجمالي', align: 'num', render: s => ctx.fmt(s.total) },
+                            { label: 'النقاط', align: 'center', render: s => (s.loyaltyEarned ? `+${num(s.loyaltyEarned)}` : '—') }
+                        ],
+                        rows: orders,
+                        emptyText: 'لا طلبات مرتبطة'
+                    })}
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        adjust: () => {
+                            const points = Number(modalRoot.querySelector('[name=points]').value) || 0;
+                            ctx.actions.adjustPoints(customer.id, points, 'تعديل من بطاقة العميل');
+                            ctx.app.closeModal();
+                        }
+                    });
+                }
+            });
+        }
+
+        function openCouponForm(prefill = {}) {
+            const stateNow = state();
+            const products = stateNow.products || [];
+            ctx.app.openModal({
+                title: prefill.code ? `تعديل ${prefill.code}` : 'كوبون جديد',
+                body: `<div class="form-grid">
+                    <label class="field"><span class="field-label">الكود</span><input name="code" dir="ltr" value="${esc(prefill.code || generateCouponCode())}"></label>
+                    <label class="field"><span class="field-label">النوع</span>
+                        <select name="type">
+                            <option value="percent" ${prefill.type === 'percent' ? 'selected' : ''}>نسبة مئوية</option>
+                            <option value="amount" ${prefill.type === 'amount' ? 'selected' : ''}>مبلغ ثابت</option>
+                            <option value="free_delivery" ${prefill.type === 'free_delivery' ? 'selected' : ''}>توصيل مجاني</option>
+                        </select></label>
+                    <label class="field"><span class="field-label">القيمة (٪ أو مبلغ)</span><input name="value" type="number" min="0" step="0.01" value="${prefill.value ?? 10}"></label>
+                    <label class="field"><span class="field-label">أدنى قيمة للفاتورة</span><input name="minSubtotal" type="number" min="0" step="0.01" value="0"></label>
+                    <label class="field"><span class="field-label">أقصى خصم (للنسبة)</span><input name="maxDiscount" type="number" min="0" step="0.01" value=""></label>
+                    <label class="field"><span class="field-label">أقصى استخدامات</span><input name="maxUses" type="number" min="0" step="1" value="100"></label>
+                    <label class="field"><span class="field-label">لكل عميل</span><input name="perCustomerLimit" type="number" min="0" step="1" value="1"></label>
+                    <label class="field"><span class="field-label">ينتهي في</span><input name="expiresAt" type="date" value="${new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10)}"></label>
+                    <label class="field"><span class="field-label">الوصف</span><input name="description" value="${esc(prefill.description || '')}"></label>
+                </div>
+                <div class="notice mt-16">الكوبون يُتحقق منه آلياً عند البيع: الصلاحية، الحد الأدنى، مرات الاستخدام، والفرع/القناة.</div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save">حفظ الكوبون</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        save: () => {
+                            const el = modalRoot;
+                            const data = {
+                                code: el.querySelector('[name=code]').value.toUpperCase().trim(),
+                                type: el.querySelector('[name=type]').value,
+                                value: Number(el.querySelector('[name=value]').value) || 0,
+                                minSubtotal: Number(el.querySelector('[name=minSubtotal]').value) || 0,
+                                maxDiscount: el.querySelector('[name=maxDiscount]').value || null,
+                                maxUses: Number(el.querySelector('[name=maxUses]').value) || null,
+                                perCustomerLimit: Number(el.querySelector('[name=perCustomerLimit]').value) || null,
+                                expiresAt: el.querySelector('[name=expiresAt]').value || null,
+                                description: el.querySelector('[name=description]').value
+                            };
+                            if (!data.code) return ctx.app.toast('الكود مطلوب', 'warn');
+                            ctx.actions.saveCoupon(data);
+                            ctx.app.closeModal();
+                        }
+                    });
+                }
+            });
+        }
+
+        function openCampaign(segment) {
+            const st = state();
+            const customers = st.customers || [];
+            const settings = normalizeLoyalty(ctx.settings.loyalty);
+            const group = segmentCustomers(customers, { settings })[segment] || [];
+            const campaign = suggestedCampaign(segment, group, settings);
+            if (!campaign) return ctx.app.toast('لا عملاء في هذه الشريحة', 'warn');
+            openCouponForm({
+                code: generateCouponCode(segment.toUpperCase().slice(0, 4).toUpperCase()),
+                type: campaign.type,
+                value: campaign.type === 'amount' ? (campaign.value / 100).toFixed(2) : campaign.value,
+                description: campaign.title
+            });
+        }
+
+        bindActs(root, {
+            tab: el => {
+                ctx.vs.tab = el.dataset.tab;
+                ctx.app.rerender();
+            },
+            customer: el => openCustomer(el.dataset.id),
+            'new-coupon': () => openCouponForm(),
+            'toggle-coupon': el => ctx.actions.toggleCoupon(el.dataset.code),
+            campaign: el => openCampaign(el.dataset.segment),
+            'save-loyalty': () => {
+                const form = root.querySelector('#loyaltyForm');
+                if (!form) return;
+                const data = Object.fromEntries(new FormData(form).entries());
+                const patch = {
+                    pointsPerCurrency: Number(data.pointsPerCurrency) || 1,
+                    pointsPerCurrencyValue: Number(data.pointsPerCurrencyValue) || 100,
+                    minRedeemPoints: Number(data.minRedeemPoints) || 0,
+                    maxRedeemPctOfBill: Number(data.maxRedeemPctOfBill) || 50,
+                    expiryDays: Number(data.expiryDays) || 0,
+                    referralPoints: Number(data.referralPoints) || 0,
+                    welcomePoints: Number(data.welcomePoints) || 0,
+                    tiers: [
+                        { id: 'bronze', name: 'فضي', minSpend: 0, multiplier: 1, perks: ['نقطة على كل شيكل'] },
+                        { id: 'silver', name: 'ذهبي', minSpend: Math.round((Number(data.silverAt) || 500) * 100), multiplier: Number(data.silverMultiplier) || 1.25, perks: ['نقاط مضاعفة', 'هدية عيد ميلاد'] },
+                        { id: 'gold', name: 'بلاتيني', minSpend: Math.round((Number(data.goldAt) || 2000) * 100), multiplier: Number(data.goldMultiplier) || 1.5, perks: ['توصيل مجاني', 'أولوية تحضير'] }
+                    ]
+                };
+                ctx.actions.saveLoyaltySettings(patch);
+            },
+            'export-customers': () => {
+                const st = state();
+                const settings = normalizeLoyalty(ctx.settings.loyalty);
+                const rows = [['الاسم', 'الهاتف', 'المستوى', 'النقاط', 'قيمة النقاط', 'إجمالي الإنفاق', 'الزيارات', 'آخر زيارة']];
+                for (const c of st.customers) {
+                    const tier = tierFor(c.totalSpend || 0, settings);
+                    rows.push([c.name, c.phone || '', tier.name, c.points || 0, (pointsValue(c.points || 0, settings) / 100).toFixed(2), ((c.totalSpend || 0) / 100).toFixed(2), c.visits || 0, c.lastVisitAt || '']);
+                }
+                downloadCsv(`customers-${new Date().toISOString().slice(0, 10)}.csv`, rows);
+            }
+        });
+    }
+};
+
+function renderTab(ctx, { tab, customers, couponRows, settings, segments, tierCounts, liability }) {
+    if (tab === 'coupons') {
+        return table({
+            columns: [
+                { label: 'الكود', render: c => `<div class="cell-main mono">${esc(c.code)}</div><span class="cell-sub">${esc(c.description || '')}</span>` },
+                { label: 'الخصم', render: c => c.type === 'percent' ? `${c.value}%` : c.type === 'amount' ? ctx.fmt(c.value) : 'توصيل مجاني' },
+                { label: 'الاستخدام', render: c => `${progressBar(c.maxUses ? ((c.uses || 0) / c.maxUses) * 100 : 0, { tone: 'accent' })}<span class="cell-sub">${num(c.uses || 0)} / ${c.maxUses ? num(c.maxUses) : '∞'}</span>` },
+                { label: 'ينتهي', render: c => c.expiresAt ? formatDate(c.expiresAt) : 'بدون' },
+                { label: 'الحالة', align: 'center', render: c => badge(c.active ? 'نشط' : 'موقوف', c.active ? 'ok' : 'default') },
+                { label: '', align: 'left', render: c => `<button class="btn sm ghost" data-act="toggle-coupon" data-code="${esc(c.code)}">${c.active ? 'إيقاف' : 'تفعيل'}</button>` }
+            ],
+            rows: couponRows,
+            emptyText: 'لا كوبونات — أنشئ واحداً'
+        });
+    }
+
+    if (tab === 'segments') {
+        return `<div class="cards-2">
+            ${Object.entries(SEGMENT_LABELS).map(([id, label]) => {
+                const group = segments[id] || [];
+                if (!group.length) return '';
+                const campaign = suggestedCampaign(id, group, settings);
+                return `<div class="panel"><div class="panel-body">
+                    <div class="row between">
+                        <div class="row">${badge(label, SEGMENT_TONE[id])}<b>${num(group.length)} عميل</b></div>
+                        <span class="notice">${ctx.fmt(sum(group.map(c => c.totalSpend || 0)))} إنفاق</span>
+                    </div>
+                    ${campaign ? `<div class="seg-metric"><div><b>${esc(campaign.title)}</b><br><span>تكلفة تقديرية ${ctx.fmt(campaign.estimatedCost)}</span></div>
+                        <button class="btn sm primary" data-act="campaign" data-segment="${id}">إنشاء حملة</button></div>` : ''}
+                    ${group.slice(0, 3).map(c => `<div class="seg-metric"><div><b>${esc(c.name)}</b><br><span>${c.daysSinceVisit} يوم منذ آخر زيارة</span></div><span class="small mono">${ctx.fmt(c.totalSpend || 0)}</span></div>`).join('')}
+                </div></div>`;
+            }).join('') || emptyState('bullseye', 'لا شرائح بعد', 'سجّل عملاء لبدء التحليل')}
+        </div>
+        <div class="banner info mt-16"><i class="fa-solid fa-lightbulb"></i><div class="banner-text">
+            <b>التزام نقاط الولاء ${ctx.fmt(liability)}</b><p>يُسجّل كالتزام في الميزانية عند الاستحقاق ويُخفَّض عند الاستبدال.</p>
+        </div></div>`;
+    }
+
+    if (tab === 'settings') {
+        const silver = settings.tiers.find(t => t.id === 'silver') || { minSpend: 50000, multiplier: 1.25 };
+        const gold = settings.tiers.find(t => t.id === 'gold') || { minSpend: 200000, multiplier: 1.5 };
+        return `<form id="loyaltyForm">
+            <div class="grid grid-2">
+                <div class="stack">
+                    ${panel({
+                        title: 'كسب النقاط',
+                        body: `<div class="form-grid">
+                            <label class="field"><span class="field-label">نقاط لكل 1 عملة</span><input name="pointsPerCurrency" type="number" min="0" step="0.1" value="${settings.pointsPerCurrency}"></label>
+                            <label class="field"><span class="field-label">نقاط مقابل 1 عملة خصم</span><input name="pointsPerCurrencyValue" type="number" min="1" step="1" value="${settings.pointsPerCurrencyValue}"><span class="field-hint">كم نقطة تساوي وحدة عملة واحدة</span></label>
+                            <label class="field"><span class="field-label">أقل نقاط للاستبدال</span><input name="minRedeemPoints" type="number" min="0" step="1" value="${settings.minRedeemPoints}"></label>
+                            <label class="field"><span class="field-label">أقصى نسبة من الفاتورة ٪</span><input name="maxRedeemPctOfBill" type="number" min="0" max="100" step="1" value="${settings.maxRedeemPctOfBill}"></label>
+                            <label class="field"><span class="field-label">انتهاء النقاط (أيام)</span><input name="expiryDays" type="number" min="0" step="30" value="${settings.expiryDays}"></label>
+                            <label class="field"><span class="field-label">نقاط الإحالة</span><input name="referralPoints" type="number" min="0" step="50" value="${settings.referralPoints}"></label>
+                        </div>`
+                    })}
+                </div>
+                <div class="stack">
+                    ${panel({
+                        title: 'المستويات',
+                        subtitle: 'ترتفع تلقائياً حسب إجمالي الإنفاق',
+                        body: `<div class="form-grid">
+                            <label class="field"><span class="field-label">حد المستوى الذهبي (عملة)</span><input name="silverAt" type="number" min="0" step="50" value="${(silver.minSpend / 100).toFixed(0)}"></label>
+                            <label class="field"><span class="field-label">مضاعف نقاط الذهبي</span><input name="silverMultiplier" type="number" min="1" step="0.05" value="${silver.multiplier}"></label>
+                            <label class="field"><span class="field-label">حد البلاتيني (عملة)</span><input name="goldAt" type="number" min="0" step="100" value="${(gold.minSpend / 100).toFixed(0)}"></label>
+                            <label class="field"><span class="field-label">مضاعف نقاط البلاتيني</span><input name="goldMultiplier" type="number" min="1" step="0.05" value="${gold.multiplier}"></label>
+                        </div>
+                        <div class="pill-list mt-16">
+                            ${Object.entries(tierCounts).map(([id, count]) => `<span class="tier ${TIER_TONE[id] || 'bronze'}">${esc(settings.tiers.find(t => t.id === id)?.name || id)}: ${num(count)}</span>`).join('')}
+                        </div>`
+                    })}
+                    ${panel({
+                        title: 'ملخص الالتزام',
+                        body: `<dl class="kv">
+                            <div><dt>إجمالي الأعضاء</dt><dd>${num(customers.length)}</dd></div>
+                            <div><dt>نقاط قائمة</dt><dd>${num(sum(customers.map(c => c.points || 0)))}</dd></div>
+                            <div><dt>قيمة الالتزام</dt><dd>${ctx.fmt(liability)}</dd></div>
+                        </dl>`
+                    })}
+                </div>
+            </div>
+            <div class="row mt-16"><button type="button" class="btn primary" data-act="save-loyalty"><i class="fa-solid fa-floppy-disk"></i> حفظ إعدادات الولاء</button></div>
+        </form>`;
+    }
+
+    // customers
+    return `<div class="toolbar">
+            <div class="search-box" style="max-width:320px"><i class="fa-solid fa-magnifying-glass"></i>
+                <input type="search" placeholder="ابحث بالاسم أو الهاتف…" data-filter-scope="#customersTable"></div>
+            <span class="notice" style="margin-inline-start:auto">${num(customers.length)} عضو • اضغط على العميل لعرض الملف</span>
+        </div>
+        <div id="customersTable">${table({
+            columns: [
+                { label: 'العميل', render: c => `<div class="cell-main">${avatar(c.name, { size: 30 })} ${esc(c.name)}</div><span class="cell-sub" dir="ltr">${esc(c.phone || '')}</span>` },
+                { label: 'المستوى', align: 'center', render: c => `<span class="tier ${TIER_TONE[tierFor(c.totalSpend || 0, settings).id] || 'bronze'}">${esc(tierFor(c.totalSpend || 0, settings).name)}</span>` },
+                { label: 'النقاط', align: 'center', render: c => `<b>${num(c.points || 0)}</b><span class="cell-sub">${ctx.fmt(pointsValue(c.points || 0, settings))}</span>` },
+                { label: 'الإنفاق', align: 'num', render: c => ctx.fmt(c.totalSpend || 0) },
+                { label: 'الزيارات', align: 'center', render: c => num(c.visits || 0) },
+                { label: 'آخر زيارة', render: c => c.lastVisitAt ? relativeTime(c.lastVisitAt) : '—' },
+                { label: 'الشريحة', align: 'center', render: c => { const s = segmentCustomer(c, { settings }); return badge(SEGMENT_LABELS[s.segment], SEGMENT_TONE[s.segment]); } },
+                { label: '', align: 'left', render: c => `<button class="icon-btn ghost" data-act="customer" data-id="${c.id}" title="الملف"><i class="fa-solid fa-eye"></i></button>` }
+            ],
+            rows: customers.slice().sort((a, b) => (b.totalSpend || 0) - (a.totalSpend || 0)),
+            emptyText: 'لا عملاء ولاء بعد',
+            rowAttrs: c => `data-filter-item data-filter-text="${esc(c.name)} ${esc(c.phone || '')}"`
+        })}<div class="empty-inline hidden" data-filter-empty><i class="fa-regular fa-face-frown"></i><span>لا نتائج</span></div></div>`;
+}

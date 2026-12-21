@@ -1,0 +1,608 @@
+// ============================================================
+//  المخزون — أصناف، أرصدة، استلام، تالف، جرد، أوامر شراء، موردون
+// ============================================================
+import * as ops from '../../domain/operations.js';
+import { UNITS, MOVE_TYPES, stockStatus } from '../../domain/inventory.js';
+import { kpiCard, panel, table, badge, button, esc, num, tabs, money } from '../components.js';
+import { bindActs, downloadCsv } from '../dom.js';
+import { formatDate, formatTime } from '../../core/dates.js';
+import { sum } from '../../core/money.js';
+
+const PO_STATUS = {
+    draft: { label: 'مسودة', tone: 'default' },
+    sent: { label: 'مُرسل', tone: 'info' },
+    received: { label: 'مستلم', tone: 'ok' },
+    cancelled: { label: 'ملغى', tone: 'danger' }
+};
+
+const MOVE_TONE = { receipt: 'ok', sale: 'info', waste: 'danger', count: 'warn', transfer_in: 'ok', transfer_out: 'warn', issue: 'default', adjustment: 'info' };
+
+function levelsFor(state, branchId, itemId) {
+    return (state.levels || []).filter(l => l.itemId === itemId && (branchId === 'all' || l.branchId === branchId));
+}
+
+function onHand(state, branchId, itemId) {
+    return sum(levelsFor(state, branchId, itemId).map(l => l.qty));
+}
+
+function avgCost(state, branchId, itemId) {
+    const levels = levelsFor(state, branchId, itemId);
+    const qty = sum(levels.map(l => l.qty));
+    if (qty <= 0) return levels[0]?.avgCost || (state.items || []).find(i => i.id === itemId)?.unitCost || 0;
+    return Math.round(sum(levels.map(l => l.qty * l.avgCost)) / qty);
+}
+
+export default {
+    title: 'المخزون',
+    subtitle: 'أرصدة لكل فرع، متوسط تكلفة مرجّح، أوامر شراء، وجرد دوري',
+
+    render(ctx) {
+        const state = ctx.state;
+        const branchId = ctx.branchId;
+        const tab = ctx.vs.tab || 'items';
+        const items = (state.items || []).filter(i => i.active !== false);
+
+        const stockValue = sum(items.map(i => onHand(state, branchId, i.id) * avgCost(state, branchId, i.id)));
+        const low = items.filter(i => {
+            const q = onHand(state, branchId, i.id);
+            return i.reorderPoint && q <= i.reorderPoint;
+        });
+        const out = items.filter(i => onHand(state, branchId, i.id) <= 0);
+        const openPOs = (state.purchaseOrders || []).filter(p => p.status !== 'received' && p.status !== 'cancelled');
+
+        ctx.vs.pageActions = [
+            button({ label: 'أمر شراء', act: 'new-po', tone: 'primary', icon: 'file-invoice' }),
+            button({ label: 'استلام سريع', act: 'quick-receive', tone: 'ghost', icon: 'truck-ramp-box' }),
+            button({ label: 'مادة جديدة', act: 'new-item', tone: 'ghost', icon: 'plus' }),
+            button({ label: 'تصدير', act: 'export-items', tone: 'ghost', icon: 'file-csv' })
+        ].join('');
+
+        return `
+        <div class="grid grid-4">
+            ${kpiCard({ label: 'قيمة المخزون', value: ctx.fmt(stockValue), icon: 'boxes-stacked', hint: `${num(items.length)} مادة • ${num((state.levels || []).length)} رصيد فرعي` })}
+            ${kpiCard({ label: 'تحت حد الطلب', value: num(low.length), icon: 'triangle-exclamation', tone: low.length ? 'warn' : 'ok', hint: low.length ? 'أنشئ أمر شراء مجمّع' : 'كل المواد بمستوى آمن' })}
+            ${kpiCard({ label: 'مواد نافدة', value: num(out.length), icon: 'ban', tone: out.length ? 'danger' : 'default', hint: out.length ? 'قد توقف أصنافاً عن البيع' : 'لا نواقص' })}
+            ${kpiCard({ label: 'أوامر شراء معلّقة', value: num(openPOs.length), icon: 'file-invoice', tone: 'info', hint: ctx.fmt(sum(openPOs.map(p => p.total))) })}
+        </div>
+
+        ${panel({
+            className: 'mt-16',
+            title: 'إدارة المخزون',
+            body: tabs({
+                items: [
+                    { id: 'items', label: 'المواد والأرصدة', count: items.length, icon: 'boxes-stacked' },
+                    { id: 'po', label: 'أوامر الشراء', count: (state.purchaseOrders || []).length, icon: 'file-invoice' },
+                    { id: 'suppliers', label: 'الموردون', count: (state.suppliers || []).length, icon: 'truck' },
+                    { id: 'moves', label: 'حركات المخزون', count: (state.stockMoves || []).length, icon: 'right-left' }
+                ],
+                active: tab,
+                act: 'tab'
+            }) + renderTab(ctx, { tab, items, branchId, state })
+        })}`;
+    },
+
+    mount(ctx, root) {
+        const state = () => ctx.app.store.getState();
+        const branchForAction = () => ctx.branchId === 'all'
+            ? (state().branches.find(b => b.active !== false)?.id || 'main')
+            : ctx.branchId;
+
+        const itemOptions = () => state().items.map(i => ({ value: i.id, label: `${i.name} (${i.unit})` }));
+        const supplierOptions = () => state().suppliers.map(s => ({ value: s.id, label: s.name }));
+        const branchOptions = () => state().branches.map(b => ({ value: b.id, label: b.name }));
+
+        function openNewItem() {
+            ctx.app.openModal({
+                title: 'مادة مخزون جديدة',
+                body: `<form data-form="item" class="stack">
+                    <div class="form-grid">
+                        <label class="field"><span class="field-label">اسم المادة <b>*</b></span><input name="name" required placeholder="مثال: دجاج طازج"></label>
+                        <label class="field"><span class="field-label">الرمز SKU</span><input name="sku" placeholder="CHK-001" dir="ltr"></label>
+                        <label class="field"><span class="field-label">الوحدة</span><select name="unit">${Object.values(UNITS).map(u => `<option value="${u.id}">${u.label}</option>`).join('')}</select></label>
+                        <label class="field"><span class="field-label">الفئة</span><input name="category" value="عام"></label>
+                        <label class="field"><span class="field-label">تكلفة الوحدة</span><input name="unitCost" type="number" min="0" step="0.01" value="0"></label>
+                        <label class="field"><span class="field-label">حد إعادة الطلب</span><input name="reorderPoint" type="number" min="0" step="0.01" value="0"></label>
+                        <label class="field"><span class="field-label">الكمية المستهدفة (par)</span><input name="parLevel" type="number" min="0" step="0.01" value="0"></label>
+                        <label class="field"><span class="field-label">المورد</span><select name="supplierId"><option value="">بدون</option>${supplierOptions().map(o => `<option value="${o.value}">${esc(o.label)}</option>`).join('')}</select></label>
+                        <label class="field"><span class="field-label">الفرع للرصيد الافتتاحي</span><select name="branchId">${branchOptions().map(o => `<option value="${o.value}" ${o.value === branchForAction() ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>
+                        <label class="field"><span class="field-label">الرصيد الافتتاحي</span><input name="openingQty" type="number" min="0" step="0.001" value="0"></label>
+                    </div>
+                </form>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save-item">حفظ المادة</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        'save-item': () => {
+                            const form = modalRoot.querySelector('form');
+                            const data = Object.fromEntries(new FormData(form).entries());
+                            if (!data.name) return ctx.app.toast('اسم المادة مطلوب', 'warn');
+                            const item = {
+                                name: data.name, sku: data.sku, unit: data.unit, category: data.category || 'عام',
+                                unitCost: Math.round(Number(data.unitCost) * 100) || 0,
+                                reorderPoint: Number(data.reorderPoint) || 0,
+                                parLevel: Number(data.parLevel) || 0,
+                                supplierId: data.supplierId || null
+                            };
+                            const result = ctx.actions.addItem(item, data.branchId, Number(data.openingQty) || 0);
+                            if (result) ctx.app.closeModal();
+                        }
+                    });
+                }
+            });
+        }
+
+        function openQuickReceive(itemId = '') {
+            ctx.app.openModal({
+                title: 'استلام مخزون',
+                body: `<div class="stack">
+                    <label class="field"><span class="field-label">المادة <b>*</b></span>
+                        <select name="itemId">${itemOptions().map(o => `<option value="${o.value}" ${o.value === itemId ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>
+                    <div class="form-grid">
+                        <label class="field"><span class="field-label">الكمية</span><input name="qty" type="number" min="0" step="0.001" value="1"></label>
+                        <label class="field"><span class="field-label">تكلفة الوحدة</span><input name="unitCost" type="number" min="0" step="0.01" value="0"></label>
+                        <label class="field"><span class="field-label">الفرع</span><select name="branchId">${branchOptions().map(o => `<option value="${o.value}" ${o.value === branchForAction() ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>
+                        <label class="field"><span class="field-label">رقم فاتورة المورد</span><input name="invoiceNo" placeholder="اختياري"></label>
+                    </div>
+                    <div class="notice" id="receiveHint">سيُحدَّث متوسط التكلفة المرجّح تلقائياً ويُنشأ قيد مشتريات.</div>
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="confirm">استلام</button>`,
+                onMount(modalRoot) {
+                    const itemSelect = modalRoot.querySelector('[name=itemId]');
+                    const costInput = modalRoot.querySelector('[name=unitCost]');
+                    const syncCost = () => {
+                        const item = state().items.find(i => i.id === itemSelect.value);
+                        if (item) costInput.value = (item.unitCost / 100).toFixed(2);
+                    };
+                    itemSelect.addEventListener('change', syncCost);
+                    syncCost();
+                    bindActs(modalRoot, {
+                        confirm: () => {
+                            const qty = Number(modalRoot.querySelector('[name=qty]').value);
+                            const unitCost = Math.round(Number(costInput.value) * 100);
+                            if (!qty || qty <= 0) return ctx.app.toast('أدخل كمية صحيحة', 'warn');
+                            const result = ctx.actions.quickReceive({
+                                itemId: itemSelect.value,
+                                qty,
+                                unitCost,
+                                branchId: modalRoot.querySelector('[name=branchId]').value,
+                                invoiceNo: modalRoot.querySelector('[name=invoiceNo]').value
+                            });
+                            if (result) ctx.app.closeModal();
+                        }
+                    });
+                }
+            });
+        }
+
+        function openWaste(itemId = '') {
+            ctx.app.openModal({
+                title: 'تسجيل تالف / هدر',
+                body: `<div class="stack">
+                    <label class="field"><span class="field-label">المادة</span>
+                        <select name="itemId">${itemOptions().map(o => `<option value="${o.value}" ${o.value === itemId ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>
+                    <div class="form-grid">
+                        <label class="field"><span class="field-label">الكمية التالفة</span><input name="qty" type="number" min="0" step="0.001" value="1"></label>
+                        <label class="field"><span class="field-label">الفرع</span><select name="branchId">${branchOptions().map(o => `<option value="${o.value}" ${o.value === branchForAction() ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>
+                    </div>
+                    <label class="field"><span class="field-label">السبب</span>
+                        <select name="reason"><option>انتهاء صلاحية</option><option>تلف أثناء التخزين</option><option>خطأ تحضير</option><option>كسر/سكب</option><option>أخرى</option></select></label>
+                    <div class="banner warn"><i class="fa-solid fa-triangle-exclamation"></i><div class="banner-text"><p>سيُخصم من المخزون ويُسجّل كمصروف هدر في المحاسبة.</p></div></div>
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn danger" data-act="confirm">تسجيل التالف</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        confirm: () => {
+                            const data = Object.fromEntries(new FormData(modalRoot.querySelector('.modal-body')).entries());
+                            const result = ctx.actions.recordWaste({
+                                itemId: modalRoot.querySelector('[name=itemId]').value,
+                                qty: Number(modalRoot.querySelector('[name=qty]').value),
+                                reason: modalRoot.querySelector('[name=reason]').value,
+                                branchId: modalRoot.querySelector('[name=branchId]').value
+                            });
+                            if (result) ctx.app.closeModal();
+                        }
+                    });
+                }
+            });
+        }
+
+        function openCount() {
+            const st = state();
+            const branchId = branchForAction();
+            const rows = st.items.filter(i => i.active !== false).map(i => {
+                const q = onHand(st, branchId, i.id);
+                return { item: i, current: q };
+            });
+            ctx.app.openModal({
+                title: 'جرد المخزون',
+                size: 'wide',
+                body: `<div class="banner info mb-16"><i class="fa-solid fa-clipboard-check"></i><div class="banner-text"><b>الفرع: ${esc(st.branches.find(b => b.id === branchId)?.name || branchId)}</b><p>أدخل الكميات المعدودة فعلياً — تُسوّى الفروقات تلقائياً بقيد محاسبي.</p></div></div>
+                <div class="table-wrap" style="max-height:400px;overflow-y:auto">
+                    <table class="tbl"><thead><tr><th>المادة</th><th>الرصيد الحالي</th><th>الكمية المعدودة</th><th>الفرق</th></tr></thead>
+                    <tbody>${rows.map(r => `<tr>
+                        <td>${esc(r.item.name)} <span class="cell-sub">${esc(r.item.unit)}</span></td>
+                        <td class="num">${num(r.current, 2)}</td>
+                        <td><input type="number" step="0.001" min="0" value="${r.current}" data-item="${r.item.id}" data-current="${r.current}" style="width:100px;border:1px solid var(--line);border-radius:8px;padding:5px 7px;background:var(--surface-2)"></td>
+                        <td class="num" data-diff="${r.item.id}">0</td>
+                    </tr>`).join('')}</tbody></table>
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="confirm">حفظ الجرد</button>`,
+                onMount(modalRoot) {
+                    modalRoot.addEventListener('input', (event) => {
+                        const input = event.target.closest('[data-item]');
+                        if (!input) return;
+                        const diff = (Number(input.value) || 0) - Number(input.dataset.current);
+                        const cell = modalRoot.querySelector(`[data-diff="${input.dataset.item}"]`);
+                        if (cell) {
+                            cell.textContent = num(diff, 2);
+                            cell.className = `num ${diff === 0 ? '' : diff > 0 ? 'text-ok' : 'text-danger'}`;
+                        }
+                    });
+                    bindActs(modalRoot, {
+                        confirm: () => {
+                            const counts = [...modalRoot.querySelectorAll('[data-item]')]
+                                .map(input => ({ itemId: input.dataset.item, countedQty: Number(input.value) || 0 }))
+                                .filter(row => Math.abs(row.countedQty - Number(modalRoot.querySelector(`[data-item="${row.itemId}"]`).dataset.current)) > 0.0001);
+                            if (!counts.length) return ctx.app.toast('لا فروقات للتسوية', 'info');
+                            const result = ctx.actions.stockCount(counts, branchId);
+                            if (result) ctx.app.closeModal();
+                        }
+                    });
+                }
+            });
+        }
+
+        function openItemHistory(itemId) {
+            const st = state();
+            const item = st.items.find(i => i.id === itemId);
+            const moves = (st.stockMoves || []).filter(m => m.itemId === itemId).sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 60);
+            ctx.app.openModal({
+                title: `حركات ${item?.name || ''}`,
+                size: 'wide',
+                body: table({
+                    columns: [
+                        { label: 'التاريخ', render: m => formatDate(m.at, { withTime: true }) },
+                        { label: 'النوع', render: m => badge(MOVE_TYPES[m.type] || m.type, MOVE_TONE[m.type] || 'default') },
+                        { label: 'الكمية', align: 'num', render: m => `<b class="${m.qty < 0 ? 'text-danger' : 'text-ok'}">${m.qty > 0 ? '+' : ''}${num(m.qty, 2)}</b>` },
+                        { label: 'تكلفة الوحدة', align: 'num', render: m => ctx.fmt(m.unitCost) },
+                        { label: 'القيمة', align: 'num', render: m => ctx.fmt(m.value) },
+                        { label: 'المرجع', render: m => esc(m.note || m.refType || '—') }
+                    ],
+                    rows: moves,
+                    emptyText: 'لا حركات مسجلة'
+                })
+            });
+        }
+
+        function openNewPO() {
+            const lines = [{ itemId: state().items[0]?.id || '', qty: 1, unitCost: 0 }];
+            const branchId = branchForAction();
+            const renderLines = () => lines.map((line, idx) => `<tr>
+                <td><select data-line="itemId" data-idx="${idx}" style="width:100%;border:1px solid var(--line);border-radius:8px;padding:5px;background:var(--surface-2)">
+                    ${itemOptions().map(o => `<option value="${o.value}" ${o.value === line.itemId ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+                </select></td>
+                <td><input data-line="qty" data-idx="${idx}" type="number" min="0" step="0.001" value="${line.qty}" style="width:90px;border:1px solid var(--line);border-radius:8px;padding:5px;background:var(--surface-2)"></td>
+                <td><input data-line="unitCost" data-idx="${idx}" type="number" min="0" step="0.01" value="${(line.unitCost / 100).toFixed(2)}" style="width:100px;border:1px solid var(--line);border-radius:8px;padding:5px;background:var(--surface-2)"></td>
+                <td class="num" data-line-total="${idx}">${ctx.fmt(Math.round(line.qty * line.unitCost))}</td>
+                <td><button class="icon-btn danger ghost" data-remove-line="${idx}"><i class="fa-solid fa-trash"></i></button></td>
+            </tr>`).join('');
+
+            ctx.app.openModal({
+                title: 'أمر شراء جديد',
+                size: 'wide',
+                body: `<div class="form-grid mb-16">
+                        <label class="field"><span class="field-label">المورد</span>
+                            <select name="supplierId"><option value="">بدون مورد</option>${supplierOptions().map(o => `<option value="${o.value}">${esc(o.label)}</option>`).join('')}</select></label>
+                        <label class="field"><span class="field-label">الفرع المستلم</span>
+                            <select name="branchId">${branchOptions().map(o => `<option value="${o.value}" ${o.value === branchId ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>
+                        <label class="field"><span class="field-label">تاريخ التوريد المتوقع</span><input name="expectedAt" type="date" value="${new Date().toISOString().slice(0, 10)}"></label>
+                    </div>
+                    <div class="table-wrap"><table class="tbl"><thead><tr><th>المادة</th><th>الكمية</th><th>تكلفة الوحدة</th><th>الإجمالي</th><th></th></tr></thead>
+                    <tbody id="poLines">${renderLines()}</tbody></table></div>
+                    <button class="btn sm ghost mt-16" data-act="add-line"><i class="fa-solid fa-plus"></i> إضافة سطر</button>
+                    <div class="row between mt-16" style="border-top:1px solid var(--line);padding-top:10px">
+                        <span class="notice">ضريبة القيمة المضافة ${ctx.settings.vatRate}% تُحتسب عند الاستلام</span>
+                        <b id="poTotal">${ctx.fmt(0)}</b>
+                    </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button>
+                         <button class="btn ghost" data-act="save-send">حفظ وإرسال</button>
+                         <button class="btn primary" data-act="save">حفظ كمسودة</button>`,
+                onMount(modalRoot) {
+                    const syncLine = (idx, key, value) => {
+                        if (key === 'itemId') {
+                            lines[idx].itemId = value;
+                            const item = state().items.find(i => i.id === value);
+                            if (item) {
+                                lines[idx].unitCost = item.unitCost;
+                                const costInput = modalRoot.querySelector(`[data-line="unitCost"][data-idx="${idx}"]`);
+                                if (costInput) costInput.value = (item.unitCost / 100).toFixed(2);
+                            }
+                        } else if (key === 'qty') lines[idx].qty = Number(value) || 0;
+                        else if (key === 'unitCost') lines[idx].unitCost = Math.round((Number(value) || 0) * 100);
+                        const cell = modalRoot.querySelector(`[data-line-total="${idx}"]`);
+                        if (cell) cell.textContent = ctx.fmt(Math.round(lines[idx].qty * lines[idx].unitCost));
+                        modalRoot.querySelector('#poTotal').textContent = ctx.fmt(sum(lines.map(l => Math.round(l.qty * l.unitCost))));
+                    };
+
+                    modalRoot.addEventListener('change', (event) => {
+                        const input = event.target.closest('[data-line]');
+                        if (input) syncLine(Number(input.dataset.idx), input.dataset.line, input.value);
+                    });
+                    modalRoot.addEventListener('input', (event) => {
+                        const input = event.target.closest('[data-line]');
+                        if (input && input.dataset.line !== 'itemId') syncLine(Number(input.dataset.idx), input.dataset.line, input.value);
+                    });
+                    modalRoot.addEventListener('click', (event) => {
+                        const remove = event.target.closest('[data-remove-line]');
+                        if (remove) {
+                            if (lines.length <= 1) return;
+                            lines.splice(Number(remove.dataset.removeLine), 1);
+                            modalRoot.querySelector('#poLines').innerHTML = renderLines();
+                        }
+                    });
+                    bindActs(modalRoot, {
+                        'add-line': () => {
+                            lines.push({ itemId: state().items[0]?.id || '', qty: 1, unitCost: state().items[0]?.unitCost || 0 });
+                            modalRoot.querySelector('#poLines').innerHTML = renderLines();
+                        },
+                        save: () => {
+                            const result = ctx.actions.createPO({
+                                supplierId: modalRoot.querySelector('[name=supplierId]').value || null,
+                                branchId: modalRoot.querySelector('[name=branchId]').value,
+                                expectedAt: modalRoot.querySelector('[name=expectedAt]').value,
+                                lines: lines.filter(l => l.itemId && l.qty > 0),
+                                createdBy: ctx.app.user.name
+                            });
+                            if (result) ctx.app.closeModal();
+                        },
+                        'save-send': () => {
+                            const result = ctx.actions.createPO({
+                                supplierId: modalRoot.querySelector('[name=supplierId]').value || null,
+                                branchId: modalRoot.querySelector('[name=branchId]').value,
+                                expectedAt: modalRoot.querySelector('[name=expectedAt]').value,
+                                lines: lines.filter(l => l.itemId && l.qty > 0),
+                                createdBy: ctx.app.user.name
+                            });
+                            if (result) {
+                                ctx.actions.sendPO(result.purchaseOrder.id);
+                                ctx.app.closeModal();
+                            }
+                        }
+                    });
+                }
+            });
+        }
+
+        function openReceivePO(poId) {
+            const po = state().purchaseOrders.find(p => p.id === poId);
+            if (!po) return;
+            const lines = po.lines.map(l => ({ ...l, receiveQty: l.qty }));
+            const body = () => `<div class="stack">
+                <dl class="kv">
+                    <div><dt>المورد</dt><dd>${esc(state().suppliers.find(s => s.id === po.supplierId)?.name || '—')}</dd></div>
+                    <div><dt>الفرع</dt><dd>${esc(state().branches.find(b => b.id === po.branchId)?.name || po.branchId)}</dd></div>
+                    <div><dt>إجمالي الأمر</dt><dd>${ctx.fmt(po.total)}</dd></div>
+                </dl>
+                <div class="table-wrap"><table class="tbl"><thead><tr><th>المادة</th><th>الكمية</th><th>المستلم</th><th>التكلفة</th></tr></thead>
+                <tbody>${po.lines.map((l, idx) => `<tr>
+                    <td>${esc(state().items.find(i => i.id === l.itemId)?.name || l.itemId)}</td>
+                    <td class="num">${num(l.qty, 2)}</td>
+                    <td><input data-receive="${idx}" type="number" min="0" step="0.001" value="${l.qty}" style="width:90px;border:1px solid var(--line);border-radius:8px;padding:5px;background:var(--surface-2)"></td>
+                    <td class="num">${ctx.fmt(l.unitCost)}</td>
+                </tr>`).join('')}</tbody></table></div>
+                <div class="form-grid">
+                    <label class="field"><span class="field-label">فاتورة المورد</span><input name="invoiceNo" placeholder="INV-…"></label>
+                    <label class="field"><span class="field-label">المبلغ المدفوع الآن</span><input name="paid" type="number" min="0" step="0.01" value="0"></label>
+                    <label class="field"><span class="field-label">طريقة الدفع</span>
+                        <select name="paymentMethod"><option value="cash">نقداً</option><option value="bank">بنك</option><option value="credit">آجل (ذمم)</option></select></label>
+                </div>
+                <div class="banner info"><i class="fa-solid fa-circle-info"></i><div class="banner-text"><p>سيُحدَّث متوسط التكلفة، ويُنشأ قيد مخزون/ضريبة مشتريات/ذمم موردين.</p></div></div>
+            </div>`;
+
+            ctx.app.openModal({
+                title: `استلام ${po.number}`,
+                size: 'wide',
+                body: body(),
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="confirm">تأكيد الاستلام</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        confirm: () => {
+                            const receivedLines = po.lines.map((l, idx) => ({
+                                itemId: l.itemId,
+                                qty: Number(modalRoot.querySelector(`[data-receive="${idx}"]`).value) || 0,
+                                unitCost: l.unitCost
+                            })).filter(l => l.qty > 0);
+                            if (!receivedLines.length) return ctx.app.toast('أدخل كميات مستلمة', 'warn');
+                            const result = ctx.actions.receivePO(po.id, {
+                                receivedLines,
+                                paid: Math.round((Number(modalRoot.querySelector('[name=paid]').value) || 0) * 100),
+                                paymentMethod: modalRoot.querySelector('[name=paymentMethod]').value,
+                                invoiceNo: modalRoot.querySelector('[name=invoiceNo]').value
+                            });
+                            if (result) ctx.app.closeModal();
+                        }
+                    });
+                }
+            });
+        }
+
+        function openAddSupplier() {
+            ctx.app.openModal({
+                title: 'مورد جديد',
+                body: `<div class="form-grid">
+                    <label class="field"><span class="field-label">اسم المورد</span><input name="name" required></label>
+                    <label class="field"><span class="field-label">الهاتف</span><input name="phone" dir="ltr"></label>
+                    <label class="field"><span class="field-label">شروط الدفع</span><input name="terms" placeholder="نقدي / 30 يوم"></label>
+                    <label class="field"><span class="field-label">ملاحظات</span><input name="notes"></label>
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save">حفظ</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        save: () => {
+                            const data = Object.fromEntries(new FormData(modalRoot.querySelector('.modal-body')).entries());
+                            if (!data.name) return ctx.app.toast('اسم المورد مطلوب', 'warn');
+                            ctx.actions.addSupplier(data);
+                            ctx.app.closeModal();
+                        }
+                    });
+                }
+            });
+        }
+
+        bindActs(root, {
+            tab: el => {
+                ctx.vs.tab = el.dataset.tab;
+                ctx.app.rerender();
+            },
+            'new-item': openNewItem,
+            'quick-receive': () => openQuickReceive(),
+            'new-po': openNewPO,
+            'add-supplier': openAddSupplier,
+            history: el => openItemHistory(el.dataset.id),
+            waste: el => openWaste(el.dataset.id),
+            count: openCount,
+            'move-filter': el => {
+                ctx.vs.moveType = el.dataset.id;
+                ctx.app.rerender();
+            },
+            'receive-item': el => openQuickReceive(el.dataset.id),
+            receive: el => openReceivePO(el.dataset.id),
+            send: el => ctx.actions.sendPO(el.dataset.id),
+            'po-details': el => {
+                const po = state().purchaseOrders.find(p => p.id === el.dataset.id);
+                if (!po) return;
+                ctx.app.openModal({
+                    title: `أمر الشراء ${po.number}`,
+                    size: 'wide',
+                    body: `<dl class="kv">
+                        <div><dt>الحالة</dt><dd>${esc(PO_STATUS[po.status]?.label || po.status)}</dd></div>
+                        <div><dt>المورد</dt><dd>${esc(state().suppliers.find(s => s.id === po.supplierId)?.name || '—')}</dd></div>
+                        <div><dt>المجموع</dt><dd>${ctx.fmt(po.subtotal)}</dd></div>
+                        <div><dt>الضريبة</dt><dd>${ctx.fmt(po.vat || 0)}</dd></div>
+                        <div><dt>الإجمالي</dt><dd>${ctx.fmt(po.total)}</dd></div>
+                    </dl>
+                    ${table({
+                        columns: [
+                            { label: 'المادة', render: l => esc(state().items.find(i => i.id === l.itemId)?.name || l.itemId) },
+                            { label: 'الكمية', align: 'num', render: l => num(l.qty, 2) },
+                            { label: 'التكلفة', align: 'num', render: l => ctx.fmt(l.unitCost) },
+                            { label: 'الإجمالي', align: 'num', render: l => ctx.fmt(Math.round(l.qty * l.unitCost)) }
+                        ],
+                        rows: po.lines
+                    })}`
+                });
+            },
+            'export-items': () => {
+                const rows = [['المادة', 'SKU', 'الوحدة', 'الفئة', 'الرصيد', 'متوسط التكلفة', 'قيمة المخزون', 'حد الطلب']];
+                for (const item of state().items) {
+                    const q = onHand(state(), ctx.branchId, item.id);
+                    const cost = avgCost(state(), ctx.branchId, item.id);
+                    rows.push([item.name, item.sku, item.unit, item.category, q, (cost / 100).toFixed(2), ((q * cost) / 100).toFixed(2), item.reorderPoint]);
+                }
+                downloadCsv(`inventory-${new Date().toISOString().slice(0, 10)}.csv`, rows);
+                ctx.app.toast('تم تصدير المخزون', 'ok');
+            }
+        });
+    }
+};
+
+function renderTab(ctx, { tab, items, branchId, state }) {
+    if (tab === 'po') {
+        const rows = [...(state.purchaseOrders || [])].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        return table({
+            columns: [
+                { label: 'الأمر', render: p => `<div class="cell-main">${esc(p.number)}</div><span class="cell-sub">${formatDate(p.createdAt)}</span>` },
+                { label: 'المورد', render: p => esc(state.suppliers.find(s => s.id === p.supplierId)?.name || '—') },
+                { label: 'الفرع', render: p => esc(state.branches.find(b => b.id === p.branchId)?.name || p.branchId) },
+                { label: 'الأسطر', align: 'center', render: p => num(p.lines.length) },
+                { label: 'الإجمالي', align: 'num', render: p => `<b>${ctx.fmt(p.total)}</b>` },
+                { label: 'الحالة', align: 'center', render: p => badge(PO_STATUS[p.status]?.label || p.status, PO_STATUS[p.status]?.tone || 'default') },
+                { label: '', align: 'left', render: p => `<div class="actions">
+                    <button class="icon-btn ghost" data-act="po-details" data-id="${p.id}" title="تفاصيل"><i class="fa-solid fa-eye"></i></button>
+                    ${p.status === 'draft' ? `<button class="icon-btn ghost" data-act="send" data-id="${p.id}" title="إرسال"><i class="fa-solid fa-paper-plane"></i></button>` : ''}
+                    ${p.status !== 'received' && p.status !== 'cancelled' ? `<button class="icon-btn ghost" data-act="receive" data-id="${p.id}" title="استلام"><i class="fa-solid fa-truck-ramp-box"></i></button>` : ''}
+                </div>` }
+            ],
+            rows,
+            emptyText: 'لا أوامر شراء — أنشئ أمراً من زر «أمر شراء»'
+        });
+    }
+
+    if (tab === 'suppliers') {
+        return `<div class="toolbar"><span class="notice">إدارة الموردين وشروط الدفع</span><button class="btn sm primary" data-act="add-supplier" style="margin-inline-start:auto"><i class="fa-solid fa-plus"></i> مورد جديد</button></div>` +
+            table({
+                columns: [
+                    { label: 'المورد', render: s => `<div class="cell-main">${esc(s.name)}</div><span class="cell-sub">${esc(s.phone || '')}</span>` },
+                    { label: 'شروط الدفع', render: s => esc(s.terms || '—') },
+                    { label: 'التقييم', align: 'center', render: s => `${'★'.repeat(Math.round(s.rating || 4))}<span class="cell-sub">${(s.rating || 4).toFixed(1)}</span>` },
+                    { label: 'أوامر الشراء', align: 'center', render: s => num(state.purchaseOrders.filter(p => p.supplierId === s.id).length) },
+                    { label: 'إجمالي المشتريات', align: 'num', render: s => ctx.fmt(sum(state.purchaseOrders.filter(p => p.supplierId === s.id).map(p => p.total))) }
+                ],
+                rows: state.suppliers || [],
+                emptyText: 'لا موردين'
+            });
+    }
+
+    if (tab === 'moves') {
+        const typeFilter = ctx.vs.moveType || 'all';
+        const moves = [...(state.stockMoves || [])]
+            .filter(m => branchId === 'all' || m.branchId === branchId)
+            .filter(m => typeFilter === 'all' || m.type === typeFilter)
+            .sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 200);
+        return `<div class="chip-row mb-16">
+                <button class="chip ${typeFilter === 'all' ? 'active' : ''}" data-act="move-filter" data-id="all">الكل</button>
+                ${Object.entries(MOVE_TYPES).map(([id, label]) => `<button class="chip ${typeFilter === id ? 'active' : ''}" data-act="move-filter" data-id="${id}">${label}</button>`).join('')}
+            </div>` +
+            table({
+                columns: [
+                    { label: 'التاريخ', render: m => `<div class="cell-main">${formatTime(m.at)}</div><span class="cell-sub">${formatDate(m.at)}</span>` },
+                    { label: 'المادة', render: m => esc(state.items.find(i => i.id === m.itemId)?.name || m.itemId) },
+                    { label: 'الفرع', render: m => esc(state.branches.find(b => b.id === m.branchId)?.code || m.branchId) },
+                    { label: 'النوع', render: m => badge(MOVE_TYPES[m.type] || m.type, MOVE_TONE[m.type] || 'default') },
+                    { label: 'الكمية', align: 'num', render: m => `<b class="${m.qty < 0 ? 'text-danger' : 'text-ok'}">${m.qty > 0 ? '+' : ''}${num(m.qty, 2)}</b>` },
+                    { label: 'القيمة', align: 'num', render: m => ctx.fmt(Math.abs(m.value || 0)) },
+                    { label: 'ملاحظة', render: m => `<span class="small muted">${esc(m.note || '—')}</span>` }
+                ],
+                rows: moves,
+                emptyText: 'لا حركات'
+            });
+    }
+
+    // الأصناف
+    const rows = items.map(item => {
+        const q = onHand(state, branchId, item.id);
+        const cost = avgCost(state, branchId, item.id);
+        const status = stockStatus(item, { qty: q });
+        const barPct = Math.min(100, item.parLevel ? (q / item.parLevel) * 100 : q > 0 ? 100 : 0);
+        const color = status.status === 'out' ? 'var(--danger)' : status.status === 'low' ? 'var(--warn)' : 'var(--ok)';
+        return { item, q, cost, status, barPct, color };
+    });
+
+    return `<div class="toolbar">
+            <div class="search-box" style="max-width:300px"><i class="fa-solid fa-magnifying-glass"></i>
+                <input type="search" placeholder="ابحث بالاسم أو الرمز…" data-filter-scope="#itemsTable"></div>
+            <span class="notice" style="margin-inline-start:auto">القيم بالمتوسط المرجّح لكل فرع</span>
+        </div>
+        <div id="itemsTable">${table({
+            columns: [
+                { label: 'المادة', render: r => `<div class="cell-main">${esc(r.item.name)}</div><span class="cell-sub">${esc(r.item.sku || '')} • ${esc(r.item.category)}</span>` },
+                { label: 'المتوفر', render: r => `<div class="row" style="gap:6px"><b class="mono">${num(r.q, 2)}</b><span class="small muted">${esc(r.item.unit)}</span>
+                    <span class="stock-bar"><i style="width:${r.barPct}%;background:${r.color}"></i></span></div>
+                    <span class="cell-sub">حد الطلب ${num(r.item.reorderPoint, 2)}</span>` },
+                { label: 'متوسط التكلفة', align: 'num', render: r => ctx.fmt(r.cost) },
+                { label: 'قيمة الرصيد', align: 'num', render: r => `<b>${ctx.fmt(Math.round(r.q * r.cost))}</b>` },
+                { label: 'الحالة', align: 'center', render: r => badge(r.status.label, r.status.color) },
+                { label: '', align: 'left', render: r => `<div class="actions">
+                    <button class="icon-btn ghost" data-act="receive-item" data-id="${r.item.id}" title="استلام"><i class="fa-solid fa-plus"></i></button>
+                    <button class="icon-btn ghost" data-act="waste" data-id="${r.item.id}" title="تالف"><i class="fa-solid fa-trash-can"></i></button>
+                    <button class="icon-btn ghost" data-act="history" data-id="${r.item.id}" title="الحركات"><i class="fa-solid fa-clock-rotate-left"></i></button>
+                </div>` }
+            ],
+            rows,
+            emptyText: 'لا مواد مخزون',
+            rowAttrs: r => `data-filter-item data-filter-text="${esc(r.item.name)} ${esc(r.item.sku || '')} ${esc(r.item.category)}"`
+        })}<div class="empty-inline hidden" data-filter-empty><i class="fa-regular fa-face-frown"></i><span>لا نتائج</span></div></div>
+        <div class="row between mt-16">
+            <span class="notice">آخر تحديث ${formatDate(new Date(), { withTime: true })}</span>
+            <button class="btn sm ghost" data-act="count"><i class="fa-solid fa-clipboard-check"></i> جرد المخزون</button>
+        </div>`;
+}

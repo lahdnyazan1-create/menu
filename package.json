@@ -2,5 +2,15 @@
     "name": "lamsa-menu",
     "version": "1.0.0",
     "private": true,
-    "type": "module"
+    "type": "module",
+    "scripts": {
+        "test": "node --test tests/*.test.mjs",
+        "check": "node js/ops/self-check.mjs",
+        "serve": "python3 -m http.server 4173",
+        "functions:build": "npm --prefix functions run build",
+        "smoke": "node tests/browser-smoke.mjs"
+    },
+    "devDependencies": {
+        "jsdom": "^25.0.1"
+    }
 }

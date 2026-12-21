@@ -1,0 +1,180 @@
+// ============================================================
+//  سجل المبيعات — فواتير، استرداد، طباعة، تصدير
+// ============================================================
+import { kpiCard, panel, table, badge, button, esc, num, tabs } from '../components.js';
+import { bindActs, downloadCsv } from '../dom.js';
+import { receiptHtml } from '../receipt.js';
+import { formatDate, formatTime } from '../../core/dates.js';
+import { sum } from '../../core/money.js';
+
+const CHANNEL_LABELS = { dine_in: 'صالة', takeaway: 'سفري', delivery: 'توصيل', online: 'أونلاين' };
+const STATUS_MAP = {
+    paid: { label: 'مدفوعة', tone: 'ok' },
+    open: { label: 'مفتوحة', tone: 'warn' },
+    refunded: { label: 'مستردة', tone: 'danger' },
+    partial_refund: { label: 'استرداد جزئي', tone: 'warn' },
+    void: { label: 'ملغاة', tone: 'danger' }
+};
+const METHOD_LABELS = { cash: 'نقداً', card: 'بطاقة', wallet: 'محفظة', credit: 'آجل', online: 'أونلاين' };
+
+function salesInPeriod(state, { from, to, branchId }) {
+    return (state.sales || []).filter(s => {
+        if (s.status === 'void') return false;
+        if (branchId !== 'all' && s.branchId !== branchId) return false;
+        const at = new Date(s.createdAt);
+        return at >= from && at <= to;
+    });
+}
+
+export default {
+    title: 'المبيعات والفواتير',
+    subtitle: 'كل فاتورة مرتبطة بمخزونها وقيدها المحاسبي — مع استرداد كامل أو جزئي',
+    needsPeriod: true,
+
+    render(ctx) {
+        const state = ctx.state;
+        const branchId = ctx.branchId;
+        const all = salesInPeriod(state, { from: ctx.period.from, to: ctx.period.to, branchId });
+        const sorted = [...all].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        const activeTab = ctx.vs.tab || 'all';
+        const filtered = activeTab === 'all' ? sorted
+            : activeTab === 'refunded' ? sorted.filter(s => s.status === 'refunded' || s.status === 'partial_refund')
+            : activeTab === 'open' ? sorted.filter(s => s.status === 'open' || s.due > 0)
+            : sorted.filter(s => s.channel === activeTab);
+
+        const revenue = sum(all.map(s => s.total));
+        const refunds = sum(all.map(s => s.refund?.amount || 0));
+        const openDue = sum(all.filter(s => s.status === 'open').map(s => s.due || 0));
+
+        ctx.vs.pageActions = [
+            button({ label: 'بيع جديد', act: 'goto-pos', tone: 'primary', icon: 'cash-register' }),
+            button({ label: 'تصدير CSV', act: 'export', tone: 'ghost', icon: 'file-csv' })
+        ].join('');
+
+        return `
+        <div class="grid grid-4">
+            ${kpiCard({ label: `مبيعات ${ctx.period.label}`, value: ctx.fmt(revenue), icon: 'receipt', hint: `${num(all.length)} فاتورة` })}
+            ${kpiCard({ label: 'متوسط الفاتورة', value: ctx.fmt(all.length ? Math.round(revenue / all.length) : 0), icon: 'calculator', tone: 'info', hint: 'صافي الإيراد لكل فاتورة' })}
+            ${kpiCard({ label: 'مبالغ آجلة', value: ctx.fmt(openDue), icon: 'clock', tone: openDue ? 'warn' : 'default', hint: `${num(all.filter(s => s.status === 'open').length)} فاتورة غير مسددة` })}
+            ${kpiCard({ label: 'مرتجع/مسترد', value: ctx.fmt(refunds), icon: 'rotate-left', tone: refunds ? 'danger' : 'default', hint: 'معكوس محاسبياً ومخزونياً' })}
+        </div>
+
+        ${panel({
+            className: 'mt-16',
+            title: 'الفواتير',
+            subtitle: 'اضغط على الفاتورة لعرض الإيصال أو تنفيذ استرداد',
+            actions: `<div class="search-box" style="min-width:220px">
+                <i class="fa-solid fa-magnifying-glass"></i>
+                <input type="search" placeholder="رقم الفاتورة أو العميل…" data-filter-scope="#salesTable">
+            </div>`,
+            body: tabs({
+                items: [
+                    { id: 'all', label: 'الكل', count: sorted.length },
+                    { id: 'dine_in', label: 'صالة', count: sorted.filter(s => s.channel === 'dine_in').length },
+                    { id: 'takeaway', label: 'سفري', count: sorted.filter(s => s.channel === 'takeaway').length },
+                    { id: 'delivery', label: 'توصيل', count: sorted.filter(s => s.channel === 'delivery').length },
+                    { id: 'open', label: 'آجلة', count: sorted.filter(s => s.status === 'open').length },
+                    { id: 'refunded', label: 'مستردة', count: sorted.filter(s => s.status === 'refunded' || s.status === 'partial_refund').length }
+                ],
+                active: activeTab,
+                act: 'tab'
+            }) + `<div id="salesTable">${table({
+                columns: [
+                    { label: 'الفاتورة', render: s => `<div class="cell-main">${esc(s.number)}</div><span class="cell-sub">${formatTime(s.createdAt)} • ${esc(CHANNEL_LABELS[s.channel] || s.channel)}</span>` },
+                    { label: 'التاريخ', render: s => `<span class="small">${formatDate(s.createdAt)}</span>` },
+                    { label: 'العميل', render: s => `${esc(s.customerName || 'عميل نقدي')}${s.customerPhone ? `<span class="cell-sub">${esc(s.customerPhone)}</span>` : ''}` },
+                    { label: 'الأصناف', align: 'center', render: s => num((s.items || []).reduce((a, i) => a + i.qty, 0)) },
+                    { label: 'الدفع', render: s => (s.payments || []).map(p => `<span class="badge">${esc(METHOD_LABELS[p.method] || p.method)}</span>`).join(' ') || '—' },
+                    { label: 'الإجمالي', align: 'num', render: s => `<b>${ctx.fmt(s.total)}</b>` },
+                    { label: 'الحالة', align: 'center', render: s => badge(STATUS_MAP[s.status]?.label || s.status, STATUS_MAP[s.status]?.tone || 'default') },
+                    { label: '', align: 'left', render: s => `<div class="actions">
+                        <button class="icon-btn ghost" data-act="receipt" data-id="${s.id}" title="إيصال"><i class="fa-solid fa-receipt"></i></button>
+                        <button class="icon-btn ghost" data-act="refund" data-id="${s.id}" title="استرداد"><i class="fa-solid fa-rotate-left"></i></button>
+                    </div>` }
+                ],
+                rows: filtered.slice(0, 150),
+                emptyText: 'لا فواتير في هذه الفترة',
+                rowAttrs: s => `data-filter-item data-filter-text="${esc(s.number)} ${esc(s.customerName || '')} ${esc(s.customerPhone || '')}"`
+            })}
+            <div class="row between mt-16"><span class="notice">${filtered.length > 150 ? `يُعرض آخر 150 فاتورة من ${num(filtered.length)} — التصدير يشمل الكل` : `${num(filtered.length)} فاتورة`}</span>
+            <span class="notice">إجمالي المعروض ${ctx.fmt(sum(filtered.slice(0, 150).map(s => s.total)))}</span></div>
+            <div class="empty-inline hidden" data-filter-empty><i class="fa-regular fa-face-frown"></i><span>لا نتائج</span></div></div>`
+        })}`;
+    },
+
+    mount(ctx, root) {
+        bindActs(root, {
+            tab: el => {
+                ctx.vs.tab = el.dataset.tab;
+                ctx.app.rerender();
+            },
+            'goto-pos': () => { location.hash = '#/pos'; },
+            export: () => {
+                const rows = [['رقم الفاتورة', 'التاريخ', 'الفرع', 'القناة', 'العميل', 'الإجمالي', 'الضريبة', 'التكلفة', 'الحالة']];
+                const state = ctx.state;
+                for (const s of (state.sales || [])) {
+                    if (ctx.branchId !== 'all' && s.branchId !== ctx.branchId) continue;
+                    const branch = state.branches.find(b => b.id === s.branchId);
+                    rows.push([s.number, s.createdAt, branch?.name || s.branchId, CHANNEL_LABELS[s.channel] || s.channel, s.customerName || '', (s.total / 100).toFixed(2), (s.taxTotal / 100).toFixed(2), ((s.costTotal || 0) / 100).toFixed(2), STATUS_MAP[s.status]?.label || s.status]);
+                }
+                downloadCsv(`sales-${new Date().toISOString().slice(0, 10)}.csv`, rows);
+                ctx.app.toast('تم تصدير المبيعات', 'ok');
+            },
+            receipt: el => {
+                const sale = ctx.state.sales.find(s => s.id === el.dataset.id);
+                if (!sale) return;
+                const branch = ctx.state.branches.find(b => b.id === sale.branchId);
+                const html = receiptHtml(ctx, sale, null, sale.payments, branch);
+                ctx.app.openModal({
+                    title: `إيصال ${sale.number}`,
+                    body: html,
+                    footer: `<button class="btn ghost" data-act="print-modal"><i class="fa-solid fa-print"></i> طباعة</button>
+                             <button class="btn primary" data-act="close-modal">إغلاق</button>`,
+                    onMount(modalRoot) {
+                        bindActs(modalRoot, { 'print-modal': () => ctx.app.printReceipt(html) });
+                    }
+                });
+            },
+            refund: el => {
+                const sale = ctx.state.sales.find(s => s.id === el.dataset.id);
+                if (!sale) return;
+                const remaining = sale.total - (sale.refund?.amount || 0);
+                ctx.app.openModal({
+                    title: `استرداد ${sale.number}`,
+                    body: `<div class="stack">
+                        <dl class="kv">
+                            <div><dt>إجمالي الفاتورة</dt><dd>${ctx.fmt(sale.total)}</dd></div>
+                            <div><dt>المسترد سابقاً</dt><dd>${ctx.fmt(sale.refund?.amount || 0)}</dd></div>
+                            <div><dt>المتاح للاسترداد</dt><dd>${ctx.fmt(remaining)}</dd></div>
+                        </dl>
+                        <label class="field"><span class="field-label">المبلغ المسترد</span>
+                            <input name="amount" type="number" min="0" step="0.01" value="${(remaining / 100).toFixed(2)}"></label>
+                        <label class="field"><span class="field-label">سبب الاسترداد</span>
+                            <select name="reason">
+                                <option>طلب العميل</option>
+                                <option>خطأ في التحضير</option>
+                                <option>تأخر التوصيل</option>
+                                <option>فاتورة مكررة</option>
+                                <option>أخرى</option>
+                            </select></label>
+                        <div class="banner warn"><i class="fa-solid fa-triangle-exclamation"></i><div class="banner-text">
+                            <b>عملية غير قابلة للتراجع</b><p>سيُعكس القيد المحاسبي، ويُعاد المخزون، وتُخصم نقاط الولاء المكتسبة.</p>
+                        </div></div>
+                    </div>`,
+                    footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn danger" data-act="confirm">تنفيذ الاسترداد</button>`,
+                    onMount(modalRoot) {
+                        bindActs(modalRoot, {
+                            confirm: () => {
+                                const amount = Math.round((Number(modalRoot.querySelector('[name=amount]').value) || 0) * 100);
+                                const reason = modalRoot.querySelector('[name=reason]').value;
+                                if (amount <= 0) return ctx.app.toast('أدخل مبلغاً صحيحاً', 'warn');
+                                const result = ctx.actions.refundSale(sale.id, amount, reason);
+                                if (result) ctx.app.closeModal();
+                            }
+                        });
+                    }
+                });
+            }
+        });
+    }
+};

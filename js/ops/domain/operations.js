@@ -1,0 +1,1087 @@
+// ============================================================
+//  Lamsa Ops — طبقة العمليات (Operations Orchestrator)
+//  تربط نقطة البيع بالمخزون والوصفات والولاء والمحاسبة في عملية
+//  واحدة قابلة للاختبار: بيع، أمر شراء، تالف، جرد، تحويل، وردية،
+//  توصيل، وإقفال ضريبة. كل الدوال نقية (تعيد حالة جديدة).
+// ============================================================
+import { sum, pct } from '../core/money.js';
+import { dayKey } from '../core/dates.js';
+import { newId, sequenceRef } from '../core/id.js';
+import { ACCOUNTS, DEFAULT_COA, mergeChartOfAccounts } from './coa.js';
+import {
+    createJournal, journalForSale, journalForPurchase, journalForWaste,
+    journalForDriverCommission, journalForVatSettlement
+} from './ledger.js';
+import {
+    priceCart, buildSale, validatePayments, refundSale, shiftTotals, CHANNELS
+} from './sales.js';
+import { findLevel, newLevel, receive, issue, adjustToCount, transfer as transferLevel, createMove, roundQty } from './inventory.js';
+import { computeRecipeCost, marginAnalysis } from './recipes.js';
+import { DEFAULT_LOYALTY, normalizeLoyalty, validateCoupon, applyPurchaseToCustomer, maxRedeemable, pointsForDiscount, pointsValue, tierFor } from './loyalty.js';
+import { quoteDelivery, driverCommission, assignDriver, canTransition } from './delivery.js';
+import { DEFAULT_CURRENCY } from '../core/money.js';
+
+export const DEFAULT_SETTINGS = {
+    currency: DEFAULT_CURRENCY,
+    vatRate: 17,
+    taxMode: 'inclusive',
+    serviceChargePct: 0,
+    roundTo: 0,
+    inventory: { leadTimeDays: 3, safetyDays: 2 },
+    delivery: { perOrderFlat: 300, commissionPct: 10, tipGoesToDriver: true, minutesPerKm: 4 },
+    loyalty: DEFAULT_LOYALTY,
+    receipt: { header: '', footer: 'شكراً لزيارتكم', showVat: true },
+    negativeStockAllowed: false
+};
+
+export function createEmptyState(tenant = {}) {
+    return {
+        tenant: {
+            slug: tenant.slug || 'demo',
+            name: tenant.name || 'مطعم تجريبي',
+            currency: tenant.currency || '₪',
+            plan: tenant.plan || 'pro',
+            ...tenant
+        },
+        settings: { ...DEFAULT_SETTINGS, ...(tenant.settings || {}) },
+        branches: [],
+        members: [],
+        categories: [],
+        products: [],
+        items: [],
+        levels: [],
+        stockMoves: [],
+        suppliers: [],
+        purchaseOrders: [],
+        recipes: [],
+        accounts: mergeChartOfAccounts(DEFAULT_COA),
+        journals: [],
+        sales: [],
+        payments: [],
+        refunds: [],
+        customers: [],
+        coupons: [],
+        drivers: [],
+        deliveries: [],
+        sessions: [],
+        domains: [],
+        auditLog: [],
+        counters: { sales: 0, purchase: 0, journal: 0, delivery: 0 },
+        meta: { version: 1, createdAt: new Date().toISOString() }
+    };
+}
+
+// ---------------- أدوات مساعدة ----------------
+
+function cloneState(state) {
+    return {
+        ...state,
+        branches: [...(state.branches || [])],
+        products: [...(state.products || [])],
+        items: [...(state.items || [])],
+        levels: (state.levels || []).map(l => ({ ...l })),
+        stockMoves: [...(state.stockMoves || [])],
+        recipes: (state.recipes || []).map(r => ({ ...r, lines: [...(r.lines || [])] })),
+        journals: [...(state.journals || [])],
+        sales: [...(state.sales || [])],
+        payments: [...(state.payments || [])],
+        customers: (state.customers || []).map(c => ({ ...c })),
+        couponUses: { ...(state.couponUses || {}) },
+        coupons: [...(state.coupons || [])],
+        deliveries: [...(state.deliveries || [])],
+        sessions: [...(state.sessions || [])],
+        drivers: [...(state.drivers || [])],
+        purchaseOrders: [...(state.purchaseOrders || [])],
+        domains: [...(state.domains || [])],
+        auditLog: [...(state.auditLog || [])],
+        counters: { ...(state.counters || {}) }
+    };
+}
+
+function audit(next, { action, entity, entityId, by = 'system', detail = '' }) {
+    if (by === 'seed') return; // لا نملأ سجل التدقيق ببيانات تجريبية
+    next.auditLog.unshift({
+        id: newId('log'),
+        at: new Date().toISOString(),
+        action,
+        entity,
+        entityId: entityId || null,
+        by,
+        detail
+    });
+    if (next.auditLog.length > 800) next.auditLog.length = 800;
+}
+
+export function getLevel(state, branchId, itemId) {
+    return findLevel(state.levels, branchId, itemId);
+}
+
+function upsertLevel(next, level) {
+    const idx = next.levels.findIndex(l => l.branchId === level.branchId && l.itemId === level.itemId);
+    if (idx >= 0) next.levels[idx] = level;
+    else next.levels.push(level);
+}
+
+export function settingsOf(state) {
+    return { ...DEFAULT_SETTINGS, ...(state.settings || {}) };
+}
+
+export function recipeFor(state, productId) {
+    return (state.recipes || []).find(r => r.productId === productId) || null;
+}
+
+/** تكلفة مادة الصنف (بدون عمالة/مصاريف) للفرع */
+export function materialCostFor(state, productId, branchId) {
+    const recipe = recipeFor(state, productId);
+    if (!recipe) {
+        const product = (state.products || []).find(p => p.id === productId);
+        return Number(product?.cost) || 0;
+    }
+    const cost = computeRecipeCost(recipe, state.items, state.levels, branchId);
+    return cost.materialPerPortion;
+}
+
+/** تسعير سلة مع كوبون ونقاط ولاء */
+export function priceDraft(state, draft, { branchId = null } = {}) {
+    const settings = settingsOf(state);
+    const lines = draft.lines || [];
+    const grossSubtotal = sum(lines.map(l => {
+        const base = l.priceOverride != null ? l.priceOverride : l.unitPrice;
+        return (base + sum((l.modifiers || []).map(m => m.price))) * l.qty;
+    }));
+    const warnings = [];
+
+    // ---------- كوبون ----------
+    let couponDiscount = 0;
+    let coupon = null;
+    if (draft.couponCode) {
+        coupon = (state.coupons || []).find(c => c.code === draft.couponCode && c.active !== false) || null;
+        const customer = draft.customerId ? (state.customers || []).find(c => c.id === draft.customerId) : null;
+        const result = validateCoupon(coupon, {
+            subtotal: grossSubtotal,
+            branchId,
+            channel: draft.channel,
+            customer,
+            lines: lines.map(l => ({ ...l, total: (l.priceOverride ?? l.unitPrice) * l.qty })),
+            deliveryFee: draft.deliveryFee,
+            hasOtherDiscounts: (draft.orderDiscountMinor || 0) > 0 || (draft.orderDiscountPct || 0) > 0,
+            now: new Date()
+        });
+        if (result.valid) couponDiscount = result.discount;
+        else warnings.push(result.reason);
+    }
+
+    // ---------- نقاط الولاء ----------
+    let loyaltyValue = 0;
+    let redeemedPoints = 0;
+    if (draft.customerId && draft.redeemPoints > 0) {
+        const customer = (state.customers || []).find(c => c.id === draft.customerId);
+        const loyalty = normalizeLoyalty(settings.loyalty);
+        const max = maxRedeemable({ customerPoints: customer?.points || 0, netSubtotal: grossSubtotal - couponDiscount, settings: loyalty });
+        const requestedPoints = Math.min(Number(draft.redeemPoints) || 0, max.maxPoints);
+        if (requestedPoints < Number(draft.redeemPoints || 0)) warnings.push(`الحد الأقصى للاستبدال ${max.maxPoints} نقطة`);
+        redeemedPoints = requestedPoints;
+        loyaltyValue = Math.min(pointsValue(requestedPoints, loyalty), max.maxValue);
+    }
+
+    const totals = priceCart({
+        lines: lines.map(l => ({
+            ...l,
+            cost: materialCostFor(state, l.productId, branchId)
+        })),
+        orderDiscountPct: draft.orderDiscountPct || 0,
+        orderDiscountMinor: draft.orderDiscountMinor || 0,
+        couponDiscountMinor: couponDiscount,
+        loyaltyRedeemedMinor: loyaltyValue,
+        serviceChargePct: draft.serviceChargePct ?? settings.serviceChargePct,
+        deliveryFee: draft.deliveryFee || 0,
+        tip: draft.tip || 0
+    }, {
+        taxRate: settings.vatRate,
+        taxMode: settings.taxMode,
+        roundTo: settings.roundTo,
+        taxDelivery: false,
+        taxService: true
+    });
+
+    return { totals, coupon, couponDiscount, loyaltyValue, redeemedPoints, warnings };
+}
+
+function ensureCustomer(state, next, { customerId, phone, name }) {
+    if (customerId) {
+        const existing = next.customers.find(c => c.id === customerId);
+        if (existing) return existing;
+    }
+    const cleanPhone = String(phone || '').replace(/[^\d+]/g, '');
+    if (cleanPhone) {
+        const byPhone = next.customers.find(c => c.phone === cleanPhone);
+        if (byPhone) return byPhone;
+    }
+    // لا ننشئ ملف ولاء إلا برقم هاتف — الأسماء العابرة لا تُلوّث قاعدة العملاء
+    if (!cleanPhone) return null;
+    const customer = {
+        id: newId('cust'),
+        name: name || 'عميل',
+        phone: cleanPhone || null,
+        points: 0,
+        totalSpend: 0,
+        visits: 0,
+        ordersCount: 0,
+        totalSaved: 0,
+        tier: 'bronze',
+        createdAt: new Date().toISOString(),
+        lastVisitAt: new Date().toISOString(),
+        source: 'pos',
+        notes: '',
+        couponUses: {}
+    };
+    next.customers.push(customer);
+    return customer;
+}
+
+/**
+ * تنفيذ بيع كامل.
+ * draft: { lines, channel, branchId, customerId?, customerPhone?, customerName?,
+ *          payments[], couponCode?, redeemPoints?, orderDiscountPct/Minor,
+ *          deliveryFee?, tip?, driverId?, table?, notes?, sessionId? }
+ */
+export function commitSale(state, draft, { by = 'cashier', now = new Date() } = {}) {
+    const next = cloneState(state);
+    const settings = settingsOf(next);
+    const branchId = draft.branchId || next.branches[0]?.id || 'main';
+    if (!(draft.lines || []).length) throw new Error('السلة فارغة');
+
+    const pricing = priceDraft(next, draft, { branchId });
+    const { totals } = pricing;
+    const warnings = [...pricing.warnings];
+
+    const customer = ensureCustomer(next, next, {
+        customerId: draft.customerId,
+        phone: draft.customerPhone,
+        name: draft.customerName
+    });
+
+    const payments = draft.payments && draft.payments.length
+        ? draft.payments
+        : [{ method: draft.paymentMethod || 'cash', amount: totals.total }];
+    const pay = validatePayments(payments, totals.total);
+    if (pay.due > 0 && !draft.allowCredit) warnings.push(`المتبقي ${(pay.due / 100).toFixed(2)} غير مدفوع`);
+    const status = pay.due === 0 ? 'paid' : (draft.allowCredit ? 'open' : 'paid');
+
+    next.counters.sales = (next.counters.sales || 0) + 1;
+    const sale = buildSale({
+        totals,
+        meta: {
+            number: sequenceRef('INV', next.counters.sales, new Date(now).getFullYear()),
+            branchId,
+            sessionId: draft.sessionId || null,
+            channel: draft.channel || 'dine_in',
+            table: draft.table || null,
+            customerId: customer?.id || null,
+            customerName: customer?.name || draft.customerName || null,
+            customerPhone: customer?.phone || null,
+            payments: pay.payments,
+            paid: pay.paid,
+            change: pay.change,
+            due: pay.due,
+            status,
+            couponCode: pricing.coupon?.code || null,
+            loyaltyRedeemedPoints: pricing.redeemedPoints,
+            driverId: draft.driverId || null,
+            deliveryZone: draft.deliveryZone || null,
+            cashier: by,
+            notes: draft.notes || '',
+            id: newId('sale')
+        }
+    });
+
+    // ---------- استهلاك المخزون حسب الوصفة ----------
+    const cashAccount = draft.channel === 'delivery' && (draft.payments || []).some(p => p.method === 'cash');
+    let actualCost = 0;
+    for (const line of totals.lines) {
+        const recipe = recipeFor(next, line.productId);
+        if (!recipe) {
+            warnings.push(`لا توجد وصفة لـ ${line.name} — لم يُخصم مخزون`);
+            continue;
+        }
+        const recipeCost = computeRecipeCost(recipe, next.items, next.levels, branchId);
+        // التغليف جزء من التكلفة الفعلية ويجب أن يُخصم من المخزون أيضاً
+        const consumption = [...(recipe.lines || [])];
+        if (recipe.packagingItemId && (Number(recipe.packagingQty) || 0) > 0 && line.qty > 0) {
+            const packQty = (Number(recipe.packagingQty) || 0) / (Number(recipe.yieldQty) || 1);
+            consumption.push({ itemId: recipe.packagingItemId, qty: packQty, wastePct: 0 });
+        }
+        for (const rl of consumption) {
+            const qtyPerPortion = (Number(rl.qty) || 0) * (1 + (Number(rl.wastePct) || 0) / 100);
+            const qty = roundQty(qtyPerPortion * line.qty);
+            if (qty <= 0) continue;
+            const level = getLevel(next, branchId, rl.itemId);
+            const result = issue(level, { qty, allowNegative: !!settings.negativeStockAllowed, at: now });
+            upsertLevel(next, result.level);
+            actualCost += result.value;
+            next.stockMoves.push(createMove({
+                itemId: rl.itemId,
+                branchId,
+                type: 'sale',
+                qty: -qty,
+                unitCost: result.unitCost,
+                value: -result.value,
+                refType: 'sale',
+                refId: sale.id,
+                note: `${sale.number} — ${line.name}`,
+                by,
+                at: now,
+                balanceAfter: result.level.qty
+            }));
+            if (result.shortage > 0) warnings.push(`نقص مخزون: ${next.items.find(i => i.id === rl.itemId)?.name || rl.itemId} (-${result.shortage})`);
+        }
+    }
+    // نستخدم التكلفة الفعلية للصرف إن توفرت، وإلا تقدير الوصفة
+    sale.costTotal = actualCost > 0 ? actualCost : totals.costTotal;
+
+    // ---------- قيد البيع ----------
+    let journalLines = journalForSale(sale, { accounts: next.accounts, vatRate: settings.vatRate });
+    if (cashAccount) {
+        journalLines = journalLines.map(l => l.account === ACCOUNTS.CASH ? { ...l, account: ACCOUNTS.DRIVER_CASH } : l);
+    }
+    next.counters.journal = (next.counters.journal || 0) + 1;
+    const journal = createJournal({
+        date: now,
+        memo: `فاتورة ${sale.number} — ${CHANNELS[sale.channel] || sale.channel}`,
+        lines: journalLines,
+        refType: 'sale',
+        refId: sale.id,
+        branchId,
+        createdBy: by
+    });
+    journal.id = sequenceRef('JV', next.counters.journal, new Date(now).getFullYear());
+    next.journals.push(journal);
+    sale.journalId = journal.id;
+
+    // ---------- الولاء ----------
+    if (customer) {
+        const loyalty = normalizeLoyalty(settings.loyalty);
+        const result = applyPurchaseToCustomer(customer, { sale, settings: loyalty });
+        Object.assign(customer, result.customer);
+        sale.loyaltyEarned = result.earned;
+        sale.customerId = customer.id;
+    }
+
+    // ---------- الكوبون ----------
+    if (pricing.coupon) {
+        const idx = next.coupons.findIndex(c => c.code === pricing.coupon.code);
+        if (idx >= 0) next.coupons[idx] = { ...next.coupons[idx], uses: (next.coupons[idx].uses || 0) + 1 };
+    }
+
+    // ---------- التوصيل ----------
+    if (sale.channel === 'delivery') {
+        next.counters.delivery = (next.counters.delivery || 0) + 1;
+        const delivery = {
+            id: newId('dlv'),
+            number: sequenceRef('DLV', next.counters.delivery, new Date(now).getFullYear()),
+            saleId: sale.id,
+            saleNumber: sale.number,
+            branchId,
+            customerName: sale.customerName,
+            customerPhone: sale.customerPhone,
+            address: draft.address || '',
+            driverId: draft.driverId || null,
+            status: draft.driverId ? 'assigned' : 'pending',
+            deliveryFee: sale.deliveryFee,
+            orderTotal: sale.total,
+            paymentMethod: sale.payments[0]?.method || 'cash',
+            cod: (sale.payments || []).some(p => p.method === 'cash'),
+            tip: sale.tip,
+            commission: 0,
+            createdAt: new Date(now).toISOString(),
+            assignedAt: draft.driverId ? new Date(now).toISOString() : null,
+            deliveredAt: null,
+            zoneId: draft.deliveryZone || null
+        };
+        next.deliveries.push(delivery);
+        sale.deliveryId = delivery.id;
+        if (draft.driverId) {
+            const driverIdx = next.drivers.findIndex(d => d.id === draft.driverId);
+            if (driverIdx >= 0) {
+                next.drivers[driverIdx] = {
+                    ...next.drivers[driverIdx],
+                    activeDeliveries: (next.drivers[driverIdx].activeDeliveries || 0) + 1,
+                    status: 'busy'
+                };
+            }
+        }
+    }
+
+    next.sales.push(sale);
+    audit(next, { action: 'sale', entity: 'sale', entityId: sale.id, by, detail: `${sale.number} • ${(sale.total / 100).toFixed(2)}` });
+
+    return { state: next, sale, journal, totals, warnings };
+}
+
+/** استرداد فاتورة مع إرجاع المخزون وعكس القيد */
+export function refundSaleCompletely(state, saleId, { amount = null, reason = '', by = 'manager' } = {}) {
+    const next = cloneState(state);
+    const idx = next.sales.findIndex(s => s.id === saleId);
+    if (idx < 0) throw new Error('الفاتورة غير موجودة');
+    const sale = next.sales[idx];
+    const refunded = refundSale(sale, { amount, reason, by });
+    const refundValue = refunded.refund.amount;
+    if (refundValue <= 0) throw new Error('قيمة الاسترداد غير صالحة');
+
+    // عكس القيد: مدين المبيعات/الضريبة، دائن النقدية
+    const proportion = refundValue / Math.max(1, sale.total);
+    const vatBack = Math.round(sale.taxTotal * proportion);
+    const tipBack = Math.round((sale.tip || 0) * proportion);
+    const revenueBack = refundValue - vatBack - tipBack;
+    // البقشيش التزام لا إيراد — نعكسه على حسابه
+    const refundAccount = sale.channel === 'delivery' && (sale.payments || []).some(p => p.method === 'cash')
+        ? ACCOUNTS.DRIVER_CASH
+        : ACCOUNTS.CASH;
+    const lines = [
+        { account: ACCOUNTS.SALES_DISCOUNTS, debit: revenueBack, credit: 0, memo: 'مردودات مبيعات' },
+        { account: ACCOUNTS.VAT_OUTPUT, debit: vatBack, credit: 0, memo: 'عكس ضريبة' }
+    ];
+    if (tipBack > 0) lines.push({ account: ACCOUNTS.DRIVER_COMMISSION_PAYABLE, debit: tipBack, credit: 0, memo: 'عكس بقشيش' });
+    lines.push({ account: refundAccount, debit: 0, credit: refundValue, memo: 'استرداد نقدي' });
+    const costBack = Math.round((sale.costTotal || 0) * proportion);
+    if (costBack > 0) {
+        lines.push({ account: ACCOUNTS.INVENTORY, debit: costBack, credit: 0, memo: 'إرجاع مخزون' });
+        lines.push({ account: ACCOUNTS.COGS, debit: 0, credit: costBack, memo: 'عكس تكلفة' });
+    }
+    next.counters.journal = (next.counters.journal || 0) + 1;
+    const journal = createJournal({
+        date: new Date(),
+        memo: `استرداد ${sale.number} — ${reason || 'بدون سبب'}`,
+        lines,
+        refType: 'refund',
+        refId: sale.id,
+        branchId: sale.branchId,
+        createdBy: by
+    });
+    journal.id = sequenceRef('JV', next.counters.journal, new Date().getFullYear());
+    next.journals.push(journal);
+
+    next.sales[idx] = { ...refunded, refundJournalId: journal.id };
+
+    // إرجاع المخزون للوصفة
+    for (const line of sale.items || []) {
+        const recipe = recipeFor(next, line.productId);
+        if (!recipe) continue;
+        const consumption = [...(recipe.lines || [])];
+        if (recipe.packagingItemId && (Number(recipe.packagingQty) || 0) > 0) {
+            consumption.push({ itemId: recipe.packagingItemId, qty: (Number(recipe.packagingQty) || 0) / (Number(recipe.yieldQty) || 1), wastePct: 0 });
+        }
+        for (const rl of consumption) {
+            const qty = roundQty((Number(rl.qty) || 0) * (1 + (Number(rl.wastePct) || 0) / 100) * line.qty * proportion);
+            if (qty <= 0) continue;
+            const level = getLevel(next, sale.branchId, rl.itemId);
+            const res = receive(level, { qty, unitCost: level?.avgCost || 0 });
+            upsertLevel(next, res.level);
+            next.stockMoves.push(createMove({
+                itemId: rl.itemId, branchId: sale.branchId, type: 'adjustment',
+                qty, unitCost: res.level.avgCost, value: res.value,
+                refType: 'refund', refId: sale.id, note: 'إرجاع بعد استرداد', by
+            }));
+        }
+    }
+
+    // خصم النقاط المكتسبة
+    if (sale.customerId) {
+        const c = next.customers.find(x => x.id === sale.customerId);
+        if (c) {
+            // نسحب النقاط المكتسبة ونعيد النقاط المستبدلة في هذه الفاتورة
+            c.points = Math.max(0, c.points - Math.round((sale.loyaltyEarned || 0) * proportion));
+            c.points += Math.round((sale.loyaltyRedeemedPoints || 0) * proportion);
+            c.totalSpend = Math.max(0, c.totalSpend - refundValue);
+        }
+    }
+    audit(next, { action: 'refund', entity: 'sale', entityId: sale.id, by, detail: `${refundValue / 100}` });
+    return { state: next, sale: next.sales[idx], journal };
+}
+
+// ---------------- أوامر الشراء والاستلام ----------------
+
+export function createPurchaseOrder(state, draft) {
+    const next = cloneState(state);
+    next.counters.purchase = (next.counters.purchase || 0) + 1;
+    const lines = (draft.lines || []).map(l => ({
+        itemId: l.itemId,
+        qty: roundQty(l.qty),
+        unitCost: Math.max(0, Math.round(Number(l.unitCost) || 0)),
+        taxPct: Number(l.taxPct) || 0,
+        receivedQty: 0
+    }));
+    const subtotal = sum(lines.map(l => Math.round(l.qty * l.unitCost)));
+    const po = {
+        id: newId('po'),
+        number: sequenceRef('PO', next.counters.purchase, new Date().getFullYear()),
+        supplierId: draft.supplierId || null,
+        branchId: draft.branchId || next.branches[0]?.id || 'main',
+        lines,
+        subtotal,
+        vat: pct(subtotal, draft.vatRate ?? settingsOf(next).vatRate),
+        total: subtotal + pct(subtotal, draft.vatRate ?? settingsOf(next).vatRate),
+        status: 'draft',
+        expectedAt: draft.expectedAt || null,
+        notes: draft.notes || '',
+        createdBy: draft.createdBy || 'manager',
+        createdAt: new Date().toISOString(),
+        receivedAt: null,
+        journalId: null
+    };
+    next.purchaseOrders.push(po);
+    audit(next, { action: 'po.create', entity: 'purchaseOrder', entityId: po.id, by: po.createdBy, detail: po.number });
+    return { state: next, purchaseOrder: po };
+}
+
+export function sendPurchaseOrder(state, poId, by = 'manager') {
+    const next = cloneState(state);
+    const po = next.purchaseOrders.find(p => p.id === poId);
+    if (!po) throw new Error('أمر الشراء غير موجود');
+    po.status = 'sent';
+    po.sentAt = new Date().toISOString();
+    audit(next, { action: 'po.send', entity: 'purchaseOrder', entityId: po.id, by, detail: po.number });
+    return { state: next, purchaseOrder: po };
+}
+
+/**
+ * استلام أمر شراء: يزيد المخزون بمتوسط مرجّح ويُنشئ قيد المشتريات.
+ */
+export function receivePurchaseOrder(state, poId, { receivedLines = null, paid = 0, paymentMethod = 'cash', invoiceNo = '', by = 'storekeeper', now = new Date() } = {}) {
+    const next = cloneState(state);
+    const po = next.purchaseOrders.find(p => p.id === poId);
+    if (!po) throw new Error('أمر الشراء غير موجود');
+    if (po.status === 'received') throw new Error('تم استلام أمر الشراء مسبقاً');
+
+    const lines = receivedLines || po.lines.map(l => ({ itemId: l.itemId, qty: l.qty, unitCost: l.unitCost }));
+    let subtotal = 0;
+    for (const line of lines) {
+        const qty = roundQty(line.qty);
+        if (qty <= 0) continue;
+        const unitCost = Math.max(0, Math.round(Number(line.unitCost) || 0));
+        const level = getLevel(next, po.branchId, line.itemId);
+        const res = receive(level, { qty, unitCost, at: now });
+        upsertLevel(next, res.level);
+        subtotal += res.value;
+        next.stockMoves.push(createMove({
+            itemId: line.itemId,
+            branchId: po.branchId,
+            type: 'receipt',
+            qty,
+            unitCost,
+            value: res.value,
+            refType: 'purchaseOrder',
+            refId: po.id,
+            note: `${po.number}${invoiceNo ? ` • فاتورة ${invoiceNo}` : ''}`,
+            by,
+            at: now,
+            balanceAfter: res.level.qty
+        }));
+    }
+
+    const vat = pct(subtotal, settingsOf(next).vatRate);
+    const total = subtotal + vat;
+    const paidMinor = Math.max(0, Math.round(Number(paid) || 0));
+
+    next.counters.journal = (next.counters.journal || 0) + 1;
+    const journal = createJournal({
+        date: now,
+        memo: `استلام ${po.number}${invoiceNo ? ` — فاتورة ${invoiceNo}` : ''}`,
+        lines: journalForPurchase({ subtotal, vat, total, paid: paidMinor, paymentMethod }),
+        refType: 'purchase',
+        refId: po.id,
+        branchId: po.branchId,
+        createdBy: by
+    });
+    journal.id = sequenceRef('JV', next.counters.journal, new Date(now).getFullYear());
+    next.journals.push(journal);
+
+    po.status = 'received';
+    po.receivedAt = new Date(now).toISOString();
+    po.receivedLines = lines;
+    po.subtotal = subtotal;
+    po.vat = vat;
+    po.total = total;
+    po.paid = paidMinor;
+    po.invoiceNo = invoiceNo;
+    po.journalId = journal.id;
+
+    audit(next, { action: 'po.receive', entity: 'purchaseOrder', entityId: po.id, by, detail: `${po.number} • ${(total / 100).toFixed(2)}` });
+    return { state: next, purchaseOrder: po, journal };
+}
+
+/** استلام مباشر بلا أمر شراء (فاتورة مورد سريعة) */
+export function receiveDirect(state, { supplierId, branchId, lines, paid = 0, paymentMethod = 'cash', invoiceNo = '', by = 'storekeeper', now = new Date() }) {
+    const created = createPurchaseOrder(state, { supplierId, branchId, lines, createdBy: by });
+    return receivePurchaseOrder(created.state, created.purchaseOrder.id, { paid, paymentMethod, invoiceNo, by, now });
+}
+
+// ---------------- حركات المخزون ----------------
+
+export function recordWaste(state, { branchId, itemId, qty, reason = '', by = 'staff', now = new Date() }) {
+    const next = cloneState(state);
+    const level = getLevel(next, branchId, itemId);
+    const result = issue(level, { qty, at: now });
+    if (result.shortage > 0) throw new Error('الكمية أكبر من المتاح في المخزون');
+    upsertLevel(next, result.level);
+    next.stockMoves.push(createMove({
+        itemId, branchId, type: 'waste', qty: -Math.abs(qty), unitCost: result.unitCost,
+        value: -result.value, refType: 'waste', refId: null, note: reason, by, at: now,
+        balanceAfter: result.level.qty
+    }));
+    next.counters.journal = (next.counters.journal || 0) + 1;
+    const journal = createJournal({
+        date: now, memo: `تالف: ${next.items.find(i => i.id === itemId)?.name || itemId} — ${reason}`,
+        lines: journalForWaste({ value: result.value }), refType: 'waste', refId: null,
+        branchId, createdBy: by
+    });
+    journal.id = sequenceRef('JV', next.counters.journal, new Date(now).getFullYear());
+    next.journals.push(journal);
+    audit(next, { action: 'stock.waste', entity: 'item', entityId: itemId, by, detail: `${qty} • ${reason}` });
+    return { state: next, value: result.value, journal };
+}
+
+export function stockCount(state, { branchId, counts = [], by = 'storekeeper', now = new Date(), note = '' }) {
+    const next = cloneState(state);
+    let varianceValue = 0;
+    const rows = [];
+    for (const c of counts) {
+        const level = getLevel(next, branchId, c.itemId);
+        const res = adjustToCount(level, { countedQty: c.countedQty, at: now });
+        upsertLevel(next, res.level);
+        if (res.varianceQty !== 0) {
+            next.stockMoves.push(createMove({
+                itemId: c.itemId, branchId, type: 'count', qty: res.varianceQty,
+                unitCost: res.unitCost, value: res.varianceValue,
+                refType: 'count', refId: null, note: note || 'تسوية جرد', by, at: now,
+                balanceAfter: res.level.qty
+            }));
+            varianceValue += res.varianceValue;
+            rows.push({ itemId: c.itemId, varianceQty: res.varianceQty, varianceValue: res.varianceValue });
+        }
+    }
+    // قيد فرق الجرد (عجز = مصروف، زيادة = تخفيض مصروف)
+    if (varianceValue !== 0) {
+        next.counters.journal = (next.counters.journal || 0) + 1;
+        const lines = varianceValue < 0
+            ? [
+                { account: ACCOUNTS.WASTE, debit: -varianceValue, credit: 0, memo: 'عجز جرد' },
+                { account: ACCOUNTS.INVENTORY, debit: 0, credit: -varianceValue, memo: 'تسوية مخزون' }
+            ]
+            : [
+                { account: ACCOUNTS.INVENTORY, debit: varianceValue, credit: 0, memo: 'زيادة جرد' },
+                { account: ACCOUNTS.WASTE, debit: 0, credit: varianceValue, memo: 'عكس عجز' }
+            ];
+        const journal = createJournal({
+            date: now, memo: `جرد ${next.branches.find(b => b.id === branchId)?.name || branchId}`,
+            lines, refType: 'count', refId: null, branchId, createdBy: by
+        });
+        journal.id = sequenceRef('JV', next.counters.journal, new Date(now).getFullYear());
+        next.journals.push(journal);
+    }
+    audit(next, { action: 'stock.count', entity: 'branch', entityId: branchId, by, detail: `${counts.length} صنف • ${varianceValue}` });
+    return { state: next, varianceValue, rows };
+}
+
+export function transferStock(state, { fromBranchId, toBranchId, lines = [], note = '', by = 'manager', now = new Date() }) {
+    if (fromBranchId === toBranchId) throw new Error('لا يمكن التحويل لنفس الفرع');
+    const next = cloneState(state);
+    const results = [];
+    for (const line of lines) {
+        const qty = roundQty(line.qty);
+        if (qty <= 0) continue;
+        const from = getLevel(next, fromBranchId, line.itemId);
+        if (!from) throw new Error('الصنف غير موجود في الفرع المصدر');
+        const to = getLevel(next, toBranchId, line.itemId) || newLevel(toBranchId, line.itemId, 0, from.avgCost || 0);
+        const res = transferLevel(from, to, { qty, at: now });
+        if (res.shortage > 0) throw new Error('الكمية المطلوبة غير متاحة في الفرع المصدر');
+        upsertLevel(next, res.from);
+        upsertLevel(next, res.to);
+        next.stockMoves.push(createMove({
+            itemId: line.itemId, branchId: fromBranchId, type: 'transfer_out', qty: -qty,
+            unitCost: res.unitCost, value: -res.value, refType: 'transfer', refId: toBranchId,
+            note: note || `تحويل إلى ${toBranchId}`, by, at: now, balanceAfter: res.from.qty
+        }));
+        next.stockMoves.push(createMove({
+            itemId: line.itemId, branchId: toBranchId, type: 'transfer_in', qty,
+            unitCost: res.unitCost, value: res.value, refType: 'transfer', refId: fromBranchId,
+            note: note || `تحويل من ${fromBranchId}`, by, at: now, balanceAfter: res.to.qty
+        }));
+        results.push({ itemId: line.itemId, qty, value: res.value });
+    }
+    audit(next, { action: 'stock.transfer', entity: 'branch', entityId: toBranchId, by, detail: `${lines.length} صنف` });
+    return { state: next, results };
+}
+
+/** إضافة صنف مخزون جديد مع رصيد افتتاحي (اختياري) */
+export function addInventoryItem(state, itemDraft, { branchId = null, openingQty = 0, by = 'manager', now = new Date() } = {}) {
+    const next = cloneState(state);
+    const item = {
+        id: newId('itm'),
+        active: true,
+        unitCost: 0,
+        reorderPoint: 0,
+        parLevel: 0,
+        shelfLifeDays: 0,
+        category: 'عام',
+        unit: 'piece',
+        ...itemDraft
+    };
+    item.unitCost = Math.max(0, Math.round(Number(item.unitCost) || 0));
+    next.items.push(item);
+    if (branchId) {
+        const current = getLevel(next, branchId, item.id) || newLevel(branchId, item.id, 0, item.unitCost);
+        const res = receive(current, { qty: openingQty, unitCost: item.unitCost });
+        upsertLevel(next, res.level);
+        if (openingQty > 0) {
+            next.stockMoves.push(createMove({
+                itemId: item.id, branchId, type: 'receipt', qty: openingQty,
+                unitCost: item.unitCost, value: res.value, refType: 'opening', refId: null,
+                note: 'رصيد افتتاحي', by, balanceAfter: res.level.qty
+            }));
+            // قيد الرصيد الافتتاحي حتى لا يظهر المخزون بلا مقابل في الميزانية
+            next.counters.journal = (next.counters.journal || 0) + 1;
+            const journal = createJournal({
+                date: new Date(),
+                memo: `رصيد افتتاحي — ${item.name}`,
+                lines: [
+                    { account: ACCOUNTS.INVENTORY, debit: res.value, credit: 0, memo: 'رصيد افتتاحي' },
+                    { account: ACCOUNTS.EQUITY, debit: 0, credit: res.value, memo: 'رصيد افتتاحي' }
+                ],
+                refType: 'opening', refId: item.id, branchId, createdBy: by
+            });
+            journal.id = sequenceRef('JV', next.counters.journal, new Date(now || Date.now()).getFullYear());
+            next.journals.push(journal);
+        }
+    }
+    audit(next, { action: 'item.create', entity: 'item', entityId: item.id, by, detail: item.name });
+    return { state: next, item };
+}
+
+// ---------------- الورديات ----------------
+
+export function openShift(state, { branchId, cashier, openingFloat = 0 }) {
+    const next = cloneState(state);
+    const exists = next.sessions.find(s => s.branchId === branchId && s.status === 'open');
+    if (exists) throw new Error('هناك وردية مفتوحة لهذا الفرع');
+    const session = {
+        id: newId('shift'),
+        branchId,
+        cashier: cashier || 'cashier',
+        openedAt: new Date().toISOString(),
+        closedAt: null,
+        openingFloat: Math.max(0, Math.round(Number(openingFloat) || 0)),
+        countedCash: null,
+        expectedCash: null,
+        variance: null,
+        status: 'open',
+        salesCount: 0
+    };
+    next.sessions.push(session);
+    audit(next, { action: 'shift.open', entity: 'session', entityId: session.id, by: cashier, detail: branchId });
+    return { state: next, session };
+}
+
+export function closeShift(state, { sessionId, countedCash = 0, by = 'cashier', notes = '' }) {
+    const next = cloneState(state);
+    const session = next.sessions.find(s => s.id === sessionId);
+    if (!session) throw new Error('الوردية غير موجودة');
+    if (session.status !== 'open') throw new Error('الوردية مغلقة مسبقاً');
+
+    const sales = next.sales.filter(s => s.sessionId === sessionId);
+    const totals = shiftTotals(sales, { openingFloat: session.openingFloat });
+    const counted = Math.max(0, Math.round(Number(countedCash) || 0));
+    const variance = counted - totals.expectedCash;
+
+    session.status = 'closed';
+    session.closedAt = new Date().toISOString();
+    session.countedCash = counted;
+    session.expectedCash = totals.expectedCash;
+    session.variance = variance;
+    session.totals = totals;
+    session.notes = notes;
+
+    if (variance !== 0) {
+        next.counters.journal = (next.counters.journal || 0) + 1;
+        const lines = variance < 0
+            ? [
+                { account: ACCOUNTS.MISC, debit: -variance, credit: 0, memo: 'عجز صندوق' },
+                { account: ACCOUNTS.CASH, debit: 0, credit: -variance, memo: 'تسوية صندوق' }
+            ]
+            : [
+                { account: ACCOUNTS.CASH, debit: variance, credit: 0, memo: 'زيادة صندوق' },
+                { account: ACCOUNTS.MISC, debit: 0, credit: variance, memo: 'تسوية صندوق' }
+            ];
+        const journal = createJournal({
+            date: new Date(), memo: `إقفال وردية ${session.id}`, lines,
+            refType: 'shift', refId: session.id, branchId: session.branchId, createdBy: by
+        });
+        journal.id = sequenceRef('JV', next.counters.journal, new Date().getFullYear());
+        next.journals.push(journal);
+        session.journalId = journal.id;
+    }
+    audit(next, { action: 'shift.close', entity: 'session', entityId: session.id, by, detail: `فرق ${variance}` });
+    return { state: next, session, totals };
+}
+
+// ---------------- التوصيل ----------------
+
+export function quoteForState(state, { zoneId, distanceKm = 0, orderSubtotal = 0 }) {
+    const zone = (state.zones || []).find(z => z.id === zoneId) || (state.zones || [])[0];
+    return quoteDelivery({ zone, distanceKm, orderSubtotal, settings: settingsOf(state).delivery });
+}
+
+export function assignDelivery(state, { deliveryId, driverId = null, by = 'dispatcher' }) {
+    const next = cloneState(state);
+    const delivery = next.deliveries.find(d => d.id === deliveryId);
+    if (!delivery) throw new Error('التوصيل غير موجود');
+    if (!canTransition(delivery.status, 'assigned') && delivery.status !== 'failed') {
+        throw new Error('لا يمكن إسناد هذا التوصيل في حالته الحالية');
+    }
+    let driver = null;
+    if (driverId) {
+        driver = next.drivers.find(d => d.id === driverId);
+        if (!driver) throw new Error('السائق غير موجود');
+    } else {
+        const pick = assignDriver(next.deliveries, next.drivers, { zoneId: delivery.zoneId });
+        if (!pick.driver) throw new Error(pick.reason);
+        driver = pick.driver;
+    }
+    delivery.driverId = driver.id;
+    delivery.status = 'assigned';
+    delivery.assignedAt = new Date().toISOString();
+    const idx = next.drivers.findIndex(d => d.id === driver.id);
+    next.drivers[idx] = {
+        ...next.drivers[idx],
+        activeDeliveries: (next.drivers[idx].activeDeliveries || 0) + 1,
+        status: 'busy'
+    };
+    audit(next, { action: 'delivery.assign', entity: 'delivery', entityId: delivery.id, by, detail: `→ ${driver.name}` });
+    return { state: next, delivery, driver };
+}
+
+export function updateDeliveryStatus(state, { deliveryId, status, note = '', by = 'driver', now = new Date() }) {
+    const next = cloneState(state);
+    const delivery = next.deliveries.find(d => d.id === deliveryId);
+    if (!delivery) throw new Error('التوصيل غير موجود');
+    if (!canTransition(delivery.status, status)) throw new Error(`انتقال غير مسموح: ${delivery.status} → ${status}`);
+
+    delivery.status = status;
+    delivery.updatedAt = new Date(now).toISOString();
+    if (note) delivery.notes = note;
+    let journal = null;
+    let commission = null;
+
+    if (status === 'delivered') {
+        delivery.deliveredAt = new Date(now).toISOString();
+        const settings = settingsOf(next);
+        commission = driverCommission(delivery, settings.delivery);
+        delivery.commission = commission.commission;
+        delivery.tip = settings.delivery.tipGoesToDriver === false ? 0 : delivery.tip;
+        delivery.tipPayout = commission.tip;
+        delivery.payoutTotal = commission.payout;
+        delivery.cashCollected = delivery.cod ? delivery.orderTotal : 0;
+
+        // عمولة السائق: مصروف مقابل التزام.
+        // البقشيش سبق أن قُيّد التزاماً عند البيع، فلا نكرّر تحميله كمصروف.
+        if (commission.commission > 0) {
+            next.counters.journal = (next.counters.journal || 0) + 1;
+            journal = createJournal({
+                date: now,
+                memo: `عمولة توصيل ${delivery.number}`,
+                lines: journalForDriverCommission({ amount: commission.commission }),
+                refType: 'delivery',
+                refId: delivery.id,
+                branchId: delivery.branchId,
+                createdBy: by
+            });
+            journal.id = sequenceRef('JV', next.counters.journal, new Date(now).getFullYear());
+            next.journals.push(journal);
+            delivery.commissionJournalId = journal.id;
+        }
+        if (delivery.driverId) {
+            const idx = next.drivers.findIndex(d => d.id === delivery.driverId);
+            if (idx >= 0) {
+                const driver = next.drivers[idx];
+                const remaining = Math.max(0, (driver.activeDeliveries || 0) - 1);
+                next.drivers[idx] = {
+                    ...driver,
+                    activeDeliveries: remaining,
+                    status: remaining > 0 ? 'busy' : 'available',
+                    deliveriesToday: (driver.deliveriesToday || 0) + 1,
+                    cashOnHand: (driver.cashOnHand || 0) + (delivery.cashCollected || 0),
+                    earningsPending: (driver.earningsPending || 0) + (commission?.payout || 0)
+                };
+            }
+            // كاش السائق: تحويل ذمة الطلب من عهدة السائق إلى النقدية عند التسليم
+            // (يتم في تسوية التحصيل — انظر settleDriverCash)
+        }
+    }
+    if (status === 'failed' && delivery.driverId) {
+        const idx = next.drivers.findIndex(d => d.id === delivery.driverId);
+        if (idx >= 0) {
+            const driver = next.drivers[idx];
+            const remaining = Math.max(0, (driver.activeDeliveries || 0) - 1);
+            next.drivers[idx] = { ...driver, activeDeliveries: remaining, status: remaining ? 'busy' : 'available' };
+        }
+    }
+    audit(next, { action: 'delivery.status', entity: 'delivery', entityId: delivery.id, by, detail: status });
+    return { state: next, delivery, journal, commission };
+}
+
+/** تسوية نقد السائق: يسلّم المبلغ للمطعم وتُقفل عهدته */
+export function settleDriverCash(state, { driverId, amount, by = 'accountant', now = new Date() }) {
+    const next = cloneState(state);
+    const idx = next.drivers.findIndex(d => d.id === driverId);
+    if (idx < 0) throw new Error('السائق غير موجود');
+    const driver = next.drivers[idx];
+    const value = Math.max(0, Math.round(Number(amount) || 0));
+    const cashOnHand = Math.round(Number(driver.cashOnHand) || 0);
+    if (value > cashOnHand) throw new Error('المبلغ أكبر من نقد العهدة');
+
+    next.counters.journal = (next.counters.journal || 0) + 1;
+    const journal = createJournal({
+        date: now,
+        memo: `تسوية عهدة ${driver.name}`,
+        lines: [
+            { account: ACCOUNTS.CASH, debit: value, credit: 0, memo: 'تحصيل من السائق' },
+            { account: ACCOUNTS.DRIVER_CASH, debit: 0, credit: value, memo: 'إقفال عهدة' }
+        ],
+        refType: 'driver_settlement',
+        refId: driver.id,
+        createdBy: by
+    });
+    journal.id = sequenceRef('JV', next.counters.journal, new Date(now).getFullYear());
+    next.journals.push(journal);
+
+    next.drivers[idx] = {
+        ...driver,
+        cashOnHand: cashOnHand - value,
+        lastSettlementAt: new Date(now).toISOString(),
+        settledTotal: (driver.settledTotal || 0) + value
+    };
+    audit(next, { action: 'driver.settle', entity: 'driver', entityId: driver.id, by, detail: `${value / 100}` });
+    return { state: next, driver: next.drivers[idx], journal };
+}
+
+/** دفع مستحقات عمولات سائق */
+export function payDriverCommission(state, { driverId, amount = null, by = 'accountant', method = 'cash', now = new Date() }) {
+    const next = cloneState(state);
+    const idx = next.drivers.findIndex(d => d.id === driverId);
+    if (idx < 0) throw new Error('السائق غير موجود');
+    const driver = next.drivers[idx];
+    const due = Math.round(Number(driver.earningsPending) || 0);
+    const value = Math.min(due, Math.max(0, Math.round(Number(amount == null ? due : amount) || 0)));
+    if (value <= 0) throw new Error('لا توجد مستحقات');
+    next.counters.journal = (next.counters.journal || 0) + 1;
+    const journal = createJournal({
+        date: now,
+        memo: `صرف عمولات ${driver.name}`,
+        lines: [
+            { account: ACCOUNTS.DRIVER_COMMISSION_PAYABLE, debit: value, credit: 0, memo: 'صرف مستحقات' },
+            { account: method === 'bank' ? ACCOUNTS.BANK : ACCOUNTS.CASH, debit: 0, credit: value, memo: 'دفع' }
+        ],
+        refType: 'driver_payout',
+        refId: driver.id,
+        createdBy: by
+    });
+    journal.id = sequenceRef('JV', next.counters.journal, new Date(now).getFullYear());
+    next.journals.push(journal);
+    next.drivers[idx] = { ...driver, earningsPending: due - value, paidTotal: (driver.paidTotal || 0) + value };
+    return { state: next, driver: next.drivers[idx], journal };
+}
+
+// ---------------- إقفال الفترة ----------------
+
+export function settleVat(state, { from, to, by = 'accountant', now = new Date() }) {
+    const next = cloneState(state);
+    const journals = next.journals;
+    const outputVat = sum(journals.flatMap(j => j.lines || []).filter(l => l.account === ACCOUNTS.VAT_OUTPUT).map(l => (l.credit || 0) - (l.debit || 0)));
+    const inputVat = sum(journals.flatMap(j => j.lines || []).filter(l => l.account === ACCOUNTS.VAT_INPUT).map(l => (l.debit || 0) - (l.credit || 0)));
+    if (outputVat === 0 && inputVat === 0) throw new Error('لا توجد ضريبة لإقفالها');
+    next.counters.journal = (next.counters.journal || 0) + 1;
+    const journal = createJournal({
+        date: now,
+        memo: `إقفال ضريبة القيمة المضافة حتى ${dayKey(now)}`,
+        lines: journalForVatSettlement({ outputVat, inputVat }),
+        refType: 'vat_settlement',
+        refId: null,
+        createdBy: by
+    });
+    journal.id = sequenceRef('JV', next.counters.journal, new Date(now).getFullYear());
+    next.journals.push(journal);
+    audit(next, { action: 'vat.settle', entity: 'journal', entityId: journal.id, by, detail: `${outputVat - inputVat}` });
+    const due = outputVat - inputVat;
+    return { state: next, journal, outputVat, inputVat, due, amount: due };
+}
+
+// ---------------- أدوات التقارير ----------------
+
+export function branchPerformance(state, { from, to } = {}) {
+    return (state.branches || []).map(branch => {
+        const sales = (state.sales || []).filter(s => s.branchId === branch.id && s.status !== 'void')
+            .filter(s => {
+                const at = new Date(s.createdAt);
+                if (from && at < new Date(from)) return false;
+                if (to && at > new Date(to)) return false;
+                return true;
+            });
+        const revenue = sum(sales.map(s => s.total));
+        const cost = sum(sales.map(s => s.costTotal || 0));
+        const deliveries = (state.deliveries || []).filter(d => d.branchId === branch.id);
+        const sessions = (state.sessions || []).filter(s => s.branchId === branch.id);
+        const stockValue = sum((state.levels || []).filter(l => l.branchId === branch.id).map(l => l.qty * l.avgCost));
+        return {
+            branch,
+            revenue,
+            cost,
+            profit: revenue - cost,
+            marginPct: revenue ? ((revenue - cost) / revenue) * 100 : 0,
+            orders: sales.length,
+            avgTicket: sales.length ? Math.round(revenue / sales.length) : 0,
+            deliveryOrders: deliveries.length,
+            openSessions: sessions.filter(s => s.status === 'open').length,
+            stockValue
+        };
+    }).sort((a, b) => b.revenue - a.revenue);
+}
+
+export function dashboardMetrics(state, { from, to, branchId = null } = {}) {
+    const sales = (state.sales || []).filter(s => s.status !== 'void')
+        .filter(s => !branchId || s.branchId === branchId)
+        .filter(s => {
+            const at = new Date(s.createdAt);
+            if (from && at < new Date(from)) return false;
+            if (to && at > new Date(to)) return false;
+            return true;
+        });
+    const revenue = sum(sales.map(s => s.total));
+    const cost = sum(sales.map(s => s.costTotal || 0));
+    const tax = sum(sales.map(s => s.taxTotal || 0));
+    const discounts = sum(sales.map(s => s.discountTotal || 0));
+    const orders = sales.length;
+    const guests = sum(sales.map(s => (s.items || []).reduce((a, i) => a + (i.qty || 0), 0)));
+    const lowStock = (state.items || []).filter(i => {
+        const lvl = (state.levels || []).find(l => l.itemId === i.id && (!branchId || l.branchId === branchId));
+        return lvl && i.reorderPoint && lvl.qty <= i.reorderPoint;
+    }).length;
+    const openDeliveries = (state.deliveries || []).filter(d => ['pending', 'assigned', 'picked_up', 'on_the_way'].includes(d.status) && (!branchId || d.branchId === branchId)).length;
+    return {
+        revenue,
+        cost,
+        grossProfit: revenue - cost,
+        marginPct: revenue ? ((revenue - cost) / revenue) * 100 : 0,
+        tax,
+        discounts,
+        orders,
+        avgTicket: orders ? Math.round(revenue / orders) : 0,
+        itemsSold: guests,
+        lowStock,
+        openDeliveries,
+        customers: (state.customers || []).length,
+        loyaltyPoints: (state.customers || []).reduce((a, c) => a + (c.points || 0), 0),
+        stockValue: sum((state.levels || []).filter(l => !branchId || l.branchId === branchId).map(l => l.qty * l.avgCost))
+    };
+}
+
+export { tierFor, pointsForDiscount, marginAnalysis };
