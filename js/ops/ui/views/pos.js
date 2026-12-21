@@ -1,0 +1,564 @@
+// ============================================================
+//  نقطة البيع — شاشة كاشير كاملة (سلة، ولاء، توصيل، دفع مقسّم، إيصال)
+// ============================================================
+import * as ops from '../../domain/operations.js';
+import { productPrice } from '../../domain/recipes.js';
+import { quoteDelivery } from '../../domain/delivery.js';
+import { badge, button, esc, num, emptyState, money } from '../components.js';
+import { bindActs } from '../dom.js';
+import { formatTime } from '../../core/dates.js';
+import { CHANNELS } from '../../domain/sales.js';
+import { receiptHtml } from '../receipt.js';
+
+function defaultCart(state) {
+    return {
+        lines: [],
+        channel: 'dine_in',
+        customerId: null,
+        customerPhone: '',
+        customerName: '',
+        couponCode: '',
+        redeemPoints: 0,
+        orderDiscountPct: 0,
+        orderDiscountMinor: 0,
+        tip: 0,
+        table: '',
+        note: '',
+        notes: '',
+        deliveryZone: state.zones?.[0]?.id || '',
+        distanceKm: 3
+    };
+}
+
+function ensureCart(ctx) {
+    if (!ctx.vs.cart) ctx.vs.cart = defaultCart(ctx.state);
+    if (ctx.vs.category === undefined) ctx.vs.category = 'all';
+    if (ctx.vs.search === undefined) ctx.vs.search = '';
+    return ctx.vs.cart;
+}
+
+function cartDraft(ctx, branchId) {
+    const cart = ensureCart(ctx);
+    const state = ctx.state;
+    let deliveryFee = 0;
+    let eta = null;
+    if (cart.channel === 'delivery') {
+        const zone = (state.zones || []).find(z => z.id === cart.deliveryZone);
+        const subtotal = cart.lines.reduce((a, l) => a + l.unitPrice * l.qty, 0);
+        const quote = quoteDelivery({ zone, distanceKm: cart.distanceKm, orderSubtotal: subtotal });
+        deliveryFee = quote.fee || 0;
+        eta = quote.eta;
+    }
+    return {
+        ...cart,
+        branchId,
+        lines: cart.lines,
+        deliveryFee,
+        deliveryZone: cart.channel === 'delivery' ? cart.deliveryZone : null,
+        eta
+    };
+}
+
+function pricingFor(ctx, branchId) {
+    const draft = cartDraft(ctx, branchId);
+    const pricing = ops.priceDraft(ctx.state, draft, { branchId });
+    return { draft, ...pricing };
+}
+
+export default {
+    title: 'نقطة البيع',
+    subtitle: 'سجّل الفواتير: تخصم المخزون وتُرحّل القيد وتكسب نقاط الولاء تلقائياً',
+
+    render(ctx) {
+        const state = ctx.state;
+        ensureCart(ctx);
+        const branchId = ctx.branchId === 'all' ? (state.branches?.[0]?.id || 'main') : ctx.branchId;
+        const branch = state.branches?.find(b => b.id === branchId);
+        const session = (state.sessions || []).find(s => s.status === 'open' && s.branchId === branchId);
+
+        const products = (state.products || []).filter(p => p.active !== false);
+        const categories = (state.categories || []).slice().sort((a, b) => (a.order || 99) - (b.order || 99));
+        const visible = ctx.vs.category === 'all' ? products : products.filter(p => p.cat === ctx.vs.category);
+
+        const { totals, warnings } = pricingFor(ctx, branchId);
+
+        ctx.vs.pageActions = [
+            session
+                ? button({ label: 'إقفال الوردية', act: 'close-shift', tone: 'ghost', icon: 'clock' })
+                : button({ label: 'فتح وردية', act: 'open-shift', tone: 'primary', icon: 'lock-open' }),
+            button({ label: 'مسح السلة', act: 'clear-cart', tone: 'ghost', icon: 'broom' })
+        ].join('');
+
+        return `
+        <div class="pos-shiftbar">
+            <span><i class="fa-solid fa-store" style="color:var(--accent)"></i> <b>${esc(branch?.name || 'الفرع الرئيسي')}</b> ${branch?.code ? `<span class="badge">${esc(branch.code)}</span>` : ''}</span>
+            ${session
+                ? `<span class="badge ok"><i class="fa-solid fa-circle"></i> وردية مفتوحة • ${esc(session.cashier)}</span><span class="notice">بدأت ${formatTime(session.openedAt)} • عهدة ${ctx.fmt(session.openingFloat)}</span>`
+                : `<span class="badge warn">لا وردية مفتوحة — الفواتير ستُسجّل بدون وردية</span>`}
+        </div>
+
+        <div class="pos-layout">
+            <div class="pos-menu">
+                <div class="pos-tools">
+                    <div class="search-box" style="flex:1">
+                        <i class="fa-solid fa-magnifying-glass"></i>
+                        <input type="search" value="${esc(ctx.vs.search)}" placeholder="ابحث عن صنف…" data-filter-scope="#productGrid">
+                    </div>
+                    <select class="branch-select" data-act-change="channel">
+                        ${Object.entries(CHANNELS).map(([id, label]) => `<option value="${id}" ${ctx.vs.cart.channel === id ? 'selected' : ''}>${label}</option>`).join('')}
+                    </select>
+                </div>
+
+                <div class="chip-row">
+                    <button class="chip ${ctx.vs.category === 'all' ? 'active' : ''}" data-act="category" data-id="all">كل الأصناف (${products.length})</button>
+                    ${categories.map(c => {
+                        const count = products.filter(p => p.cat === c.id).length;
+                        if (!count) return '';
+                        return `<button class="chip ${ctx.vs.category === c.id ? 'active' : ''}" data-act="category" data-id="${esc(c.id)}">${esc(c.name)} (${count})</button>`;
+                    }).join('')}
+                </div>
+
+                <div class="product-grid" id="productGrid">
+                    ${visible.map(p => {
+                        const price = productPrice(p) * 100;
+                        const cost = ops.materialCostFor(state, p.id, branchId);
+                        const margin = price ? ((price - cost) / price) * 100 : 0;
+                        return `<button class="product-card" data-act="add-product" data-id="${esc(p.id)}" data-filter-item data-filter-text="${esc(p.name)}">
+                            ${margin >= 55 ? `<span class="p-margin">${badge(`${margin.toFixed(0)}%`, 'ok')}</span>` : margin < 35 ? `<span class="p-margin">${badge(`${margin.toFixed(0)}%`, 'danger')}</span>` : ''}
+                            <span class="p-cat">${esc((state.categories || []).find(c => c.id === p.cat)?.name || '')}</span>
+                            <span class="p-name">${esc(p.name)}</span>
+                            <span class="p-price">${ctx.fmt(price)}</span>
+                        </button>`;
+                    }).join('') || emptyState('mug-hot', 'لا أصناف في هذا القسم', 'أضف أصنافاً من لوحة المنيو')}
+                    <div class="empty-inline hidden" data-filter-empty style="grid-column:1/-1"><i class="fa-regular fa-face-frown"></i><span>لا نتائج مطابقة</span></div>
+                </div>
+            </div>
+
+            <div id="posCart">${cartPanel(ctx, branchId, totals, warnings)}</div>
+        </div>`;
+    },
+
+    mount(ctx, root) {
+        const state = () => ctx.app.store.getState();
+        const branchId = () => ctx.branchId === 'all' ? (state().branches?.[0]?.id || 'main') : ctx.branchId;
+
+        function repaintCart() {
+            const { totals, warnings } = pricingFor(ctx, branchId());
+            const panel = root.querySelector('#posCart');
+            if (panel) panel.innerHTML = cartPanel(ctx, branchId(), totals, warnings);
+        }
+
+        function addProduct(productId) {
+            const cart = ensureCart(ctx);
+            const st = state();
+            const product = (st.products || []).find(p => p.id === productId);
+            if (!product) return;
+            const existing = cart.lines.find(l => l.productId === productId);
+            if (existing) existing.qty += 1;
+            else cart.lines.push({
+                productId,
+                name: product.name,
+                qty: 1,
+                unitPrice: Math.round(productPrice(product) * 100),
+                modifiers: [],
+                size: null,
+                note: ''
+            });
+            repaintCart();
+        }
+
+        bindActs(root, {
+            'add-product': el => addProduct(el.dataset.id),
+            category: el => {
+                ctx.vs.category = el.dataset.id;
+                ctx.app.rerender();
+            },
+            inc: el => {
+                const line = ensureCart(ctx).lines[Number(el.dataset.idx)];
+                if (line) line.qty += 1;
+                repaintCart();
+            },
+            dec: el => {
+                const cart = ensureCart(ctx);
+                const idx = Number(el.dataset.idx);
+                const line = cart.lines[idx];
+                if (!line) return;
+                line.qty -= 1;
+                if (line.qty <= 0) cart.lines.splice(idx, 1);
+                repaintCart();
+            },
+            remove: el => {
+                ensureCart(ctx).lines.splice(Number(el.dataset.idx), 1);
+                repaintCart();
+            },
+            'clear-cart': () => {
+                const cart = ensureCart(ctx);
+                if (!cart.lines.length) return;
+                const keep = { channel: cart.channel, deliveryZone: cart.deliveryZone, distanceKm: cart.distanceKm };
+                ctx.vs.cart = { ...defaultCart(state()), ...keep };
+                ctx.app.rerender();
+            },
+            'find-customer': () => {
+                const input = root.querySelector('[name=customerPhone]');
+                const cart = ensureCart(ctx);
+                const phone = String(input?.value || '').replace(/[^\d+]/g, '');
+                cart.customerPhone = phone;
+                const found = (state().customers || []).find(c => c.phone === phone);
+                cart.customerId = found?.id || null;
+                cart.customerName = found?.name || cart.customerName;
+                repaintCart();
+                ctx.app.toast(found ? `عميل ولاء: ${found.name} — ${num(found.points)} نقطة` : 'عميل جديد — سيُضاف عند الدفع', found ? 'ok' : 'info');
+            },
+            'apply-coupon': () => {
+                const input = root.querySelector('[name=couponCode]');
+                const cart = ensureCart(ctx);
+                cart.couponCode = String(input?.value || '').trim().toUpperCase();
+                repaintCart();
+                const { warnings } = pricingFor(ctx, branchId());
+                if (warnings.length) ctx.app.toast(warnings[0], 'warn');
+            },
+            'apply-discount': () => {
+                const input = root.querySelector('[name=discountPct]');
+                ensureCart(ctx).orderDiscountPct = Math.max(0, Math.min(100, Number(input?.value) || 0));
+                repaintCart();
+            },
+            'apply-points': () => {
+                const input = root.querySelector('[name=redeemPoints]');
+                ensureCart(ctx).redeemPoints = Math.max(0, Number(input?.value) || 0);
+                repaintCart();
+            },
+            'pay': () => openPayment(ctx, branchId(), repaintCart),
+            'open-shift': () => openShiftModal(ctx, branchId()),
+            'close-shift': () => closeShiftModal(ctx, branchId()),
+            'select-redeem-all': () => {
+                const cart = ensureCart(ctx);
+                const customer = (state().customers || []).find(c => c.id === cart.customerId);
+                if (!customer) return ctx.app.toast('لا عميل محدد', 'warn');
+                cart.redeemPoints = customer.points;
+                repaintCart();
+            }
+        });
+
+        // قناة البيع والتوصيل
+        root.addEventListener('change', (event) => {
+            const target = event.target;
+            const cart = ensureCart(ctx);
+            if (target.name === 'channelSelect') {
+                cart.channel = target.value;
+                repaintCart();
+            }
+            if (target.name === 'deliveryZone') {
+                cart.deliveryZone = target.value;
+                repaintCart();
+            }
+            if (target.name === 'distanceKm') {
+                cart.distanceKm = Number(target.value) || 0;
+                repaintCart();
+            }
+            if (target.name === 'tableNo') {
+                cart.table = target.value;
+            }
+            if (target.name === 'orderNote') {
+                cart.note = target.value;
+            }
+            if (target.name === 'tipAmount') {
+                cart.tip = Math.round((Number(target.value) || 0) * 100);
+                repaintCart();
+            }
+        });
+
+        // تطبيق فلتر البحث المحفوظ بعد إعادة الرسم
+        const search = root.querySelector('[data-filter-scope]');
+        if (search && search.value) {
+            search.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+    }
+};
+
+function cartPanel(ctx, branchId, totals, warnings) {
+    const cart = ensureCart(ctx);
+    const state = ctx.state;
+    const customer = (state.customers || []).find(c => c.id === cart.customerId);
+    const zone = (state.zones || []).find(z => z.id === cart.deliveryZone);
+    const isDelivery = cart.channel === 'delivery';
+
+    return `<aside class="pos-cart">
+        <div class="cart-head">
+            <h3><i class="fa-solid fa-basket-shopping" style="color:var(--accent)"></i> الفاتورة</h3>
+            <span class="badge">${num(totals.itemCount)} صنف</span>
+        </div>
+        <div class="cart-lines">
+            ${cart.lines.length ? cart.lines.map((line, idx) => `
+                <div class="cart-line">
+                    <div class="cl-name"><b>${esc(line.name)}</b><small>${ctx.fmt(line.unitPrice)}</small></div>
+                    <div class="qty-control">
+                        <button data-act="dec" data-idx="${idx}" aria-label="تقليل">−</button>
+                        <span>${line.qty}</span>
+                        <button data-act="inc" data-idx="${idx}" aria-label="زيادة">+</button>
+                    </div>
+                    <span class="cl-total">${ctx.fmt(line.unitPrice * line.qty)}</span>
+                    <button class="icon-btn danger ghost" style="width:26px;height:26px" data-act="remove" data-idx="${idx}" aria-label="حذف"><i class="fa-solid fa-xmark"></i></button>
+                </div>`).join('') : `<div class="cart-empty"><i class="fa-regular fa-hand-pointer" style="font-size:1.4rem;display:block;margin-bottom:8px;opacity:.5"></i>اختر صنفاً لبدء الفاتورة</div>`}
+        </div>
+
+        <div class="cart-tools">
+            <div>
+                <label class="field-label" style="font-size:0.66rem">${isDelivery ? 'منطقة التوصيل' : 'رقم الطاولة'}</label>
+                ${isDelivery
+                    ? `<select name="deliveryZone">${(state.zones || []).map(z => `<option value="${z.id}" ${z.id === cart.deliveryZone ? 'selected' : ''}>${esc(z.name)}</option>`).join('')}</select>`
+                    : `<input name="tableNo" value="${esc(cart.table || '')}" placeholder="طاولة 1">`}
+            </div>
+            <div>
+                <label class="field-label" style="font-size:0.66rem">${isDelivery ? 'المسافة (كم)' : 'ملاحظة'}</label>
+                ${isDelivery
+                    ? `<input name="distanceKm" type="number" min="0" step="0.5" value="${cart.distanceKm}">`
+                    : `<input name="orderNote" value="${esc(cart.note || '')}" placeholder="بدون بصل…">`}
+            </div>
+            <div>
+                <label class="field-label" style="font-size:0.66rem">هاتف العميل (ولاء)</label>
+                <input name="customerPhone" value="${esc(cart.customerPhone)}" placeholder="059…" inputmode="tel">
+            </div>
+            <div>
+                <label class="field-label" style="font-size:0.66rem">كوبون / خصم</label>
+                <div class="input-inline">
+                    <input name="couponCode" value="${esc(cart.couponCode)}" placeholder="CODE" style="text-transform:uppercase">
+                    <button class="btn sm ghost" data-act="apply-coupon">تطبيق</button>
+                </div>
+            </div>
+        </div>
+
+        ${customer ? `<div class="banner ok" style="margin:0 16px 8px;padding:8px 11px">
+            <i class="fa-solid fa-gift"></i>
+            <div class="banner-text"><b>${esc(customer.name)}</b><p>${num(customer.points)} نقطة • ${esc(customer.tier || 'bronze')}</p></div>
+        </div>` : ''}
+        ${warnings.length ? `<div class="banner warn" style="margin:0 16px 8px;padding:8px 11px"><i class="fa-solid fa-triangle-exclamation"></i><div class="banner-text"><b>تنبيه</b><p>${esc(warnings[0])}</p></div></div>` : ''}
+
+        <div class="cart-summary">
+            <div class="sum-row"><span>المجموع</span><span class="mono">${ctx.fmt(totals.subtotal)}</span></div>
+            ${totals.discountTotal > 0 ? `<div class="sum-row discount"><span>الخصومات</span><span class="mono">− ${ctx.fmt(totals.discountTotal)}</span></div>` : ''}
+            ${totals.serviceCharge > 0 ? `<div class="sum-row"><span>خدمة</span><span class="mono">${ctx.fmt(totals.serviceCharge)}</span></div>` : ''}
+            ${totals.deliveryFee > 0 ? `<div class="sum-row"><span>توصيل</span><span class="mono">${ctx.fmt(totals.deliveryFee)}</span></div>` : ''}
+            ${totals.tip > 0 ? `<div class="sum-row"><span>بقشيش</span><span class="mono">${ctx.fmt(totals.tip)}</span></div>` : ''}
+            <div class="sum-row"><span>ضريبة ${ctx.settings.vatRate}% ${ctx.settings.taxMode === 'inclusive' ? '(مشمولة)' : ''}</span><span class="mono">${ctx.fmt(totals.taxTotal)}</span></div>
+            <div class="sum-row total"><span>الإجمالي</span><span class="mono">${ctx.fmt(totals.total)}</span></div>
+            ${customer ? `<div class="row" style="gap:6px;margin-top:4px">
+                <input name="redeemPoints" type="number" min="0" placeholder="نقاط للاستبدال" value="${cart.redeemPoints || ''}" style="flex:1;border:1px solid var(--line);background:var(--surface-2);border-radius:8px;padding:6px 8px;font-size:0.72rem">
+                <button class="btn sm ghost" data-act="apply-points">استبدال</button>
+            </div>` : ''}
+        </div>
+
+        <div class="cart-actions">
+            <button class="btn primary lg block" data-act="pay" ${cart.lines.length ? '' : 'disabled'}>
+                <i class="fa-solid fa-money-bill-wave"></i> الدفع ${ctx.fmt(totals.total)}
+            </button>
+            <div class="row" style="gap:6px">
+                <span class="notice" style="flex:1">${isDelivery ? `توصيل ${zone ? esc(zone.name) : ''} • ETA ${cart.channel === 'delivery' ? (quoteDelivery({ zone, distanceKm: cart.distanceKm }).eta || '—') : '—'} دقيقة` : 'صالة / سفري'}</span>
+                <span class="badge ${totals.costTotal && totals.total && (totals.total - totals.costTotal) / totals.total > 0.5 ? 'ok' : 'warn'}">
+                    هامش ${totals.total ? (((totals.total - totals.taxTotal - (totals.deliveryFee || 0) - totals.costTotal) / Math.max(1, totals.total - totals.taxTotal)) * 100).toFixed(0) : 0}%
+                </span>
+            </div>
+        </div>
+    </aside>`;
+}
+
+function openPayment(ctx, branchId, repaintCart) {
+    const cart = ensureCart(ctx);
+    if (!cart.lines.length) return ctx.app.toast('السلة فارغة', 'warn');
+    const { draft, totals, warnings } = pricingFor(ctx, branchId);
+    const methods = [
+        { id: 'cash', label: 'نقداً', icon: 'money-bill-wave' },
+        { id: 'card', label: 'بطاقة', icon: 'credit-card' },
+        { id: 'wallet', label: 'محفظة', icon: 'mobile-screen' },
+        { id: 'credit', label: 'آجل', icon: 'file-invoice' }
+    ];
+    let selected = 'cash';
+    let split = false;
+
+    const body = () => `
+        <div class="stack">
+            <div class="row between"><span class="notice">الإجمالي المطلوب</span><b style="font-size:1.3rem">${ctx.fmt(totals.total)}</b></div>
+            ${warnings.length ? `<div class="banner warn"><i class="fa-solid fa-triangle-exclamation"></i><div class="banner-text"><p>${esc(warnings.join(' • '))}</p></div></div>` : ''}
+            <div class="chip-row" id="methodRow">
+                ${methods.map(m => `<button class="chip ${selected === m.id ? 'active' : ''}" data-method="${m.id}"><i class="fa-solid fa-${m.icon}"></i> ${m.label}</button>`).join('')}
+            </div>
+            <div class="form-grid">
+                <label class="field"><span class="field-label">المبلغ المدفوع</span>
+                    <input name="payAmount" type="number" step="0.01" min="0" value="${(totals.total / 100).toFixed(2)}">
+                </label>
+                <label class="field"><span class="field-label">دفعة ثانية (مقسّم)</span>
+                    <select name="secondMethod">
+                        <option value="">بدون</option>
+                        ${methods.filter(m => m.id !== 'credit').map(m => `<option value="${m.id}">${m.label}</option>`).join('')}
+                    </select>
+                </label>
+                <label class="field"><span class="field-label">مبلغ الدفعة الثانية</span>
+                    <input name="secondAmount" type="number" step="0.01" min="0" value="0">
+                </label>
+            </div>
+            <div class="row between" id="changeRow">
+                <span class="notice">الباقي للعميل</span><b id="changeValue">0.00</b>
+            </div>
+            <label class="field"><span class="field-label">ملاحظة على الفاتورة</span><input name="saleNote" value="${esc(cart.note || '')}" placeholder="اختياري"></label>
+        </div>`;
+
+    ctx.app.openModal({
+        title: 'إتمام الدفع',
+        body: body(),
+        footer: `<button class="btn ghost" data-act="cancel">إلغاء</button><button class="btn primary lg" data-act="confirm"><i class="fa-solid fa-check"></i> تأكيد الدفع</button>`,
+        onMount(modalRoot) {
+            const amountInput = modalRoot.querySelector('[name=payAmount]');
+            const secondSelect = modalRoot.querySelector('[name=secondMethod]');
+            const secondAmount = modalRoot.querySelector('[name=secondAmount]');
+            const changeValue = modalRoot.querySelector('#changeValue');
+
+            function recalc() {
+                const total = totals.total;
+                const second = secondSelect.value ? Math.round((Number(secondAmount.value) || 0) * 100) : 0;
+                const first = Math.round((Number(amountInput.value) || 0) * 100);
+                const paid = first + second;
+                const change = Math.max(0, paid - total);
+                const due = Math.max(0, total - paid);
+                changeValue.textContent = due > 0 ? `${ctx.fmt(due)} متبقٍ` : ctx.fmt(change);
+                changeValue.className = due > 0 ? 'text-danger' : 'text-ok';
+                changeValue.style.fontWeight = '800';
+            }
+
+            modalRoot.querySelectorAll('[data-method]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    selected = btn.dataset.method;
+                    modalRoot.querySelectorAll('[data-method]').forEach(b => b.classList.toggle('active', b.dataset.method === selected));
+                    if (selected !== 'cash') {
+                        amountInput.value = (totals.total / 100).toFixed(2);
+                    }
+                    recalc();
+                });
+            });
+            amountInput.addEventListener('input', recalc);
+            secondAmount.addEventListener('input', recalc);
+            secondSelect.addEventListener('change', () => {
+                if (secondSelect.value) {
+                    amountInput.value = '0';
+                } else {
+                    amountInput.value = (totals.total / 100).toFixed(2);
+                    secondAmount.value = '0';
+                }
+                recalc();
+            });
+            recalc();
+
+            bindActs(modalRoot, {
+                cancel: () => ctx.app.closeModal(),
+                confirm: () => {
+                    const second = secondSelect.value ? Math.round((Number(secondAmount.value) || 0) * 100) : 0;
+                    const first = Math.round((Number(amountInput.value) || 0) * 100);
+                    const payments = [];
+                    if (first > 0) payments.push({ method: selected, amount: first });
+                    if (second > 0 && secondSelect.value) payments.push({ method: secondSelect.value, amount: second });
+                    if (!payments.length) return ctx.app.toast('أدخل مبلغاً صحيحاً', 'warn');
+                    const note = modalRoot.querySelector('[name=saleNote]').value;
+
+                    const result = ctx.actions.commitSale({
+                        ...draft,
+                        payments,
+                        notes: note,
+                        sessionId: (ctx.state.sessions || []).find(s => s.status === 'open' && s.branchId === branchId)?.id || null,
+                        allowCredit: selected === 'credit'
+                    });
+                    if (!result?.sale) return;
+
+                    // تفريغ السلة مع الاحتفاظ بالقناة
+                    const keep = { channel: cart.channel, deliveryZone: cart.deliveryZone, distanceKm: cart.distanceKm };
+                    ctx.vs.cart = { ...defaultCart(ctx.state), ...keep };
+                    ctx.app.closeModal();
+                    ctx.app.rerender();
+                    openReceipt(ctx, result.sale, totals, payments);
+                }
+            });
+        }
+    });
+}
+
+function openReceipt(ctx, sale, totals, payments) {
+    const branch = (ctx.state.branches || []).find(b => b.id === sale.branchId);
+    const receipt = receiptHtml(ctx, sale, totals, payments, branch);
+    ctx.app.openModal({
+        title: `فاتورة ${sale.number}`,
+        body: `<div id="receiptBox">${receipt}</div>`,
+        footer: `<button class="btn ghost" data-act="print"><i class="fa-solid fa-print"></i> طباعة</button>
+                 <button class="btn primary" data-act="new-sale">فاتورة جديدة</button>`,
+        onMount(modalRoot) {
+            bindActs(modalRoot, {
+                print: () => ctx.app.printReceipt(receipt),
+                'new-sale': () => ctx.app.closeModal()
+            });
+        }
+    });
+}
+
+function openShiftModal(ctx, branchId) {
+    ctx.app.openModal({
+        title: 'فتح وردية جديدة',
+        size: 'narrow',
+        body: `<div class="stack">
+            <div class="banner info"><i class="fa-solid fa-circle-info"></i><div class="banner-text"><b>عهدة الصندوق</b><p>المبلغ النقدي الموجود في الصندوق عند بداية الوردية.</p></div></div>
+            <label class="field"><span class="field-label">عهدة افتتاحية</span>
+                <input name="float" type="number" min="0" step="0.01" value="200.00"></label>
+        </div>`,
+        footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="confirm">فتح الوردية</button>`,
+        onMount(modalRoot) {
+            bindActs(modalRoot, {
+                confirm: () => {
+                    const amount = Math.round((Number(modalRoot.querySelector('[name=float]').value) || 0) * 100);
+                    ctx.actions.openShift(branchId, amount);
+                    ctx.app.closeModal();
+                }
+            });
+        }
+    });
+}
+
+function closeShiftModal(ctx, branchId) {
+    const state = ctx.state;
+    const session = (state.sessions || []).find(s => s.status === 'open' && s.branchId === branchId);
+    if (!session) return ctx.app.toast('لا وردية مفتوحة', 'warn');
+    const totals = ops.dashboardMetrics(state, { from: new Date(session.openedAt), to: new Date() });
+    const sales = state.sales.filter(s => s.sessionId === session.id);
+    const cash = sales.flatMap(s => s.payments || []).filter(p => p.method === 'cash').reduce((a, p) => a + p.amount, 0);
+    const change = sales.reduce((a, s) => a + (s.change || 0), 0);
+    const expected = session.openingFloat + cash - change;
+
+    ctx.app.openModal({
+        title: 'إقفال الوردية',
+        body: `<div class="stack">
+            <dl class="kv">
+                <div><dt>الفواتير</dt><dd>${num(sales.length)}</dd></div>
+                <div><dt>إجمالي المبيعات</dt><dd>${ctx.fmt(totals.revenue)}</dd></div>
+                <div><dt>العهدة الافتتاحية</dt><dd>${ctx.fmt(session.openingFloat)}</dd></div>
+                <div><dt>النقد المتوقع</dt><dd>${ctx.fmt(expected)}</dd></div>
+            </dl>
+            <label class="field"><span class="field-label">النقد المعدود فعلياً</span>
+                <input name="counted" type="number" min="0" step="0.01" value="${(expected / 100).toFixed(2)}"></label>
+            <label class="field"><span class="field-label">ملاحظات</span><input name="notes" placeholder="اختياري"></label>
+            <div class="notice" id="variance">—</div>
+        </div>`,
+        footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="confirm">إقفال</button>`,
+        onMount(modalRoot) {
+            const counted = modalRoot.querySelector('[name=counted]');
+            const variance = modalRoot.querySelector('#variance');
+            const update = () => {
+                const v = Math.round((Number(counted.value) || 0) * 100) - expected;
+                variance.textContent = `الفرق: ${ctx.fmt(v)}`;
+                variance.className = v === 0 ? 'notice text-ok' : 'notice text-danger';
+            };
+            counted.addEventListener('input', update);
+            update();
+            bindActs(modalRoot, {
+                confirm: () => {
+                    const amount = Math.round((Number(counted.value) || 0) * 100);
+                    ctx.actions.closeShift(session.id, amount, modalRoot.querySelector('[name=notes]').value);
+                    ctx.app.closeModal();
+                }
+            });
+        }
+    });
+}

@@ -1,0 +1,312 @@
+// ============================================================
+//  Lamsa Ops — محرك المبيعات ونقطة البيع (POS Pricing)
+//  يحسب: الخصومات، الخدمة، التوصيل، الضريبة (شاملة/غير شاملة)،
+//  تقريب الإجمالي، الدفع المقسّم، الباقي، الاسترداد، تقرير الوردية.
+//  كل المبالغ minor units صحيحة.
+// ============================================================
+import { pct, sum, allocate, roundTotal } from '../core/money.js';
+import { newId } from '../core/id.js';
+
+export const CHANNELS = {
+    dine_in: 'صالة',
+    takeaway: 'سفري',
+    delivery: 'توصيل',
+    online: 'أونلاين'
+};
+
+export const PAYMENT_METHODS = {
+    cash: 'نقداً',
+    card: 'بطاقة',
+    wallet: 'محفظة إلكترونية',
+    online: 'دفع أونلاين',
+    credit: 'آجل',
+    gift_card: 'بطاقة هدايا',
+    loyalty: 'نقاط ولاء'
+};
+
+export const SALE_STATUS = {
+    open: 'مفتوحة',
+    paid: 'مدفوعة',
+    refunded: 'مستردة',
+    partial_refund: 'استرداد جزئي',
+    void: 'ملغاة'
+};
+
+export function createCartLine({ productId, name, qty = 1, unitPrice = 0, size = null, modifiers = [], cost = 0, note = '', priceOverride = null }) {
+    const q = Math.max(0, Math.min(999, Number(qty) || 0));
+    const price = Math.round(Number(unitPrice) || 0);
+    return {
+        productId,
+        name: String(name || ''),
+        qty: q,
+        unitPrice: price,
+        size,
+        modifiers: (modifiers || []).map(m => ({ name: String(m.name || ''), price: Math.round(Number(m.price) || 0) })),
+        note,
+        cost: Math.round(Number(cost) || 0),
+        priceOverride: priceOverride == null ? null : Math.round(Number(priceOverride) || 0)
+    };
+}
+
+export function lineGross(line) {
+    const base = line.priceOverride != null ? line.priceOverride : line.unitPrice;
+    const mods = sum((line.modifiers || []).map(m => m.price));
+    return Math.round((base + mods) * (Number(line.qty) || 0));
+}
+
+/**
+ * تسعير السلة بالكامل.
+ * @param {object} cart { lines, orderDiscountPct, orderDiscountMinor, couponDiscountMinor, loyaltyRedeemedMinor, serviceChargePct, deliveryFee, tip }
+ * @param {object} options { taxRate, taxMode: 'exclusive'|'inclusive', roundTo, taxDelivery, taxService, serviceChargeBase: 'net'|'gross' }
+ */
+export function priceCart(cart = {}, options = {}) {
+    const {
+        taxRate = 0,
+        taxMode = 'exclusive',
+        roundTo = 0,
+        taxDelivery = false,
+        taxService = true,
+        serviceChargeBase = 'net'
+    } = options;
+
+    const lines = (cart.lines || []).filter(l => (Number(l.qty) || 0) > 0);
+    const lineTotals = lines.map(lineGross);
+    const subtotal = sum(lineTotals);
+
+    // ---------- الخصومات على مستوى السطر والطلب ----------
+    const orderPctDiscount = pct(subtotal, Number(cart.orderDiscountPct) || 0);
+    const manualDiscount = Math.max(0, Math.round(Number(cart.orderDiscountMinor) || 0));
+    const couponDiscount = Math.max(0, Math.round(Number(cart.couponDiscountMinor) || 0));
+    const loyaltyRedeemed = Math.min(subtotal, Math.max(0, Math.round(Number(cart.loyaltyRedeemedMinor) || 0)));
+
+    let discountTotal = orderPctDiscount + manualDiscount + couponDiscount + loyaltyRedeemed;
+    discountTotal = Math.min(discountTotal, subtotal);
+
+    // نوزّع الخصم على الأسطر بنسب قيمتها (لحساب تكلفة/ربح دقيق لكل سطر)
+    const discountPerLine = allocate(discountTotal, lineTotals);
+    const netPerLine = lineTotals.map((v, i) => Math.max(0, v - discountPerLine[i]));
+    const netSubtotal = sum(netPerLine);
+
+    // ---------- الخدمة ----------
+    const serviceCharge = pct(serviceChargeBase === 'gross' ? subtotal : netSubtotal, Number(cart.serviceChargePct) || 0);
+    const deliveryFee = Math.max(0, Math.round(Number(cart.deliveryFee) || 0));
+    const tip = Math.max(0, Math.round(Number(cart.tip) || 0));
+
+    // ---------- الضريبة ----------
+    let taxableBase = netSubtotal;
+    if (taxService) taxableBase += serviceCharge;
+    if (taxDelivery) taxableBase += deliveryFee;
+
+    let taxTotal = 0;
+    let goodsRevenue = 0;
+    if (taxMode === 'inclusive') {
+        taxTotal = pct(taxableBase, taxRate);
+        goodsRevenue = netSubtotal - pct(netSubtotal, taxRate);
+    } else {
+        taxTotal = pct(taxableBase, taxRate);
+        goodsRevenue = netSubtotal;
+    }
+
+    // رسوم التوصيل تُحصّل دائماً — تدخل الوعاء الضريبي فقط عند تفعيل taxDelivery
+    const untaxedDelivery = taxDelivery ? 0 : deliveryFee;
+    const beforeRounding = taxableBase + (taxMode === 'inclusive' ? 0 : taxTotal) + tip + untaxedDelivery;
+    const total = roundTotal(beforeRounding, roundTo);
+    const roundingAdjustment = total - beforeRounding;
+
+    return {
+        lines: lines.map((l, i) => ({
+            ...l,
+            gross: lineTotals[i],
+            discount: discountPerLine[i],
+            net: netPerLine[i],
+            total: netPerLine[i],
+            cost: Math.round((Number(l.cost) || 0) * (Number(l.qty) || 0))
+        })),
+        subtotal,
+        discountTotal,
+        discountBreakdown: {
+            orderPct: orderPctDiscount,
+            manual: manualDiscount,
+            coupon: couponDiscount,
+            loyalty: loyaltyRedeemed
+        },
+        netSubtotal,
+        serviceCharge,
+        deliveryFee,
+        tip,
+        taxRate,
+        taxMode,
+        taxTotal,
+        taxableBase,
+        goodsRevenue,
+        total,
+        roundingAdjustment,
+        costTotal: sum(lines.map(l => Math.round((Number(l.cost) || 0) * (Number(l.qty) || 0)))),
+        itemCount: sum(lines.map(l => Number(l.qty) || 0))
+    };
+}
+
+export function validatePayments(payments, total) {
+    const list = (payments || []).map(p => ({ method: p.method || 'cash', amount: Math.max(0, Math.round(Number(p.amount) || 0)), ref: p.ref || null }));
+    const paid = sum(list.map(p => p.amount));
+    const cashPaid = sum(list.filter(p => p.method === 'cash').map(p => p.amount));
+    const change = Math.max(0, paid - total);
+    const due = Math.max(0, total - paid);
+    const cashPortionOfChange = Math.min(change, cashPaid);
+    return {
+        payments: list,
+        paid,
+        due,
+        change,
+        // الباقي لا يجوز أن يتجاوز المدفوع نقداً
+        changeValid: change <= cashPaid,
+        status: due === 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid',
+        netCash: Math.max(0, cashPaid - cashPortionOfChange)
+    };
+}
+
+/** بناء كائن الفاتورة النهائي من السلة المسعّرة */
+export function buildSale({ totals, cart = {}, meta = {} }) {
+    const now = new Date();
+    // نطبّق كل دفعة على المتبقي فقط — الباقي (change) ليس تحصيلاً
+    let remaining = Math.round(totals.total || 0);
+    const payments = (meta.payments || []).map(p => {
+        const tendered = Math.max(0, Math.round(Number(p.amount) || 0));
+        const applied = p.method === 'credit' ? tendered : Math.min(tendered, Math.max(0, remaining));
+        if (p.method !== 'credit') remaining -= applied;
+        return { ...p, amount: applied, tendered };
+    }).filter(p => p.amount > 0);
+    const paid = sum(payments.map(p => p.amount));
+    return {
+        id: meta.id || newId('sale'),
+        number: meta.number || null,
+        branchId: meta.branchId || 'main',
+        sessionId: meta.sessionId || null,
+        channel: meta.channel || 'dine_in',
+        table: meta.table || null,
+        customerId: meta.customerId || null,
+        customerName: meta.customerName || null,
+        customerPhone: meta.customerPhone || null,
+        items: totals.lines.map(l => ({
+            productId: l.productId,
+            name: l.name,
+            qty: l.qty,
+            unitPrice: l.unitPrice,
+            size: l.size || null,
+            modifiers: l.modifiers || [],
+            gross: l.gross,
+            discount: l.discount,
+            total: l.total,
+            cost: l.cost,
+            note: l.note || ''
+        })),
+        subtotal: totals.subtotal,
+        discountTotal: totals.discountTotal,
+        discountBreakdown: totals.discountBreakdown,
+        couponCode: meta.couponCode || null,
+        serviceCharge: totals.serviceCharge,
+        deliveryFee: totals.deliveryFee,
+        tip: totals.tip,
+        taxRate: totals.taxRate,
+        taxMode: totals.taxMode,
+        taxTotal: totals.taxTotal,
+        total: totals.total,
+        costTotal: totals.costTotal,
+        payments,
+        paid,
+        change: meta.change || 0,
+        due: Math.max(0, Math.round(totals.total || 0) - paid),
+        status: meta.status || 'paid',
+        loyaltyEarned: meta.loyaltyEarned || 0,
+        loyaltyRedeemedPoints: meta.loyaltyRedeemedPoints || 0,
+        loyaltyRedeemedValue: totals.discountBreakdown?.loyalty || 0,
+        driverId: meta.driverId || null,
+        deliveryZone: meta.deliveryZone || null,
+        notes: meta.notes || '',
+        cashier: meta.cashier || null,
+        createdAt: now.toISOString(),
+        paidAt: (meta.status || 'paid') === 'paid' ? now.toISOString() : null,
+        journalId: meta.journalId || null
+    };
+}
+
+/** استرداد كامل أو جزئي */
+export function refundSale(sale, { amount = null, reason = '', by = null } = {}) {
+    const total = Math.round(Number(sale.total) || 0);
+    const refundAmount = Math.min(total, Math.max(0, Math.round(Number(amount == null ? total : amount) || 0)));
+    return {
+        ...sale,
+        status: refundAmount >= total ? 'refunded' : 'partial_refund',
+        refund: {
+            amount: refundAmount,
+            reason: String(reason || '').slice(0, 200),
+            by,
+            at: new Date().toISOString()
+        }
+    };
+}
+
+/** إلغاء فاتورة قبل الدفع */
+export function voidSale(sale, { reason = '', by = null } = {}) {
+    return { ...sale, status: 'void', void: { reason, by, at: new Date().toISOString() } };
+}
+
+/** إجماليات وردية الصندوق */
+export function shiftTotals(sales, { openingFloat = 0 } = {}) {
+    const valid = (sales || []).filter(s => s.status !== 'void');
+    const byMethod = {};
+    let gross = 0;
+    let refunds = 0;
+    let cashSales = 0;
+    let changeGiven = 0;
+
+    for (const sale of valid) {
+        gross += sale.total || 0;
+        if (sale.status === 'refunded' || sale.status === 'partial_refund') {
+            refunds += sale.refund?.amount || 0;
+        }
+        for (const p of sale.payments || []) {
+            byMethod[p.method] = (byMethod[p.method] || 0) + (p.amount || 0);
+            if (p.method === 'cash') cashSales += p.amount || 0;
+        }
+        changeGiven += sale.change || 0;
+    }
+
+    const netCashSales = cashSales - refunds;
+    return {
+        count: valid.length,
+        gross,
+        refunds,
+        netSales: gross - refunds,
+        byMethod,
+        cashSales,
+        changeGiven,
+        // payments تحمل المبلغ المطبّق (بعد الباقي) لذا لا نطرح changeGiven مرة أخرى
+        expectedCash: openingFloat + netCashSales,
+        avgTicket: valid.length ? Math.round((gross - refunds) / valid.length) : 0
+    };
+}
+
+/** أعلى الأصناف مبيعاً من فواتير */
+export function topProducts(sales, { limit = 10, from, to, branchId } = {}) {
+    const map = new Map();
+    for (const sale of sales || []) {
+        if (sale.status === 'void') continue;
+        if (branchId && sale.branchId !== branchId) continue;
+        const at = new Date(sale.createdAt);
+        if (from && at < new Date(from)) continue;
+        if (to && at > new Date(to)) continue;
+        for (const it of sale.items || []) {
+            const key = it.productId || it.name;
+            const row = map.get(key) || { productId: it.productId, name: it.name, qty: 0, revenue: 0, cost: 0 };
+            row.qty += it.qty || 0;
+            row.revenue += it.total || 0;
+            row.cost += it.cost || 0;
+            map.set(key, row);
+        }
+    }
+    return Array.from(map.values())
+        .map(r => ({ ...r, profit: r.revenue - r.cost, marginPct: r.revenue ? ((r.revenue - r.cost) / r.revenue) * 100 : 0 }))
+        .sort((a, b) => b.revenue - a.revenue)
+        .slice(0, limit);
+}

@@ -133,6 +133,103 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
         allow delete: if isOwner();
       }
+      // ============ وحدات التشغيل (Ops) ============
+      // القراءة: أعضاء المطعم فقط (لا بيانات مالية عامة).
+      // الكتابة: محصورة في مستندات الإعداد البسيطة عبر الواجهة.
+      // كل حركة مالية أو مخزنية تُكتب من Cloud Functions عبر Admin SDK
+      // (opsCommitSale / opsRunOperation) لضمان توازن الدفاتر وذرّية الحركة.
+      match /branches/{branchId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if canManageTenant(tenantId);
+      }
+      match /members/{memberId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if canManageTenant(tenantId);
+      }
+      match /domains/{domainId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if canManageTenant(tenantId);
+      }
+      match /zones/{zoneId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if canManageTenant(tenantId);
+      }
+      match /coupons/{couponId} {
+        // القراءة العامة مطلوبة لتحقق الكوبون في صفحة المنيو
+        allow read: if canManageTenant(tenantId)
+          || (resource.data.active == true
+              && get(/databases/$(database)/documents/tenants/$(tenantId)).data.active == true);
+        allow write: if canManageTenant(tenantId);
+      }
+      match /settings/{docId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if canManageTenant(tenantId);
+      }
+
+      // مجموعات مالية/مخزنية: قراءة للإدارة، كتابة ممنوعة من المتصفح
+      match /inventoryItems/{itemId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if false;
+      }
+      match /stockLevels/{levelId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if false;
+      }
+      match /stockMoves/{moveId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if false;
+      }
+      match /suppliers/{supplierId} {
+        allow read, write: if canManageTenant(tenantId);
+      }
+      match /purchaseOrders/{poId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if false;
+      }
+      match /recipes/{recipeId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if canManageTenant(tenantId);
+      }
+      match /accounts/{accountId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if false;
+      }
+      match /journals/{journalId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if false;
+      }
+      match /sales/{saleId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if false;
+      }
+      match /payments/{paymentId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if false;
+      }
+      match /refunds/{refundId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if false;
+      }
+      match /customers/{customerId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if false;
+      }
+      match /drivers/{driverId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if canManageTenant(tenantId);
+      }
+      match /deliveries/{deliveryId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if false;
+      }
+      match /sessions/{sessionId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if false;
+      }
+      match /auditLog/{logId} {
+        allow read: if canManageTenant(tenantId);
+        allow write: if false;
+      }
     }
 
     // ============ البنية القديمة (نسخة ما قبل SaaS) ============

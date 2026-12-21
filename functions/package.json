@@ -1,0 +1,21 @@
+{
+    "name": "lamsa-ops-functions",
+    "version": "1.0.0",
+    "description": "Lamsa Ops — Cloud Functions (نقطة البيع، العمليات، Webhooks الدفع)",
+    "type": "module",
+    "main": "index.js",
+    "private": true,
+    "engines": {
+        "node": "20"
+    },
+    "scripts": {
+        "build": "node scripts/sync-domain.mjs",
+        "serve": "npm run build && firebase emulators:start --only functions,firestore",
+        "deploy": "firebase deploy --only functions",
+        "logs": "firebase functions:log"
+    },
+    "dependencies": {
+        "firebase-admin": "^12.6.0",
+        "firebase-functions": "^5.1.1"
+    }
+}

@@ -24,3 +24,9 @@ Thumbs.db
 .env.*
 *.local
 *serviceAccount*.json
+
+# Node dependencies (Functions / أدوات التطوير)
+node_modules/
+functions/node_modules/
+functions/ops/
+npm-debug.log*
