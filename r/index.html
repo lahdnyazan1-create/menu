@@ -24,6 +24,11 @@
             --white: #ffffff;
             --dark: #1e272e;
             --shadow: 0 10px 25px rgba(0,0,0,0.05);
+            /* متغيرات تصميم إضافية (تُطبَّق من JS من design) */
+            --color-primary: #b38f4f;
+            --color-secondary: #8c6d31;
+            --font-family: 'Cairo', sans-serif;
+            --radius-card: 22px;
         }
 
         * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -35,7 +40,7 @@
             margin: 0;
             padding: 0;
             padding-bottom: 100px;
-            font-family: 'Cairo', sans-serif;
+            font-family: var(--font-family, 'Cairo', sans-serif);
             color: var(--dark);
             overflow-x: hidden;
         }
@@ -70,7 +75,7 @@
 
         header {
             position: relative;
-            height: 290px;
+            height: var(--header-height, 290px);
             width: 100%;
             display: flex;
             flex-direction: column;
@@ -136,7 +141,7 @@
         .tab { background: var(--white); padding: 10px 22px; border-radius: 16px; white-space: nowrap; cursor: pointer; border: none; font-weight: 700; font-size: 0.9rem; color: #8a8e9b; transition: all 0.25s ease; box-shadow: 0 2px 8px rgba(0,0,0,0.02); }
         .tab.active { background: var(--dark); color: var(--white); box-shadow: 0 6px 15px rgba(30, 39, 46, 0.15); }
 
-        .container { padding: 10px 15px; max-width: 600px; margin: auto; }
+        .container { padding: 10px 15px; max-width: var(--products-max-width, 600px); margin: auto; }
         
         .category-section {
             scroll-margin-top: 80px;
@@ -159,7 +164,7 @@
             border-radius: 4px;
         }
 
-        .product-card { background: var(--white); border-radius: 22px; padding: 12px; margin-bottom: 15px; display: flex; align-items: center; flex-direction: row-reverse; box-shadow: var(--shadow); transition: transform 0.2s ease; cursor: pointer; }
+        .product-card { background: var(--white); border-radius: var(--radius-card, 22px); padding: 12px; margin-bottom: 15px; display: flex; align-items: center; flex-direction: row-reverse; box-shadow: var(--shadow); transition: transform 0.2s ease; cursor: pointer; }
         .product-card:active { transform: scale(0.98); }
         .product-img { width: 85px; height: 85px; border-radius: 16px; object-fit: cover; background: #f5f5f5; }
         .product-info { flex: 1; text-align: right; padding-left: 15px; padding-right: 5px; }
@@ -217,7 +222,7 @@
         .tg-color { background: #229ED9; }
         .snap-color { background: #FFFC00; color: #000 !important; }
 
-        .cart-bar { position: fixed; bottom: 20px; left: 15px; right: 15px; background: var(--dark); color: white; padding: 16px 20px; border-radius: 20px; justify-content: space-between; align-items: center; z-index: 500; display: none; cursor: pointer; box-shadow: 0 10px 25px rgba(0,0,0,0.2); }
+        .cart-bar { position: fixed; bottom: var(--cart-bottom, 20px); left: 15px; right: 15px; background: var(--dark); color: white; padding: 16px 20px; border-radius: var(--cart-radius, 20px); justify-content: space-between; align-items: center; z-index: 500; display: none; cursor: pointer; box-shadow: 0 10px 25px rgba(0,0,0,0.2); }
         .cart-count { background: var(--gold); color: white; padding: 2px 10px; border-radius: 10px; margin-right: 8px; font-weight: 700; font-size: 0.85rem; }
         .developer-footer { text-align: center; padding: 20px; margin-top: 30px; color: #b5b8c4; font-size: 0.75rem; }
         .developer-footer a { color: #8a8e9b; text-decoration: none; font-weight: 800; }
@@ -265,7 +270,7 @@
         .cart-bar.showing { animation: cartSlideUp .55s cubic-bezier(.34,1.56,.64,1); }
         @keyframes cartSlideUp { from { transform: translateY(140%); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
 
-        .search-wrap { position: relative; padding: 0 15px 10px; max-width: 600px; margin: 0 auto; }
+        .search-wrap { position: relative; padding: 0 15px 10px; max-width: var(--products-max-width, 600px); margin: 0 auto; }
         .search-input { width: 100%; padding: 13px 44px; border-radius: 16px; border: 2px solid transparent; background: var(--white); font-family: inherit; font-size: .9rem; font-weight: 600; box-shadow: 0 4px 12px rgba(0,0,0,0.04); transition: all .25s ease; color: var(--dark); }
         .search-input:focus { outline: none; border-color: var(--gold); box-shadow: 0 6px 20px rgba(179,143,79,0.15); }
         .search-icon { position: absolute; right: 28px; top: 20px; transform: translateY(-50%); color: #b5b8c4; pointer-events: none; font-size: .9rem; }
@@ -528,9 +533,123 @@
             .splash-logo-wrap { width: 110px; height: 110px; }
         }
         /* ============ End v8.2 ============ */
+
+        /* ============ Phase 3: Template Layout Renderer ============ */
+        /* الـ 5 enums تُطبَّق كـ classes على body + CSS خاص بالقالب في عنصر style بمعرف template-style.
+           الافتراضي (legacy): cover/horizontal/grid/image-top/bottom-bar — قواعد تطابق الأصل تماماً. */
+
+        /* --- header: cover (افتراضي) | compact | hero --- */
+        body.layout-header-cover header { height: var(--header-height, 290px); }
+        body.layout-header-compact header { height: 190px; padding-top: 24px; }
+        body.layout-header-compact .header-bg { filter: blur(2px) brightness(.72); }
+        body.layout-header-compact .header-overlay {
+            background: linear-gradient(to bottom, rgba(20,20,20,.35) 0%, var(--bg-soft) 100%);
+        }
+        body.layout-header-hero header { height: 440px; padding-top: 64px; }
+        body.layout-header-hero .header-bg { filter: none; transform: scale(1.03); }
+        body.layout-header-hero .header-overlay {
+            background: linear-gradient(to bottom, rgba(0,0,0,.30) 0%, rgba(0,0,0,.10) 45%, var(--bg-soft) 100%);
+        }
+        body.layout-header-hero #headerLogo {
+            width: 118px !important;
+            height: 118px !important;
+            border-radius: 32px !important;
+        }
+
+        /* --- categories: horizontal (افتراضي) | vertical | segmented --- */
+        body.layout-categories-horizontal .tabs { flex-direction: row; }
+        body.layout-categories-vertical .tabs {
+            flex-direction: column;
+            align-items: stretch;
+            overflow-x: hidden;
+            overflow-y: auto;
+            max-height: 46vh;
+            gap: 8px;
+        }
+        body.layout-categories-vertical .tab {
+            width: 100%;
+            text-align: right;
+            white-space: normal;
+        }
+        body.layout-categories-segmented .tabs {
+            background: transparent;
+            box-shadow: none;
+            gap: 8px;
+            padding: 12px 15px;
+        }
+        body.layout-categories-segmented .tab {
+            border: 1.5px solid var(--color-primary, var(--gold));
+            background: transparent !important;
+            border-radius: 50px;
+            box-shadow: none;
+        }
+        body.layout-categories-segmented .tab.active {
+            background: var(--color-primary, var(--gold)) !important;
+            color: var(--dark, #1e272e);
+        }
+        body.layout-categories-segmented .tab.active::before { transform: scale(0); }
+
+        /* --- products: grid (افتراضي) | list --- */
+        body.layout-products-grid .product-card { display: flex; }
+        body.layout-products-list #menu-grid { max-width: var(--products-max-width, 600px); }
+        body.layout-products-list .product-card {
+            background: transparent;
+            border-radius: 0;
+            box-shadow: none;
+            border-bottom: 1px solid rgba(0,0,0,.09);
+            margin-bottom: 0;
+            padding: 16px 4px;
+        }
+        body.layout-products-list .product-card:hover,
+        body.layout-products-list .product-card:active { transform: none; box-shadow: none; }
+        body.layout-products-list .product-info { min-width: 0; }
+        body.layout-products-list .product-img { width: 96px; height: 96px; border-radius: 12px; flex-shrink: 0; }
+        html[data-theme="dark"] body.layout-products-list .product-card { border-bottom-color: rgba(255,255,255,.12); }
+
+        /* --- productCard: image-top (افتراضي) | image-side | image-full --- */
+        body.layout-card-image-top .product-card { flex-direction: row-reverse; }
+        body.layout-card-image-side .product-card { flex-direction: row; }
+        body.layout-card-image-side .product-img { width: 104px; height: 104px; flex-shrink: 0; }
+        body.layout-card-image-side .product-info {
+            padding-right: 14px;
+            padding-left: 4px;
+            text-align: right;
+        }
+        body.layout-card-image-full .product-card {
+            flex-direction: column;
+            align-items: stretch;
+            padding: 0 0 14px 0;
+            overflow: hidden;
+        }
+        body.layout-card-image-full .product-img {
+            width: 100%;
+            height: 170px;
+            border-radius: 0;
+            display: block;
+        }
+        body.layout-card-image-full .product-info { padding: 12px 16px 0; text-align: right; }
+
+        /* --- cart: bottom-bar (افتراضي) | floating --- */
+        body.layout-cart-bottom-bar .cart-bar { left: 15px; right: 15px; }
+        body.layout-cart-floating .cart-bar {
+            left: 18px;
+            right: auto;
+            bottom: var(--cart-bottom, 20px);
+            width: 64px;
+            height: 64px;
+            border-radius: 50%;
+            padding: 0;
+            justify-content: center;
+        }
+        body.layout-cart-floating .cart-bar #cTotal { display: none; }
+        body.layout-cart-floating .cart-bar > span:first-child { font-size: 0; }
+        body.layout-cart-floating .cart-bar > span:first-child .cart-count { font-size: .9rem; margin: 0; }
+        /* ============ End Phase 3 Template Layout Renderer ============ */
 </style>
 </head>
 <body>
+
+<div id="templateParamNotice" style="display:none; position:fixed; top:12px; right:12px; background:#fff8e6; border:1px solid #d4a95f; color:#7a5b1d; padding:10px 14px; border-radius:12px; z-index:3000; font-weight:700; font-size:0.85rem; box-shadow:0 6px 18px rgba(0,0,0,.08);"></div>
 
 <div class="state-wrap" id="stateBox" style="display:none;"></div>
 
@@ -549,7 +668,7 @@
         <div class="header-bg" id="headerBg"></div>
         <div class="header-overlay"></div>
         <div class="top-navbar">
-            <button type="button" class="nav-icon-btn" onclick="window.openInfoModal()" aria-label="معلومات المطعم"><i class="fa-solid fa-circle-info"></i></button>
+            <button type="button" class="nav-icon-btn" id="infoNavBtn" onclick="window.openInfoModal()" aria-label="معلومات المطعم"><i class="fa-solid fa-circle-info"></i></button>
             <button type="button" class="nav-icon-btn" id="themeToggle" onclick="window.toggleTheme()" title="الوضع الليلي" aria-label="تبديل الوضع الليلي"><i class="fa-solid fa-moon"></i></button>
         </div>
         <img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E" style="width: 80px; height:80px; object-fit:contain; border-radius:50%;" alt="لوجو" id="headerLogo">
@@ -668,19 +787,249 @@
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-app.js";
     import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, getDoc, onSnapshot, addDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-firestore.js";
     import { firebaseConfig } from "../js/firebase-config.js";
+    import { loadDesign } from "../js/templates/template-loader.js";
+    import { readBranding } from "../js/branding/branding-service.js";
+    import { DESIGN_DEFAULTS, LAYOUT_STYLE_KEYS } from "../js/templates/template-schema.js";
+    import { getTemplate } from "../js/templates/template-registry.js";
 
     function getSlug() {
         const parts = location.pathname.split('/').filter(Boolean);
-        if (parts[0] === 'r' && parts[1]) return decodeURIComponent(parts[1]);
+        // /r/{slug} — مع استثناء /r/index.html الذي يُستخدم مع ?tenant={slug}
+        if (parts[0] === 'r' && parts[1] && parts[1] !== 'index.html') return decodeURIComponent(parts[1]);
         const qp = new URLSearchParams(location.search);
-        return qp.get('r') || qp.get('slug');
+        return qp.get('r') || qp.get('slug') || qp.get('tenant');
     }
 
     const slug = getSlug();
+    const pageParams = new URLSearchParams(location.search);
+    const previewParam = pageParams.get('preview');
+    const templateParam = pageParams.get('template');
+    // وضع المعاينة المباشرة: ?preview=1 أو ?preview=draft — يعتمد على postMessage فقط
+    const isPreviewMode = previewParam === '1' || previewParam === 'draft';
     const app = initializeApp(firebaseConfig);
     const db = initializeFirestore(app, {
         localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
     });
+
+    // قراءة تخصيص المطاعم من branding/published فقط (واجهة عامة: لا draft)
+    async function getTenantDesignFromBranding(db, tenantId) {
+        let branding = null;
+        try {
+            // readBranding تتوقع واجهة adapter بـ db.doc(...).get()؛
+            // نحوّل واجهة Firestore المعيارية (doc/getDoc) إليها حتى تعمل مع SDK الحقيقي.
+            const brandingDbAdapter = {
+                doc: (...segments) => {
+                    const ref = doc(db, ...segments);
+                    return { get: () => getDoc(ref) };
+                }
+            };
+            branding = await readBranding(brandingDbAdapter, tenantId, 'published');
+        } catch (err) {
+            console.warn('فشل قراءة branding/published:', err);
+            return null;
+        }
+        if (!branding || typeof branding !== 'object') return null;
+        // design keys: templateId, templateVersion, theme, typography, layout, visibility
+        const designSource = {};
+        for (const key of ['templateId', 'templateVersion', 'theme', 'typography', 'layout', 'visibility']) {
+            if (key in branding) designSource[key] = branding[key];
+        }
+        return Object.keys(designSource).length ? designSource : null;
+    }
+
+    // تطبيق design على CSS custom properties (القيم الافتراضية مطابقة للوضع الحالي)
+    // ملاحظة: --gold و --dark-gold هما أسماء قديمة للتوافق مع r/index.html الحالي؛
+    // الكود الجديد (والقوالب) يجب أن يستخدم --color-primary و --color-secondary.
+    // خريطة القيم الافتراضية (DESIGN_DEFAULTS) لمقارنة القيم قبل الكتابة
+    // على documentElement.style (لتجنب فرض قيم مطابقة تُكسر قواعد الوضع الداكن).
+    const DESIGN_DEFAULT_MAP = [
+        ['--color-primary', DESIGN_DEFAULTS.theme.primary],
+        ['--color-secondary', DESIGN_DEFAULTS.theme.secondary],
+        ['--gold', DESIGN_DEFAULTS.theme.primary],
+        ['--dark-gold', DESIGN_DEFAULTS.theme.secondary],
+        ['--bg', DESIGN_DEFAULTS.theme.background],
+        ['--white', DESIGN_DEFAULTS.theme.surface],
+        ['--main-white', DESIGN_DEFAULTS.theme.surface],
+        ['--dark', DESIGN_DEFAULTS.theme.text],
+        ['--bg-soft', DESIGN_DEFAULTS.theme.backgroundSoft],
+        ['--shadow', DESIGN_DEFAULTS.layout.productCard.shadow],
+        ['--font-family', DESIGN_DEFAULTS.typography.fontFamily],
+        ['--radius-card', String(DESIGN_DEFAULTS.layout.productCard.radius) + 'px'],
+        ['--header-height', String(DESIGN_DEFAULTS.layout.header.height) + 'px'],
+        ['--products-max-width', String(DESIGN_DEFAULTS.layout.products.maxWidth) + 'px'],
+        ['--cart-bottom', String(DESIGN_DEFAULTS.layout.cart.bottom) + 'px'],
+        ['--cart-radius', String(DESIGN_DEFAULTS.layout.cart.radius) + 'px']
+    ];
+
+    function applyDesignVariables(design) {
+        if (!design || typeof design !== 'object') return;
+        const root = document.documentElement;
+        const theme = design.theme || {};
+        const typography = design.typography || {};
+        const layout = design.layout || {};
+        // القيم الناتجة: القيم من design إن وُجدت، وإلا الافتراضية
+        const values = {
+            '--color-primary': theme.primary !== undefined ? theme.primary : DESIGN_DEFAULTS.theme.primary,
+            '--color-secondary': theme.secondary !== undefined ? theme.secondary : DESIGN_DEFAULTS.theme.secondary,
+            '--gold': theme.primary !== undefined ? theme.primary : DESIGN_DEFAULTS.theme.primary,
+            '--dark-gold': theme.secondary !== undefined ? theme.secondary : DESIGN_DEFAULTS.theme.secondary,
+            '--bg': theme.background !== undefined ? theme.background : DESIGN_DEFAULTS.theme.background,
+            '--white': theme.surface !== undefined ? theme.surface : DESIGN_DEFAULTS.theme.surface,
+            '--main-white': theme.surface !== undefined ? theme.surface : DESIGN_DEFAULTS.theme.surface,
+            '--dark': theme.text !== undefined ? theme.text : DESIGN_DEFAULTS.theme.text,
+            '--bg-soft': theme.backgroundSoft !== undefined ? theme.backgroundSoft : DESIGN_DEFAULTS.theme.backgroundSoft,
+            '--shadow': (layout.productCard && layout.productCard.shadow !== undefined) ? layout.productCard.shadow : DESIGN_DEFAULTS.layout.productCard.shadow,
+            '--font-family': typography.fontFamily !== undefined ? typography.fontFamily : DESIGN_DEFAULTS.typography.fontFamily,
+            '--radius-card': String((layout.productCard && layout.productCard.radius !== undefined) ? layout.productCard.radius : DESIGN_DEFAULTS.layout.productCard.radius) + 'px',
+            '--header-height': String((layout.header && layout.header.height !== undefined) ? layout.header.height : DESIGN_DEFAULTS.layout.header.height) + 'px',
+            '--products-max-width': String((layout.products && layout.products.maxWidth !== undefined) ? layout.products.maxWidth : DESIGN_DEFAULTS.layout.products.maxWidth) + 'px',
+            '--cart-bottom': String((layout.cart && layout.cart.bottom !== undefined) ? layout.cart.bottom : DESIGN_DEFAULTS.layout.cart.bottom) + 'px',
+            '--cart-radius': String((layout.cart && layout.cart.radius !== undefined) ? layout.cart.radius : DESIGN_DEFAULTS.layout.cart.radius) + 'px'
+        };
+        for (const [name, defaultValue] of DESIGN_DEFAULT_MAP) {
+            const value = values[name];
+            if (value === undefined || value === null) {
+                root.style.removeProperty(name);
+                continue;
+            }
+            if (value === defaultValue) {
+                // إزالة أي قيمة سابقة (مهم في المعاينة المباشرة عند الرجوع للافتراضي)
+                root.style.removeProperty(name);
+                continue;
+            }
+            root.style.setProperty(name, value);
+        }
+    }
+
+    // تطبيق تخطيط القالب: classes على body + حقن CSS الخاص بالقالب في عنصر style بمعرف template-style
+    const TEMPLATE_LAYOUT_CLASS_PREFIXES = ['template-', 'layout-header-', 'layout-categories-', 'layout-products-', 'layout-card-', 'layout-cart-'];
+
+    function clearTemplateClasses(el) {
+        for (const cls of Array.from(el.classList)) {
+            if (TEMPLATE_LAYOUT_CLASS_PREFIXES.some(p => cls.startsWith(p))) el.classList.remove(cls);
+        }
+    }
+
+    function injectTemplateStyle(css) {
+        let el = document.getElementById('template-style');
+        if (!el) {
+            el = document.createElement('style');
+            el.id = 'template-style';
+            document.head.appendChild(el);
+        }
+        // منع كسر وسم style وتحديد الحجم الأقصى
+        el.textContent = typeof css === 'string'
+            ? css.replace(/<\/style/gi, '<\\/style').slice(0, 20000)
+            : '';
+    }
+
+    function applyTemplateLayout(design) {
+        const layout = (design && design.layout) || {};
+        const defaults = DESIGN_DEFAULTS.layout;
+        const pick = (key) => {
+            const allowed = LAYOUT_STYLE_KEYS[key] || [];
+            return allowed.includes(layout[key]) ? layout[key] : defaults[key];
+        };
+        const templateId = String((design && design.templateId) || 'legacy').replace(/[^A-Za-z0-9_-]/g, '') || 'legacy';
+        const body = document.body;
+        if (!body) return;
+        clearTemplateClasses(body);
+        body.classList.add(
+            `template-${templateId}`,
+            `layout-header-${pick('headerStyle')}`,
+            `layout-categories-${pick('categoriesStyle')}`,
+            `layout-products-${pick('productsStyle')}`,
+            `layout-card-${pick('productCardStyle')}`,
+            `layout-cart-${pick('cartStyle')}`
+        );
+        injectTemplateStyle(design && design.style);
+    }
+
+    // ===== المعاينة المباشرة (المرحلة 5B) =====
+    // في وضع ?preview=1 أو ?preview=draft لا تُقرأ branding/published إطلاقاً؛
+    // يُطبَّق التصميم الوارد من الصفحة الأب عبر postMessage فوراً.
+    const PREVIEW_MESSAGE_TYPES = { READY: 'ready', DESIGN_UPDATE: 'design-update' };
+    const previewTargetOrigin = (() => {
+        try {
+            return (location.origin && location.origin !== 'null') ? location.origin : '*';
+        } catch (_) {
+            return '*';
+        }
+    })();
+
+    function notifyPreviewParentReady() {
+        try {
+            if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
+                window.parent.postMessage({ type: PREVIEW_MESSAGE_TYPES.READY }, previewTargetOrigin);
+            }
+        } catch (_) { /* ignore */ }
+    }
+
+    function applyVisibility(visibility) {
+        const v = (visibility && typeof visibility === 'object') ? visibility : {};
+        const offers = document.getElementById('menuGrid');
+        if (v.showOffers === false) {
+            if (offers) offers.style.display = 'none';
+        } else if (offers) {
+            offers.style.display = '';
+        }
+        const social = document.getElementById('socialSection');
+        if (v.showSocialLinks === false) {
+            if (social) social.style.display = 'none';
+        } else if (social) {
+            social.style.display = '';
+        }
+        const infoModal = document.getElementById('infoModal');
+        if (v.showRestaurantInfo === false) {
+            if (infoModal) infoModal.style.display = 'none';
+            const infoNavBtn = document.getElementById('infoNavBtn');
+            if (infoNavBtn) infoNavBtn.style.display = 'none';
+        } else {
+            if (infoModal) infoModal.style.display = '';
+            const infoNavBtn = document.getElementById('infoNavBtn');
+            if (infoNavBtn) infoNavBtn.style.display = '';
+        }
+    }
+
+    function resolvePreviewDesign(design) {
+        if (!design || typeof design !== 'object' || Array.isArray(design)) return null;
+        if (typeof design.style === 'string') return design;
+        // إثراء CSS القالب من السجل إن لم يصل ضمن الرسالة
+        try {
+            const tpl = getTemplate(design.templateId);
+            if (tpl && tpl.design && typeof tpl.design.style === 'string') {
+                return { ...design, style: tpl.design.style };
+            }
+        } catch (_) { /* ignore */ }
+        return design;
+    }
+
+    function onPreviewDesignMessage(event) {
+        if (!isPreviewMode || !event) return;
+        // نتحقق من الأصل كحماية من الرسائل من origins أخرى (مثل صفحات وهمية أو شبكات غير مرخصة).
+        if (event.origin !== window.location.origin) return;
+        if (event.source !== window.parent) return;
+        const data = event.data;
+        if (!data || typeof data !== 'object' || data.type !== PREVIEW_MESSAGE_TYPES.DESIGN_UPDATE) return;
+        const design = resolvePreviewDesign(data.design);
+        if (!design) return;
+        try {
+            applyDesignVariables(design);
+            applyTemplateLayout(design);
+            applyVisibility(design.visibility);
+        } catch (err) {
+            console.warn('تعذر تطبيق تصميم المعاينة:', err);
+        }
+    }
+
+    if (isPreviewMode) {
+        window.addEventListener('message', onPreviewDesignMessage);
+        // حالة أولية افتراضية متزامنة قبل وصول أول design-update؛
+        // لا تُعاد القيم الافتراضية بعد ذلك حتى لا تطمس رسالة المعاينة أثناء انتظار Firestore.
+        applyDesignVariables(DESIGN_DEFAULTS);
+        applyTemplateLayout(DESIGN_DEFAULTS);
+        applyVisibility(DESIGN_DEFAULTS.visibility);
+    }
 
     let tenant = null;
     let categories = [];
@@ -795,11 +1144,20 @@
             </div>`;
     }
 
+    if (templateParam && !isPreviewMode) {
+        const notice = document.getElementById('templateParamNotice');
+        if (notice) {
+            notice.textContent = 'معاينة قالب خام';
+            notice.style.display = 'block';
+        }
+    }
+
     if (!slug) {
         showState('🔗', 'رابط غير صالح', 'هذه الصفحة تخدم منيوهات المطاعم عبر روابطها الخاصة مثل /r/restaurant-name');
     } else {
         boot();
     }
+    if (isPreviewMode) notifyPreviewParentReady();
 
     async function boot() {
         try {
@@ -811,9 +1169,35 @@
             tenant = { slug, ...snap.data() };
 
             if (tenant.active === false) {
-                showState('⏸️', 'القائمة غير متاحة حالياً', 'هذا المطعم أوقف قائمته الرقمية مؤقتاً. نرجو المحاولة لاحقاً.', { showFallbackLogo: true });
+                showState('⏸️', 'المنيو غير متاح حالياً', 'هذا المطعم أوقف قائمته الرقمية مؤقتاً. نرجو المحاولة لاحقاً.', { showFallbackLogo: true });
                 return;
             }
+
+            // تحميل إعدادات التصميم المنشورة (branding/published) ودمج القالب
+            // (على الأرجح القالب الافتراضي legacy؛ فشل قراءة التخصيص
+            //  يُتجاهل بأمان ويسجَّل في console كتحذير)
+            if (!isPreviewMode) {
+                try {
+                    const designResult = await loadDesign(
+                        templateParam
+                            ? { tenantId: slug, templateId: templateParam }
+                            : { tenantId: slug, getTenantDesign: () => getTenantDesignFromBranding(db, slug) }
+                    );
+                    if (designResult && designResult.design) {
+                        applyDesignVariables(designResult.design);
+                        applyTemplateLayout(designResult.design);
+                        applyVisibility(designResult.design.visibility);
+                    }
+                    if (designResult && designResult.warnings && designResult.warnings.length) {
+                        console.warn('تحذير تحميل التصميم:', designResult.warnings.join(' '));
+                    }
+                } catch (designErr) {
+                    console.warn('فشل تحميل التصميم، استخدام الافتراضي:', designErr);
+                    applyTemplateLayout(DESIGN_DEFAULTS);
+                }
+            }
+            // وضع المعاينة: لا نقرأ branding/published هنا؛ التصميم يصل من الصفحة الأب
+            // عبر postMessage فقط، والحالة الافتراضية طُبّقت مسبقاً قبل بدء التحميل.
 
             document.title = `${tenant.name} - قائمة الطعام`;
             applyTenantManifest();
@@ -842,7 +1226,7 @@
                 products.sort((a, b) => ((a.order ?? 999999) - (b.order ?? 999999)));
                 if (categories.length === 0) {
                     $('dynamicTabs').innerHTML = '';
-                    $('menu-grid').innerHTML = `<div class="empty-state"><i class="fa-solid fa-utensils"></i><p>القائمة قيد التحضير حالياً</p></div>`;
+                    $('menu-grid').innerHTML = `<div class="empty-state"><i class="fa-solid fa-utensils"></i><p>لا توجد أصناف</p></div>`;
                     finishSplash();
                     return;
                 }
@@ -851,7 +1235,11 @@
                     if (!id) return '';
                     return `<button type="button" class="tab ${idx === 0 ? 'active' : ''}" id="tab-${id}" onclick="scrollToCategory('${id}')">${esc(cat.name)}</button>`;
                 }).join('');
-                renderFullMenu();
+                if (products.length === 0) {
+                    $('menu-grid').innerHTML = `<div class="empty-state"><i class="fa-solid fa-utensils"></i><p>لا توجد أصناف</p></div>`;
+                } else {
+                    renderFullMenu();
+                }
                 finishSplash();
             };
 

@@ -7,6 +7,11 @@ __pycache__/
 _*backup*/
 _dev/
 _legacy-backup/
+*.bak
+*.bak[0-9]*
+
+# Firebase CLI local cache
+.firebase/
 
 # OS & editor files
 .DS_Store

@@ -232,6 +232,198 @@
         #adminThemeToggle i { transition: transform .5s cubic-bezier(.34,1.56,.64,1); }
         #adminThemeToggle.spin i { transform: rotate(360deg); }
         /* ============ End v4 ============ */
+
+        /* ============ Phase 4: مكتبة القوالب + تبويبات المطعم ============ */
+        .tpl-toolbar { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:16px; }
+        .tpl-toolbar-info { display:flex; flex-direction:column; gap:2px; }
+        .tpl-count { font-weight:900; font-size:.95rem; color:var(--dark); }
+        .tpl-notice { background:#fff8e6; color:#8c6d31; border-radius:14px; padding:11px 16px; font-size:.78rem; font-weight:700; margin-bottom:16px; line-height:1.9; }
+        .tpl-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:18px; }
+        .tpl-card { background:#fff; border-radius:22px; overflow:hidden; box-shadow:0 6px 18px rgba(0,0,0,0.06); display:flex; flex-direction:column; transition:transform .25s ease, box-shadow .25s ease; }
+        .tpl-card:hover { transform:translateY(-3px); box-shadow:0 14px 30px rgba(0,0,0,0.09); }
+        .tpl-thumb { position:relative; height:150px; background:linear-gradient(135deg,#fafbfc,#eceff3); display:flex; align-items:center; justify-content:center; overflow:hidden; }
+        .tpl-thumb img { width:100%; height:100%; object-fit:cover; }
+        .tpl-thumb-fallback { width:100%; height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; color:#9aa3b0; font-weight:800; font-size:.78rem; }
+        .tpl-thumb-fallback i { font-size:1.8rem; }
+        .tpl-thumb-theme { padding:16px 20px; align-items:stretch; justify-content:flex-start; gap:8px; }
+        .tpl-mini-head { height:34px; border-radius:10px 10px 0 0; display:block; margin:-16px -20px 4px; }
+        .tpl-mini-row { display:block; height:22px; border-radius:8px; border:1px solid transparent; }
+        .tpl-mini-dot { display:block; width:42px; height:10px; border-radius:50px; margin-top:2px; }
+        .tpl-status { position:absolute; top:12px; inset-inline-start:12px; padding:4px 11px; border-radius:50px; font-size:.68rem; font-weight:800; color:#fff; background:#3498db; }
+        .tpl-status-published { background:var(--success); }
+        .tpl-status-draft { background:#f39c12; }
+        .tpl-status-disabled { background:#8a95a5; }
+        .tpl-card-body { padding:18px; display:flex; flex-direction:column; gap:10px; flex:1; }
+        .tpl-card-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+        .tpl-card-head h3 { font-size:1rem; margin:0; }
+        .tpl-card-tags { display:inline-flex; align-items:center; gap:6px; flex-shrink:0; flex-wrap:wrap; justify-content:flex-end; }
+        .tpl-local-badge { font-size:.62rem; font-weight:800; color:#8c6d31; background:#fff3d6; border:1px dashed #d9b56b; padding:2px 8px; border-radius:50px; white-space:nowrap; }
+        .tpl-version { font-size:.68rem; font-weight:800; color:var(--gold); background:#fdf3e0; padding:2px 9px; border-radius:50px; direction:ltr; }
+        .tpl-category { font-size:.75rem; color:#8a8e9b; font-weight:700; }
+        .tpl-meta { display:flex; gap:14px; flex-wrap:wrap; font-size:.74rem; color:#6a7280; font-weight:700; }
+        .tpl-meta i { color:var(--gold); margin-left:4px; }
+        .tpl-details { font-size:.75rem; color:#5c6672; font-weight:700; background:#fafbfc; border-radius:10px; padding:8px 12px; }
+        .tpl-details summary { cursor:pointer; }
+        .tpl-enums { list-style:none; margin:8px 0 0; padding:0; display:grid; gap:4px; font-size:.72rem; direction:ltr; text-align:left; }
+        .tpl-enums b { color:var(--dark); }
+        .tpl-css { margin:8px 0 0; white-space:pre-wrap; direction:ltr; text-align:left; font-size:.66rem; line-height:1.6; max-height:130px; overflow:auto; font-family:ui-monospace,Menlo,monospace; }
+        .tpl-source { font-size:.66rem; color:#9aa3b0; font-weight:700; margin-top:auto; }
+        .tpl-actions { display:flex; flex-wrap:wrap; gap:7px; }
+        .tpl-actions .btn { flex:1 1 auto; justify-content:center; }
+        .tpl-preview { border-radius:16px; overflow:hidden; border:1px solid #e4e7eb; }
+        .tpl-preview-head { display:flex; align-items:center; gap:10px; padding:16px 18px; }
+        .tpl-preview-logo { width:34px; height:34px; border-radius:50%; background:rgba(255,255,255,0.32); }
+        .tpl-preview-body { padding:14px; display:flex; flex-direction:column; gap:9px; }
+        .tpl-preview-card { border-radius:12px; padding:10px 12px; display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:.78rem; font-weight:700; }
+        .tpl-preview-thumb { width:38px; height:38px; border-radius:9px; flex-shrink:0; }
+
+        .manage-tabs { display:flex; gap:8px; overflow-x:auto; padding:6px; background:#fff; border-radius:16px; box-shadow:0 4px 12px rgba(0,0,0,0.04); margin-bottom:20px; }
+        .manage-tab-btn { background:#f1f2f6; border:none; padding:10px 16px; border-radius:11px; font-weight:700; font-size:.8rem; color:#6a7280; cursor:pointer; white-space:nowrap; font-family:inherit; display:inline-flex; align-items:center; gap:7px; transition:.2s; }
+        .manage-tab-btn:hover { background:#e8ecf2; }
+        .manage-tab-btn.active { background:var(--dark); color:#fff; }
+        .manage-pane { display:none; }
+        .manage-pane.active { display:block; }
+
+        .placeholder-box { background:#fff; border:1.5px dashed #d8dde5; border-radius:20px; padding:34px 24px; text-align:center; color:#8a8e9b; font-weight:700; }
+        .placeholder-box i { font-size:2rem; color:var(--gold); display:block; margin-bottom:12px; }
+        .placeholder-box h3 { font-size:1rem; color:var(--dark); margin-bottom:8px; }
+        .feature-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:12px; }
+        .feature-card { background:#fafbfc; border:1px solid #e9edf2; border-radius:14px; padding:13px 15px; }
+        .feature-card .fc-head { display:flex; align-items:center; justify-content:space-between; gap:8px; font-weight:800; font-size:.83rem; }
+        .feature-card .fc-desc { font-size:.7rem; color:#8a8e9b; font-weight:600; margin-top:5px; line-height:1.7; }
+        .feature-pill { font-size:.62rem; font-weight:800; padding:2px 9px; border-radius:50px; white-space:nowrap; }
+        .feature-pill.on { background:#e6f6ee; color:var(--success); }
+        .feature-pill.off { background:#f1f2f6; color:#7f8c8d; }
+        .feature-section-title { font-size:.85rem; font-weight:900; margin:4px 0 12px; color:var(--dark); }
+        .feature-section-title span { font-size:.68rem; color:#8a8e9b; font-weight:700; margin-inline-start:6px; }
+        .settings-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:16px; }
+        .settings-card { background:#fff; border-radius:20px; padding:22px; box-shadow:0 5px 16px rgba(0,0,0,0.05); display:flex; flex-direction:column; gap:10px; }
+        .settings-card .sc-icon { width:44px; height:44px; border-radius:13px; background:#fdf3e0; color:var(--gold); display:flex; align-items:center; justify-content:center; font-size:1.05rem; }
+        .settings-card h3 { font-size:.95rem; margin:0; }
+        .settings-card p { font-size:.75rem; color:#8a8e9b; font-weight:600; line-height:1.8; margin:0; }
+        .settings-card .btn { margin-top:auto; justify-content:center; }
+        .audit-row { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; background:#fafbfc; border-radius:13px; padding:12px 15px; font-size:.8rem; font-weight:600; flex-wrap:wrap; }
+        .audit-row .audit-action { font-weight:800; }
+        .audit-row .audit-meta { color:#8a8e9b; font-size:.7rem; font-weight:700; }
+        .manage-accounts-head { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
+
+        html[data-theme="dark"] .tpl-count,
+        html[data-theme="dark"] .placeholder-box h3,
+        html[data-theme="dark"] .settings-card h3,
+        html[data-theme="dark"] .tpl-card-head h3,
+        html[data-theme="dark"] .feature-section-title { color:#e8eaed; }
+        html[data-theme="dark"] .tpl-card,
+        html[data-theme="dark"] .manage-tabs,
+        html[data-theme="dark"] .settings-card,
+        html[data-theme="dark"] .placeholder-box { background:#1c2128; color:#b5b8c4; border-color:#333a44; }
+        html[data-theme="dark"] .tpl-thumb { background:#242930; }
+        html[data-theme="dark"] .tpl-details,
+        html[data-theme="dark"] .feature-card,
+        html[data-theme="dark"] .audit-row { background:#242930; border-color:#333a44; color:#cfd6de; }
+        html[data-theme="dark"] .tpl-enums b { color:#e8eaed; }
+        html[data-theme="dark"] .manage-tab-btn { background:#242930; color:#b5b8c4; }
+        html[data-theme="dark"] .manage-tab-btn.active { background:var(--gold); color:#1a1f26; }
+        html[data-theme="dark"] .tpl-notice { background:#2a2318; color:#fbbf24; }
+        html[data-theme="dark"] .feature-card .fc-head { color:#e8eaed; }
+        html[data-theme="dark"] .tpl-version { background:#2a2318; color:#d4a961; }
+        html[data-theme="dark"] .tpl-local-badge { background:#2a2318; color:#fbbf24; border-color:#6b5628; }
+        html[data-theme="dark"] .feature-pill.off { background:#333a44; color:#b5b8c4; }
+        html[data-theme="dark"] .settings-card .sc-icon { background:#2a2318; }
+        /* ============ End Phase 4 ============ */
+
+        /* ============ Phase 5A: Branding Editor (menu design) ============ */
+        .be-shell { display:flex; flex-direction:column; gap:16px; }
+        .be-shell [hidden] { display:none !important; }
+        .be-head { background:#fff; border-radius:20px; padding:18px 20px; box-shadow:0 5px 16px rgba(0,0,0,0.05); display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+        .be-title-wrap { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+        .be-title { font-weight:900; font-size:1rem; color:var(--dark); display:flex; align-items:center; gap:8px; }
+        .be-title i { color:var(--gold); }
+        .be-dirty { background:#fff2d9; color:#b07200; border:1px solid #f0d49b; font-size:.68rem; font-weight:800; padding:3px 10px; border-radius:50px; white-space:nowrap; }
+        .be-source { font-size:.68rem; font-weight:700; color:#8a8e9b; }
+        .be-toolbar { display:flex; gap:8px; flex-wrap:wrap; }
+        .be-status { border-radius:13px; padding:11px 15px; font-size:.78rem; font-weight:700; line-height:1.8; }
+        .be-status-info { background:#eef5ff; color:#245a9e; }
+        .be-status-success { background:#e6f6ee; color:var(--success); }
+        .be-status-error { background:#fdeaea; color:var(--danger); }
+        .be-loading { background:#fff; border-radius:18px; padding:18px; }
+        .be-form { display:flex; flex-direction:column; gap:16px; }
+        .be-group { background:#fff; border-radius:20px; padding:18px 20px; box-shadow:0 5px 16px rgba(0,0,0,0.05); }
+        .be-group-head { display:flex; justify-content:space-between; align-items:baseline; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
+        .be-group-head h4 { font-size:.88rem; font-weight:900; color:var(--dark); display:flex; align-items:center; gap:7px; margin:0; }
+        .be-group-head h4 i { color:var(--gold); }
+        .be-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:13px; }
+        .be-field { display:flex; flex-direction:column; gap:6px; }
+        .be-field-wide { grid-column:1/-1; }
+        .be-field label { font-size:.75rem; font-weight:800; color:#4f5865; }
+        .be-field input[type="text"],
+        .be-field input[type="number"],
+        .be-field select { width:100%; padding:10px 12px; border:1px solid #e2e6ec; border-radius:11px; font-family:inherit; font-size:.8rem; font-weight:600; background:#fafbfc; color:var(--dark); }
+        .be-field input:focus, .be-field select:focus { outline:none; border-color:var(--gold); background:#fff; }
+        .be-color-row { display:flex; align-items:center; gap:8px; }
+        .be-color-row input[type="color"] { width:42px; height:38px; padding:2px; border:1px solid #e2e6ec; border-radius:10px; background:#fff; cursor:pointer; flex-shrink:0; }
+        .be-color-row input[type="text"] { direction:ltr; text-align:left; font-family:ui-monospace,Menlo,monospace; }
+        .be-unit-row { display:flex; align-items:center; gap:6px; }
+        .be-unit-row input { flex:1; direction:ltr; text-align:left; }
+        .be-unit { font-size:.68rem; font-weight:800; color:#8a8e9b; background:#f1f2f6; border-radius:8px; padding:7px 8px; }
+        .be-hint { font-size:.66rem; font-weight:600; color:#8a8e9b; line-height:1.6; }
+        .be-error { font-size:.68rem; font-weight:700; color:var(--danger); }
+        .be-error:empty { display:none; }
+        .be-field.invalid input, .be-field.invalid select { border-color:var(--danger); background:#fff7f7; }
+        .be-readonly { padding:10px 12px; border:1px dashed #d8dde5; border-radius:11px; font-size:.8rem; font-weight:800; color:var(--dark); direction:ltr; text-align:left; background:#fafbfc; }
+        .be-toggle-row { display:flex; align-items:center; gap:9px; padding:11px 12px; border:1px solid #e9edf2; border-radius:12px; background:#fafbfc; cursor:pointer; font-size:.78rem; font-weight:700; }
+        .be-toggle-row input { width:17px; height:17px; accent-color:var(--gold); cursor:pointer; flex-shrink:0; }
+        .be-foot-hint { line-height:1.9; }
+
+        html[data-theme="dark"] .be-head,
+        html[data-theme="dark"] .be-group,
+        html[data-theme="dark"] .be-loading { background:#1c2128; color:#e8eaed; box-shadow:none; }
+        html[data-theme="dark"] .be-title,
+        html[data-theme="dark"] .be-group-head h4,
+        html[data-theme="dark"] .be-readonly { color:#e8eaed; }
+        html[data-theme="dark"] .be-field label { color:#b5b8c4; }
+        html[data-theme="dark"] .be-field input[type="text"],
+        html[data-theme="dark"] .be-field input[type="number"],
+        html[data-theme="dark"] .be-field select,
+        html[data-theme="dark"] .be-color-row input[type="color"],
+        html[data-theme="dark"] .be-readonly,
+        html[data-theme="dark"] .be-toggle-row { background:#242930; color:#e8eaed; border-color:#333a44; }
+        html[data-theme="dark"] .be-unit { background:#242930; color:#b5b8c4; }
+        html[data-theme="dark"] .be-source,
+        html[data-theme="dark"] .be-hint { color:#8a929e; }
+        html[data-theme="dark"] .be-status-info { background:#152238; color:#93c5fd; }
+        html[data-theme="dark"] .be-status-success { background:#0f2f20; color:#6ee7b7; }
+        html[data-theme="dark"] .be-status-error { background:#2f1417; color:#fca5a5; }
+        html[data-theme="dark"] .be-field.invalid input,
+        html[data-theme="dark"] .be-field.invalid select { background:#2f1417; border-color:#e74c3c; }
+        html[data-theme="dark"] .be-dirty { background:#2a2318; color:#fbbf24; border-color:#6b5628; }
+        /* ============ End Phase 5A ============ */
+
+        /* ============ Phase 5B: Live Preview Split View ============ */
+        .design-split { display:flex; gap:16px; align-items:flex-start; flex-wrap:wrap; }
+        .design-split-editor { flex:1 1 440px; min-width:0; }
+        .design-split-preview { flex:1.1 1 520px; min-width:0; }
+        .design-split-preview[hidden] { display:none !important; }
+        .bp-shell { background:#fff; border-radius:20px; padding:16px; box-shadow:0 5px 16px rgba(0,0,0,0.05); display:flex; flex-direction:column; gap:12px; }
+        .bp-head { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
+        .bp-title { font-size:.88rem; font-weight:900; color:var(--dark); display:flex; align-items:center; gap:7px; }
+        .bp-title i { color:var(--gold); }
+        .bp-toolbar { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+        .bp-view-btn { border:1px solid #e2e6ec; background:#fafbfc; color:#4f5865; border-radius:10px; padding:7px 10px; font-family:inherit; font-size:.7rem; font-weight:800; cursor:pointer; display:inline-flex; align-items:center; gap:5px; }
+        .bp-view-btn.active { background:var(--gold); color:#fff; border-color:var(--gold); }
+        .bp-hide-btn { border:1px solid #e2e6ec; background:#fafbfc; color:#8a8e9b; border-radius:10px; width:32px; height:32px; cursor:pointer; }
+        .bp-stage { overflow:auto; background:#f1f2f6; border-radius:14px; padding:10px; }
+        .bp-frame-wrap { margin:0 auto; max-width:100%; }
+        .bp-frame { display:block; margin:0 auto; height:72vh; min-height:540px; max-width:100%; border:1px solid #e2e6ec; border-radius:12px; background:#fff; transition:width .25s ease; }
+        .bp-foot { font-size:.66rem; font-weight:700; color:#8a8e9b; line-height:1.7; }
+        html[data-theme="dark"] .bp-shell { background:#1c2128; box-shadow:none; }
+        html[data-theme="dark"] .bp-title { color:#e8eaed; }
+        html[data-theme="dark"] .bp-view-btn,
+        html[data-theme="dark"] .bp-hide-btn { background:#242930; border-color:#333a44; color:#b5b8c4; }
+        html[data-theme="dark"] .bp-view-btn.active { background:var(--gold); border-color:var(--gold); color:#fff; }
+        html[data-theme="dark"] .bp-stage { background:#15181e; }
+        html[data-theme="dark"] .bp-frame { border-color:#333a44; background:#15181e; }
+        @media (max-width: 1024px) { .design-split-preview { flex-basis:100%; } }
+        /* ============ End Phase 5B ============ */
 </style>
 </head>
 <body>
@@ -295,11 +487,12 @@
     </div>
 
     <div class="tabs-bar" id="tabsBar">
-        <button class="tab-btn active" data-tab="restaurants"><i class="fa-solid fa-store"></i> المطاعم والكافيهات</button>
-        <button class="tab-btn" data-tab="dashboard"><i class="fa-solid fa-chart-line"></i> Dashboard</button>
+        <button class="tab-btn" data-tab="dashboard"><i class="fa-solid fa-house"></i> الرئيسية</button>
+        <button class="tab-btn active" data-tab="restaurants"><i class="fa-solid fa-store"></i> المطاعم</button>
+        <button class="tab-btn" data-tab="templates"><i class="fa-solid fa-layer-group"></i> القوالب</button>
+        <button class="tab-btn" data-tab="features"><i class="fa-solid fa-puzzle-piece"></i> المزايا</button>
         <button class="tab-btn" data-tab="accounts"><i class="fa-solid fa-users-gear"></i> الحسابات</button>
-        <button class="tab-btn" data-tab="import"><i class="fa-solid fa-file-import"></i> استيراد مطعم (JSON)</button>
-        <button class="tab-btn" data-tab="migrate"><i class="fa-solid fa-boxes-packing"></i> ترحيل الموقع القديم</button>
+        <button class="tab-btn" data-tab="settings"><i class="fa-solid fa-gear"></i> الإعدادات</button>
     </div>
 
     <div class="wrap">
@@ -488,6 +681,70 @@
             </div>
         </section>
 
+        <!-- ===== تبويب مكتبة القوالب (مالك المنصة فقط) ===== -->
+        <section id="tab-templates" style="display:none;">
+            <div class="page-title">
+                <div>
+                    <h2>مكتبة القوالب</h2>
+                    <div class="sub">القوالب الرسمية للمنصة — عرض، معاينة، إنشاء ونسخ وتعديل محلي (الوصول لمالك المنصة فقط)</div>
+                </div>
+                <button class="btn btn-ghost" id="btnRefreshTemplates"><i class="fa-solid fa-rotate"></i> تحديث</button>
+            </div>
+            <div id="templatesMount"></div>
+        </section>
+
+        <!-- ===== تبويب المزايا (placeholder) ===== -->
+        <section id="tab-features" style="display:none;">
+            <div class="page-title">
+                <div>
+                    <h2>المزايا</h2>
+                    <div class="sub">كتالوج مزايا المنصة (Core / اختيارية) — إدارة مزايا كل مطعم من صفحة المطعم ← تبويب المزايا</div>
+                </div>
+            </div>
+            <div class="panel" id="featuresOverview">
+                <div class="loading-line">جاري تحميل المزايا...</div>
+            </div>
+            <div class="panel" style="background:#fdf8ef;">
+                <div class="hint" style="line-height:2;">
+                    هذه الصفحة تمهيدية في المرحلة الحالية (placeholder). ربط تفعيل/تعطيل المزايا لكل مطعم وتخزينها
+                    في قاعدة البيانات سيأتي في مرحلة لاحقة.
+                </div>
+            </div>
+        </section>
+
+        <!-- ===== تبويب الإعدادات (يجمع الاستيراد والترحيل) ===== -->
+        <section id="tab-settings" style="display:none;">
+            <div class="page-title">
+                <div>
+                    <h2>الإعدادات</h2>
+                    <div class="sub">أدوات المنصة: استيراد المطاعم، ترحيل البيانات القديمة، والمظهر</div>
+                </div>
+            </div>
+            <div class="settings-grid">
+                <div class="settings-card">
+                    <div class="sc-icon"><i class="fa-solid fa-file-import"></i></div>
+                    <h3>استيراد مطعم (JSON)</h3>
+                    <p>ارفع بيانات مطعم كاملة (معلومات + أقسام + أصناف + أسعار) بملف JSON أو باللصق المباشر.</p>
+                    <button class="btn btn-blue btn-sm" data-open-tab="import"><i class="fa-solid fa-file-import"></i> فتح الاستيراد</button>
+                </div>
+                <div class="settings-card">
+                    <div class="sc-icon"><i class="fa-solid fa-boxes-packing"></i></div>
+                    <h3>ترحيل الموقع القديم</h3>
+                    <p>نسخ الأقسام والأصناف من النسخة القديمة (categories / products) إلى مطعم جديد ببنية المنصة.</p>
+                    <button class="btn btn-gold btn-sm" data-open-tab="migrate"><i class="fa-solid fa-boxes-packing"></i> فتح الترحيل</button>
+                </div>
+                <div class="settings-card">
+                    <div class="sc-icon"><i class="fa-solid fa-moon"></i></div>
+                    <h3>المظهر</h3>
+                    <p>يمكنك تبديل الوضع الليلي/النهاري للوحة من زر القمر في الشريط العلوي.</p>
+                    <button class="btn btn-ghost btn-sm" id="btnSettingsTheme"><i class="fa-solid fa-circle-half-stroke"></i> تبديل المظهر</button>
+                </div>
+            </div>
+            <div class="hint" style="margin-top:16px;">
+                ملاحظة: استيراد المطاعم والترحيل ما زالا يعملان بنفس الواجهة والمنطق السابق — تم تجميعهما هنا ضمن «الإعدادات».
+            </div>
+        </section>
+
         <!-- ===== شاشة إدارة مطعم واحد ===== -->
         <section id="view-manage" style="display:none;">
             <button class="btn btn-ghost btn-sm" id="btnBackToList"><i class="fa-solid fa-arrow-right"></i> عودة لقائمة المطاعم</button>
@@ -508,8 +765,62 @@
                     </div>
                 </div>
             </div>
-            <div id="tenantInfoMount"></div>
-            <div id="menuMount"></div>
+            <!-- تبويبات صفحة تخصيص المطعم -->
+            <div class="manage-tabs" id="manageTabs">
+                <button class="manage-tab-btn active" data-mtab="info"><i class="fa-solid fa-circle-info"></i> معلومات المطعم</button>
+                <button class="manage-tab-btn" data-mtab="design"><i class="fa-solid fa-palette"></i> تصميم المنيو</button>
+                <button class="manage-tab-btn" data-mtab="menu"><i class="fa-solid fa-list"></i> المنتجات والأقسام</button>
+                <button class="manage-tab-btn" data-mtab="features"><i class="fa-solid fa-puzzle-piece"></i> المزايا</button>
+                <button class="manage-tab-btn" data-mtab="accounts"><i class="fa-solid fa-user-shield"></i> الحسابات والصلاحيات</button>
+                <button class="manage-tab-btn" data-mtab="audit"><i class="fa-solid fa-clock-rotate-left"></i> سجل التعديلات</button>
+                <button class="manage-tab-btn" data-mtab="permissions"><i class="fa-solid fa-user-shield"></i> صلاحيات المدير</button>
+            </div>
+
+            <!-- 1) معلومات المطعم -->
+            <div class="manage-pane active" id="manage-pane-info">
+                <div id="tenantInfoMount"></div>
+            </div>
+
+            <!-- 2) تصميم المنيو — محرر التصميم والهوية (branding-editor.js — المرحلة 5A + 5B) -->
+            <div class="manage-pane" id="manage-pane-design">
+                <div class="hint" style="margin-bottom:10px;">محرر التصميم والمعاينة المباشرة متاحان لمالك المنصة فقط.</div>
+                <div class="design-split" id="designSplit">
+                    <div id="menuDesignMount" class="design-split-editor"></div>
+                    <div id="menuDesignPreviewPane" class="design-split-preview">
+                        <div id="menuPreviewMount"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 3) المنتجات والأقسام -->
+            <div class="manage-pane" id="manage-pane-menu">
+                <div id="menuMount"></div>
+            </div>
+
+            <!-- 4) صلاحيات مدير المطعم -->
+            <div class="manage-pane" id="manage-pane-permissions">
+                <div class="hint" style="margin-bottom:14px;">
+                    صلاحيات المدير لهذا المطاعم. تُحفظ في الذاكرة (والمزامنة عند نشر قواعد Firestore) —
+                    أي كتابة فعالة لم تكن متاحة بعد لأن <b dir="ltr">firestore.rules</b> لا تسمح بعد.
+                </div>
+                <div id="managePermissionsMount"></div>
+            </div>
+
+            <!-- 4b) المزايا -->
+            <div class="manage-pane" id="manage-pane-features">
+                <div id="manageFeaturesMount"></div>
+            </div>
+
+            <!-- 5) الحسابات والصلاحيات -->
+            <div class="manage-pane" id="manage-pane-accounts">
+                <div id="manageAccountsMount"></div>
+            </div>
+
+            <!-- 6) سجل التعديلات -->
+            <div class="manage-pane" id="manage-pane-audit">
+                <div id="manageAuditMount"></div>
+            </div>
+
             <div id="previewMount" style="display:none; margin-bottom:24px;">
                 <div class="panel" style="background:#f7f4ee;">
                     <h3><i class="fa-solid fa-mobile-screen-button" style="color:var(--gold);"></i> معاينة حية للمنيو <span style="font-size:0.75rem;color:#8a8e9b;font-weight:600;">— تُحدّث بعد كل تعديل</span></h3>
@@ -579,6 +890,13 @@
         emptyTenant, TENANT_FIELDS, validateTenant, parseImportPayload,
         saveTenantToDb, saveMenuToDb, createMenuEditor, createTenantInfoEditor, loadMenuFromDb, tenantToJson
     } from "../js/tenant-editor.js?v=2";
+    import { createTemplateManager, canManageTemplates, isPermissionDeniedError } from "../js/admin/template-manager.js";
+    import { initialize as initializeBrandingEditor, canManageBranding } from "../js/branding/branding-editor.js";
+    import { initialize as initializeBrandingPreview } from "../js/branding/branding-preview.js";
+    import * as templateRegistry from "../js/templates/template-registry.js";
+    import { DESIGN_DEFAULTS } from "../js/templates/template-schema.js";
+    import { listFeatures } from "../js/features/feature-registry.js";
+    import { isFeatureEnabled } from "../js/features/feature-access.js";
 
     const app = initializeApp(firebaseConfig);
     const auth = getAuth(app);
@@ -589,25 +907,34 @@
 
     // بيانات مؤقتة للحساب المعلّق (أنشئت مصادقته وفشل الإسناد)
     let pendingAssign = null;
+    // سجل حساب المالك الحالي (يُستخدم لحراسة صلاحيات مكتبة القوالب)
+    let currentUserRecord = null;
 
     // ================== المصادقة ==================
     onAuthStateChanged(auth, async (user) => {
-        if (!user) { $('view-login').style.display = 'flex'; $('view-app').style.display = 'none'; return; }
+        if (!user) { currentUserRecord = null; $('view-login').style.display = 'flex'; $('view-app').style.display = 'none'; return; }
         try {
             const snap = await getDoc(doc(db, "users", user.uid));
             const u = snap.data();
             if (snap.exists() && u.role === 'owner' && u.active !== false) {
+                currentUserRecord = { uid: user.uid, ...u };
                 $('whoami').textContent = (u.name || 'المالك') + ' — ' + user.email;
                 $('view-login').style.display = 'none';
                 $('view-app').style.display = 'block';
+                // حماية إضافية: تبويب القوالب لمالك المنصة فقط
+                const tplBtn = document.querySelector('.tab-btn[data-tab="templates"]');
+                if (tplBtn) tplBtn.style.display = canManageTemplates(currentUserRecord) ? '' : 'none';
                 await loadTenants();
+                renderFeaturesOverview();
                 loadAccounts();
             } else {
+                currentUserRecord = null;
                 await signOut(auth);
                 $('view-login').style.display = 'flex';
                 showLoginError('هذا الحساب لا يملك صلاحيات المالك.');
             }
         } catch (err) {
+            currentUserRecord = null;
             await signOut(auth).catch(() => {});
             showLoginError('تعذر التحقق من صلاحيات الحساب: ' + err.message);
         }
@@ -672,21 +999,111 @@
     });
 
     // ================== التبويبات ==================
-    document.querySelectorAll('.tab-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
-            const tab = btn.dataset.tab;
-            ['restaurants', 'dashboard', 'accounts', 'import', 'migrate'].forEach(t => {
-                const el = $('tab-' + t);
-                if (el) el.style.display = (t === tab) ? 'block' : 'none';
-            });
-            if (tab === 'dashboard') loadDashboard();
-        });
-    });
+    const TAB_SECTIONS = ['dashboard', 'restaurants', 'templates', 'features', 'accounts', 'settings', 'import', 'migrate'];
+    const MAIN_TABS = ['dashboard', 'restaurants', 'templates', 'features', 'accounts', 'settings'];
+
+    function closeManageView() {
+        const vm = $('view-manage');
+        if (!vm || vm.style.display === 'none') return true;
+        if (brandingEditor && typeof brandingEditor.isDirty === 'function' && brandingEditor.isDirty()) {
+            if (typeof window.confirm === 'function' && !window.confirm('لديك تغييرات غير محفوظة في تصميم المنيو. هل تريد مغادرة الصفحة دون حفظ؟')) {
+                return false;
+            }
+        }
+        destroyBrandingEditor();
+        vm.style.display = 'none';
+        $('tenantInfoMount').innerHTML = '';
+        $('menuMount').innerHTML = '';
+        const designMount = $('menuDesignMount');
+        if (designMount) designMount.innerHTML = '';
+        currentManageSlug = null;
+        return true;
+    }
 
     function switchTab(name) {
-        document.querySelector(`.tab-btn[data-tab="${name}"]`)?.click();
+        if (!TAB_SECTIONS.includes(name)) name = 'restaurants';
+        const mainTab = (name === 'import' || name === 'migrate') ? 'settings' : name;
+
+        if (closeManageView() === false) return;
+
+        document.querySelectorAll('#tabsBar .tab-btn').forEach(b => {
+            b.classList.toggle('active', b.dataset.tab === mainTab);
+        });
+        TAB_SECTIONS.forEach(t => {
+            const el = $('tab-' + t);
+            if (el) el.style.display = (t === name) ? 'block' : 'none';
+        });
+
+        if (name === 'dashboard') loadDashboard();
+        if (name === 'templates') {
+            const mgr = ensureTemplateManager();
+            if (mgr) mgr.refresh();
+        }
+        if (name === 'features') renderFeaturesOverview();
+    }
+
+    document.querySelectorAll('#tabsBar .tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    // أزرار صفحة الإعدادات (فتح الاستيراد / الترحيل)
+    document.querySelectorAll('[data-open-tab]').forEach(btn => {
+        btn.addEventListener('click', () => switchTab(btn.dataset.openTab));
+    });
+    $('btnSettingsTheme').addEventListener('click', () => {
+        if (typeof window.toggleAdminTheme === 'function') window.toggleAdminTheme();
+    });
+
+    // ================== مكتبة القوالب (مالك المنصة فقط) ==================
+    let templateManager = null;
+    const templateFsAdapter = { db, collection, doc, getDoc, getDocs, setDoc, serverTimestamp };
+
+    function ensureTemplateManager() {
+        const mount = $('templatesMount');
+        if (!mount) return null;
+        if (!canManageTemplates(currentUserRecord)) {
+            mount.innerHTML = `<div class="panel"><div class="empty-state"><i class="fa-solid fa-lock"></i><p>إدارة مكتبة القوالب متاحة لمالك المنصة فقط.</p></div></div>`;
+            return null;
+        }
+        if (!templateManager) {
+            templateManager = createTemplateManager(mount, {
+                fs: templateFsAdapter,
+                getTenants: () => tenantsCache,
+                getUser: () => currentUserRecord,
+                toast
+            });
+        }
+        return templateManager;
+    }
+
+    $('btnRefreshTemplates').addEventListener('click', () => {
+        const mgr = ensureTemplateManager();
+        if (mgr) mgr.refresh();
+    });
+
+    // ================== نظرة عامة على المزايا (placeholder) ==================
+    function featureCardHtml(f, enabled = null) {
+        const isCore = f.category === 'Core';
+        const pill = enabled === null
+            ? `<span class="feature-pill ${isCore ? 'on' : 'off'}">${isCore ? 'Core' : 'اختيارية'}</span>`
+            : `<span class="feature-pill ${enabled ? 'on' : 'off'}">${enabled ? 'مفعّلة' : 'غير مفعّلة'}</span>`;
+        return `<div class="feature-card">
+            <div class="fc-head"><span>${esc(f.label)}</span>${pill}</div>
+            <div class="fc-desc">${esc(f.description || '')}</div>
+        </div>`;
+    }
+
+    function renderFeaturesOverview() {
+        const mount = $('featuresOverview');
+        if (!mount) return;
+        const all = listFeatures();
+        const core = all.filter(f => f.category === 'Core');
+        const optional = all.filter(f => f.category === 'Optional');
+        mount.innerHTML = `
+            <div class="feature-section-title">المزايا الأساسية (Core) <span>مفعّلة افتراضياً لكل مطعم — ${core.length} ميزة</span></div>
+            <div class="feature-grid">${core.map(f => featureCardHtml(f)).join('')}</div>
+            <div class="feature-section-title" style="margin-top:22px;">المزايا الاختيارية (Optional) <span>معطّلة افتراضياً — ${optional.length} ميزة</span></div>
+            <div class="feature-grid">${optional.map(f => featureCardHtml(f)).join('')}</div>`;
     }
 
     // ================== المطاعم ==================
@@ -834,7 +1251,365 @@
 
     // ---------- إدارة مطعم ----------
     let currentManageSlug = null;
+    const MANAGE_TABS = ['info', 'design', 'menu', 'features', 'accounts', 'audit', 'permissions'];
+    let manageAccountsSeq = 0;
+    let manageAuditSeq = 0;
+
+    // ---------- صلاحيات المدير (tenants/{slug}/settings/permissions) ----------
+    // سياسة المرحلة 4: القراءة من settings/permissions ثم الكتابة محظورة حتى نشر firestore.rules.
+    // نحفظ القيم في ذاكرة (managerPermissionsBySlug) كخط احتياطي.
+    const MANAGER_PERMISSION_DEFAULTS = {
+        allowTemplateSelection: false,
+        allowedColorKeys: ['primary', 'secondary'],
+        allowCoverUpload: true,
+        allowLogoUpload: true,
+        allowVisibilityToggle: true
+    };
+    const MANAGER_COLOR_KEYS = ['primary', 'secondary', 'background', 'backgroundSoft', 'surface', 'text', 'muted'];
+    let managerPermissionsBySlug = {};
+
+    function normalizeManagerPermissions(data) {
+        const perms = data && typeof data === 'object' ? data : {};
+        const allowed = Array.isArray(perms.allowedColorKeys)
+            ? perms.allowedColorKeys.filter(k => MANAGER_COLOR_KEYS.includes(k))
+            : [...MANAGER_PERMISSION_DEFAULTS.allowedColorKeys];
+        return {
+            allowTemplateSelection: perms.allowTemplateSelection !== false,
+            allowCoverUpload: perms.allowCoverUpload !== false,
+            allowLogoUpload: perms.allowLogoUpload !== false,
+            allowVisibilityToggle: perms.allowVisibilityToggle !== false,
+            allowedColorKeys: allowed.length ? allowed : [...MANAGER_PERMISSION_DEFAULTS.allowedColorKeys]
+        };
+    }
+
+    async function loadManagePermissions(slug) {
+        const mount = $('managePermissionsMount');
+        if (!mount || !slug) return;
+        mount.innerHTML = `<div class="panel"><div class="loading-line">جاري تحميل صلاحيات المدير...</div></div>`;
+        let data = null;
+        try {
+            const snap = await getDoc(doc(db, 'tenants', slug, 'settings', 'permissions'));
+            if (snap.exists() && snap.data()) data = snap.data();
+        } catch (_) { data = null; }
+        if (!data && !managerPermissionsBySlug[slug]) managerPermissionsBySlug[slug] = { ...MANAGER_PERMISSION_DEFAULTS };
+        const perms = normalizeManagerPermissions(data || managerPermissionsBySlug[slug] || {});
+        managerPermissionsBySlug[slug] = perms;
+        const boxes = [
+            ['allowTemplateSelection', 'السماح باختيار القالب'],
+            ['allowCoverUpload', 'السماح برفع صورة الغلاف'],
+            ['allowLogoUpload', 'السماح برفع الشعار'],
+            ['allowVisibilityToggle', 'السماح بتبديل خيارات الظهور']
+        ];
+        const colorBoxes = MANAGER_COLOR_KEYS.map(k => [k, `اللون: ${k}`]);
+        mount.innerHTML = `
+            <div class="panel">
+                <h3><i class="fa-solid fa-user-shield" style="color:var(--gold);"></i> صلاحيات المدير — ${esc(slug)}</h3>
+                <div class="hint" style="margin-bottom:14px;">القيم تُحفظ في الذاكرة (والمزامنة عند نشر قواعد Firestore) — أي كتابة فعالة لم تكن متاحة بعد لأن firestore.rules لا تسمح بعد.</div>
+                <div style="display:flex;flex-wrap:wrap;gap:18px;direction:ltr;">
+                    ${boxes.map(([k, label]) => `<label style="display:flex;gap:8px;align-items:center;"><input type="checkbox" data-pm="${k}" ${perms[k] ? 'checked' : ''}> ${label}</label>`).join('')}
+                </div>
+                <div style="margin-top:14px;display:flex;flex-wrap:wrap;gap:18px;direction:ltr;">
+                    ${colorBoxes.map(([k, label]) => `<label style="display:flex;gap:8px;align-items:center;"><input type="checkbox" data-pm="allowedColorKeys" value="${esc(k)}" ${perms.allowedColorKeys.includes(k) ? 'checked' : ''}> ${label}</label>`).join('')}
+                </div>
+                <div class="link-actions" style="margin-top:18px;">
+                    <button class="btn btn-gold btn-sm" id="btnSaveManagerPermissions"><i class="fa-solid fa-save"></i> حفظ صلاحيات المدير</button>
+                </div>
+            </div>`;
+        const mountEl = mount;
+        mountEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+            cb.addEventListener('change', () => {
+                if (cb.dataset.pm === 'allowedColorKeys') {
+                    perms.allowedColorKeys = MANAGER_COLOR_KEYS.filter(k => {
+                        const c = mountEl.querySelector('input[data-pm="allowedColorKeys"][value="' + k + '"]');
+                        return c && c.checked;
+                    });
+                } else if (cb.dataset.pm in perms) {
+                    perms[cb.dataset.pm] = cb.checked;
+                }
+            });
+        });
+        const saveBtn = mountEl.querySelector('#btnSaveManagerPermissions');
+        if (saveBtn) saveBtn.addEventListener('click', async () => {
+            saveBtn.disabled = true;
+            try {
+                const ref = doc(db, 'tenants', slug, 'settings', 'permissions');
+                await setDoc(ref, perms, { merge: true });
+                managerPermissionsBySlug[slug] = perms;
+                toast('تم حفظ صلاحيات المدير في tenants/' + esc(slug) + '/settings/permissions');
+            } catch (err) {
+                if (isPermissionDeniedError(err)) {
+                    toast('تعذر الكتابة الفعلية: قواعد Firestore لا تسمح بـ tenants/' + esc(slug) + '/settings/permissions حالياً (permission-denied) — القيم محفوظة في الذاكرة فقط.', 'error');
+                } else {
+                    toast('فشل الحفظ: ' + (err && err.message ? err.message : 'خطأ غير معروف'));
+                }
+            } finally { saveBtn.disabled = false; }
+        });
+    }
+
+    // ---------- محرر تصميم المنيو (المرحلة 5A) ----------
+    // adapter يحوّل واجهة db.doc(...).get()/set() المتوقعة في branding-editor.js
+    // إلى دوال Firestore modular المستخدمة هنا (getDoc/setDoc).
+    const brandingDbAdapter = {
+        doc: (...segments) => {
+            const ref = doc(db, ...segments);
+            return {
+                get: () => getDoc(ref),
+                set: (data, opts) => setDoc(ref, data, opts)
+            };
+        },
+        serverTimestamp: () => serverTimestamp()
+    };
+    let brandingEditor = null;
+    let brandingEditorSlug = null;
+    let brandingPreview = null;
+
+    function destroyBrandingPreview() {
+        if (brandingPreview && typeof brandingPreview.destroy === 'function') {
+            try { brandingPreview.destroy(); } catch (_) { /* ignore */ }
+        }
+        brandingPreview = null;
+        const previewMount = $('menuPreviewMount');
+        if (previewMount) previewMount.innerHTML = '';
+    }
+
+    function destroyBrandingEditor() {
+        if (brandingEditor && typeof brandingEditor.destroy === 'function') {
+            try { brandingEditor.destroy(); } catch (_) { /* ignore */ }
+        }
+        brandingEditor = null;
+        brandingEditorSlug = null;
+        destroyBrandingPreview();
+        const mount = $('menuDesignMount');
+        if (mount) mount.innerHTML = '';
+    }
+
+    function ensureBrandingEditor(slug) {
+        const mount = $('menuDesignMount');
+        if (!mount || !slug) return null;
+        // حارس الواجهة: محرر التصميم للـمالك فقط (مدير المطعم يُسجَّل خروجه في onAuthStateChanged أصلاً)
+        if (!canManageBranding(currentUserRecord)) {
+            destroyBrandingEditor();
+            mount.innerHTML = `<div class="panel"><div class="empty-state"><i class="fa-solid fa-lock"></i><p>محرر تصميم المنيو متاح لمالك المنصة فقط.</p></div></div>`;
+            return null;
+        }
+        if (brandingEditor && brandingEditorSlug === slug) return brandingEditor;
+        destroyBrandingEditor();
+        brandingEditorSlug = slug;
+
+        // تهيئة المعاينة المباشرة بجانب المحرر (split view) — منفذ iframe مستقل
+        let preview = null;
+        const previewMount = $('menuPreviewMount');
+        const previewPane = $('menuDesignPreviewPane');
+        if (previewMount) {
+            try {
+                preview = initializeBrandingPreview(previewMount, {
+                    tenantId: slug,
+                    viewUrl: `${publicBase()}/r/index.html`,
+                    panel: previewPane || previewMount,
+                    getDesign: () => (brandingEditor && typeof brandingEditor.getConfig === 'function')
+                        ? brandingEditor.getConfig()
+                        : null
+                });
+                if (preview && typeof preview.setVisible === 'function') preview.setVisible(true);
+                brandingPreview = preview;
+            } catch (previewErr) {
+                preview = null;
+                brandingPreview = null;
+                toast('تعذر تهيئة معاينة التصميم: ' + (previewErr && previewErr.message ? previewErr.message : 'خطأ غير معروف'), 'error');
+            }
+        }
+
+        try {
+            // initialize يقرأ branding/published و branding/draft عبر adapter،
+            // يكتب «حفظ مسودة» إلى branding/draft، و«نشر» إلى published + auditLogs،
+            // ويرسل كل تغيير إلى المعاينة عبر preview.sendDesign.
+            brandingEditor = initializeBrandingEditor(mount, {
+                tenantId: slug,
+                db: brandingDbAdapter,
+                templateRegistry,
+                defaults: DESIGN_DEFAULTS,
+                preview,
+                user: currentUserRecord,
+                role: currentUserRecord ? currentUserRecord.role : undefined,
+                userId: currentUserRecord
+                    ? (currentUserRecord.uid || currentUserRecord.email || 'owner')
+                    : 'owner',
+                toast
+            });
+        } catch (err) {
+            brandingEditor = null;
+            brandingEditorSlug = null;
+            destroyBrandingPreview();
+            toast('تعذر تهيئة محرر التصميم: ' + (err && err.message ? err.message : 'خطأ غير معروف'), 'error');
+            return null;
+        }
+        return brandingEditor;
+    }
+
+    function switchManageTab(name) {
+        if (!MANAGE_TABS.includes(name)) name = 'info';
+        document.querySelectorAll('.manage-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.mtab === name));
+        MANAGE_TABS.forEach(t => {
+            const pane = $('manage-pane-' + t);
+            if (pane) pane.classList.toggle('active', t === name);
+        });
+        if (name === 'design' && currentManageSlug) {
+            ensureBrandingEditor(currentManageSlug);
+            if (brandingPreview && typeof brandingPreview.setVisible === 'function') brandingPreview.setVisible(true);
+        }
+        if (name === 'accounts' && currentManageSlug) loadManageAccounts(currentManageSlug);
+        if (name === 'audit' && currentManageSlug) loadManageAudit(currentManageSlug);
+        if (name === 'permissions' && currentManageSlug) loadManagePermissions(currentManageSlug);
+    }
+
+    document.querySelectorAll('.manage-tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => switchManageTab(btn.dataset.mtab));
+    });
+
+    function renderManageFeatures(slug) {
+        const mount = $('manageFeaturesMount');
+        if (!mount) return;
+        const t = tenantsCache.find(x => x.slug === slug) || {};
+        const overrides = (t.featureOverrides && typeof t.featureOverrides === 'object')
+            ? t.featureOverrides
+            : ((t.features && typeof t.features === 'object') ? t.features : {});
+        const all = listFeatures();
+        const core = all.filter(f => f.category === 'Core');
+        const optional = all.filter(f => f.category === 'Optional');
+        mount.innerHTML = `
+            <div class="panel">
+                <h3><i class="fa-solid fa-puzzle-piece" style="color:var(--gold);"></i> مزايا المطعم — ${esc(t.name || slug)}</h3>
+                <div class="hint" style="margin-bottom:14px;">عرض تمهيدي لحالة المزايا (Core مفعّلة افتراضياً والاختيارية معطّلة افتراضياً) — التعديل والحفظ سيُربطان لاحقاً.</div>
+                <div class="feature-section-title">المزايا الأساسية (Core) <span>${core.length} ميزة</span></div>
+                <div class="feature-grid">${core.map(f => featureCardHtml(f, isFeatureEnabled(f.id, { overrides }))).join('')}</div>
+                <div class="feature-section-title" style="margin-top:22px;">المزايا الاختيارية (Optional) <span>${optional.length} ميزة</span></div>
+                <div class="feature-grid">${optional.map(f => featureCardHtml(f, isFeatureEnabled(f.id, { overrides }))).join('')}</div>
+            </div>`;
+    }
+
+    async function loadManageAccounts(slug) {
+        const mount = $('manageAccountsMount');
+        if (!mount) return;
+        const seq = ++manageAccountsSeq;
+        mount.innerHTML = `<div class="panel"><div class="loading-line">جاري تحميل حسابات المطعم...</div></div>`;
+        try {
+            const snap = await getDocs(query(collection(db, 'users'), where('tenantId', '==', slug)));
+            if (seq !== manageAccountsSeq || currentManageSlug !== slug) return;
+            const users = [];
+            snap.forEach(d => users.push({ uid: d.id, ...d.data() }));
+            users.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
+            const rows = users.map(u => `
+                <div class="account-row">
+                    <div class="account-info">
+                        <div>
+                            <div style="font-weight:800;">${esc(u.name || 'بدون اسم')} ${u.active === false ? '<span class="badge badge-off">معطّل</span>' : ''}</div>
+                            <div class="meta">${esc(u.email || '')}</div>
+                        </div>
+                        <span class="role-badge ${u.role === 'owner' ? 'role-owner' : 'role-manager'}">${u.role === 'owner' ? 'مالك / مطور' : 'مدير مطعم'}</span>
+                    </div>
+                </div>`).join('');
+            mount.innerHTML = `
+                <div class="panel">
+                    <div class="manage-accounts-head">
+                        <h3 style="margin:0;"><i class="fa-solid fa-user-shield" style="color:var(--gold);"></i> الحسابات والصلاحيات</h3>
+                        <button class="btn btn-sm btn-dark" id="btnManageGoAccounts"><i class="fa-solid fa-users-gear"></i> إدارة الحسابات</button>
+                    </div>
+                    <div class="hint" style="margin-bottom:14px;">الحسابات المرتبطة بهذا المطعم (role = manager و tenantId = ${esc(slug)}). إنشاء الحسابات وتعديل صلاحياتها يتم من تبويب «الحسابات» الرئيسي.</div>
+                    ${users.length ? `<div class="accounts-list">${rows}</div>` : `<div class="empty-state"><i class="fa-solid fa-user-slash"></i>لا توجد حسابات مرتبطة بهذا المطعم.</div>`}
+                </div>`;
+            const go = $('btnManageGoAccounts');
+            if (go) go.onclick = () => {
+                switchTab('accounts');
+                const roleSel = $('accRole');
+                const tenantSel = $('accTenant');
+                if (roleSel && tenantSel) {
+                    roleSel.value = 'manager';
+                    tenantSel.parentElement.style.display = 'block';
+                    tenantSel.value = slug;
+                }
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            };
+        } catch (err) {
+            if (seq !== manageAccountsSeq) return;
+            mount.innerHTML = `<div class="panel"><div class="empty-state"><i class="fa-solid fa-lock"></i>تعذر تحميل حسابات المطعم: ${esc(err.message)}</div></div>`;
+        }
+    }
+
+    function auditTimestamp(value) {
+        if (!value) return 0;
+        if (typeof value.toDate === 'function') {
+            try { return value.toDate().getTime(); } catch (_) { return 0; }
+        }
+        if (typeof value === 'number') return value;
+        if (typeof value === 'string') {
+            const t = new Date(value).getTime();
+            return isNaN(t) ? 0 : t;
+        }
+        if (typeof value === 'object' && typeof value.seconds === 'number') {
+            return value.seconds * 1000 + Math.floor((value.nanoseconds || 0) / 1e6);
+        }
+        return 0;
+    }
+
+    function formatAuditDate(value) {
+        const ts = auditTimestamp(value);
+        if (!ts) return '—';
+        try {
+            return new Date(ts).toLocaleString('ar-EG', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        } catch (_) {
+            return new Date(ts).toISOString().slice(0, 16).replace('T', ' ');
+        }
+    }
+
+    async function loadManageAudit(slug) {
+        const mount = $('manageAuditMount');
+        if (!mount) return;
+        const seq = ++manageAuditSeq;
+        mount.innerHTML = `<div class="panel"><div class="loading-line">جاري تحميل سجل التعديلات...</div></div>`;
+        try {
+            const snap = await getDocs(collection(db, 'tenants', slug, 'auditLogs'));
+            if (seq !== manageAuditSeq || currentManageSlug !== slug) return;
+            const logs = [];
+            snap.forEach(d => logs.push({ id: d.id, ...d.data() }));
+            logs.sort((a, b) => auditTimestamp(b.createdAt) - auditTimestamp(a.createdAt));
+            const rows = logs.map(entry => {
+                const action = entry.action || entry.type || 'تعديل';
+                const entity = entry.entity || '';
+                const entityId = entry.entityId || '';
+                const metaBits = [];
+                const actor = entry.actorName || entry.actor || entry.userEmail || entry.by;
+                if (actor) metaBits.push(String(actor));
+                if (entry.createdAt) metaBits.push(formatAuditDate(entry.createdAt));
+                return `<div class="audit-row">
+                    <div>
+                        <div class="audit-action">${esc(String(action))} ${entity ? `<span class="audit-meta">— ${esc(String(entity))}${entityId ? ` / ${esc(String(entityId))}` : ''}</span>` : ''}</div>
+                        ${metaBits.length ? `<div class="audit-meta" style="margin-top:4px;">${esc(metaBits.join(' • '))}</div>` : ''}
+                    </div>
+                </div>`;
+            }).join('');
+            mount.innerHTML = `
+                <div class="panel">
+                    <h3><i class="fa-solid fa-clock-rotate-left" style="color:var(--gold);"></i> سجل التعديلات</h3>
+                    <div class="hint" style="margin-bottom:14px;">يُقرأ من <b dir="ltr">tenants/${esc(slug)}/auditLogs</b> إن وُجدت.</div>
+                    ${logs.length ? `<div class="accounts-list">${rows}</div>` : `<div class="empty-state"><i class="fa-solid fa-clock-rotate-left"></i>لا توجد سجلات تعديلات لهذا المطعم بعد.</div>`}
+                </div>`;
+        } catch (err) {
+            if (seq !== manageAuditSeq) return;
+            const denied = isPermissionDeniedError(err);
+            const body = denied
+                ? `<div class="warn-box" style="display:block;margin-top:0;"><i class="fa-solid fa-lock"></i> لا توجد صلاحية لقراءة سجل التعديلات حالياً (permission-denied) — يتطلب نشر قواعد Firestore التي تسمح بقراءة <b dir="ltr">tenants/${esc(slug)}/auditLogs</b>.</div>`
+                : `<div class="empty-state"><i class="fa-solid fa-clock-rotate-left"></i>لا توجد سجلات تعديلات لهذا المطعم بعد.</div>`;
+            mount.innerHTML = `
+                <div class="panel">
+                    <h3><i class="fa-solid fa-clock-rotate-left" style="color:var(--gold);"></i> سجل التعديلات</h3>
+                    <div class="hint" style="margin-bottom:14px;">يُقرأ من <b dir="ltr">tenants/${esc(slug)}/auditLogs</b> إن وُجدت.</div>
+                    ${body}
+                </div>`;
+        }
+    }
+
     async function openManage(slug) {
+        destroyBrandingEditor();
         currentManageSlug = slug;
         const t = tenantsCache.find(x => x.slug === slug);
         $('manageName').textContent = t?.name || slug;
@@ -875,8 +1650,19 @@
             }
         };
 
-        ['restaurants', 'accounts', 'import', 'migrate'].forEach(x => $('tab-' + x).style.display = 'none');
+        TAB_SECTIONS.forEach(x => {
+            const el = $('tab-' + x);
+            if (el) el.style.display = 'none';
+        });
         $('view-manage').style.display = 'block';
+
+        // إعادة ضبط تبويبات صفحة المطعم وتجهيز لوحاتها
+        manageAccountsSeq++;
+        manageAuditSeq++;
+        $('manageAccountsMount').innerHTML = '';
+        $('manageAuditMount').innerHTML = '';
+        switchManageTab('info');
+        renderManageFeatures(slug);
 
         createTenantInfoEditor($('tenantInfoMount'), {
             db, tenantSlug: slug, canEditStatus: true,
@@ -888,13 +1674,10 @@
             tenantCurrency: t?.currency || '₪',
             onDirty: () => { loadTenants(); const _pf = document.getElementById('previewFrame'); if (_pf && _pf.src) _pf.src = link + '?_=' + Date.now(); }
         });
+        ensureBrandingEditor(slug);
     }
 
     $('btnBackToList').addEventListener('click', () => {
-        $('view-manage').style.display = 'none';
-        // تفريغ المحررات قبل العودة
-        $('tenantInfoMount').innerHTML = '';
-        $('menuMount').innerHTML = '';
         switchTab('restaurants');
     });
 

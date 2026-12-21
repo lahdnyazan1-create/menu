@@ -188,6 +188,38 @@
                 <div class="qr-wrap"><canvas id="qrCanvas"></canvas></div>
             </div>
 
+            <!-- حالة المنيو، القالب، آخر تعديل، حالة المنتجات -->
+            <div class="panel" id="managerStatsPanel">
+                <h3><i class="fa-solid fa-chart-column" style="color:var(--gold);"></i> حالة المنيو والتصميم</h3>
+                <div style="display:flex;flex-wrap:wrap;gap:12px;">
+                    <div class="panel" style="flex:1;min-width:180px;margin-bottom:0;">
+                        <div class="sub">حالة المنيو</div>
+                        <b id="mgrMenuStatus">—</b>
+                    </div>
+                    <div class="panel" style="flex:1;min-width:180px;margin-bottom:0;">
+                        <div class="sub">القالب الحالي</div>
+                        <b id="mgrTemplateName">—</b>
+                        <span id="mgrTemplateBadge" class="hint"></span>
+                    </div>
+                    <div class="panel" style="flex:1;min-width:180px;margin-bottom:0;">
+                        <div class="sub">آخر تعديل</div>
+                        <b id="mgrModifiedAt">—</b>
+                        <span id="mgrModifiedBy" class="hint"></span>
+                    </div>
+                    <div class="panel" style="flex:1;min-width:180px;margin-bottom:0;">
+                        <div class="sub">المنتجات</div>
+                        <b id="mgrProductsActive">—</b> نشط /
+                        <b id="mgrProductsHidden">—</b> مخفي
+                    </div>
+                </div>
+                <div class="link-actions" style="margin-top:14px;">
+                    <button class="btn btn-gold btn-sm" id="btnDesignCustomization"><i class="fa-solid fa-wand-magic-sparkles"></i> تخصيص التصميم</button>
+                    <button class="btn btn-ghost btn-sm" id="btnManageProducts"><i class="fa-solid fa-list"></i> إدارة المنتجات</button>
+                </div>
+            </div>
+            <div id="brandingEditorMount"></div>
+            <div id="brandingPreviewMount"></div>
+
             <!-- بيانات المطعم -->
             <div id="tenantInfoMount"></div>
 
@@ -225,6 +257,9 @@
     import { firebaseConfig } from "../js/firebase-config.js?v=2";
     import { toast, copyText, esc, renderQr, downloadProductsCsv } from "../js/ui-utils.js?v=2";
     import { createMenuEditor, createTenantInfoEditor, loadMenuFromDb } from "../js/tenant-editor.js?v=2";
+    import { initialize as initBrandingEditor, TEMPLATE_LABELS } from "../js/branding/branding-editor.js";
+    import { initialize as initBrandingPreview } from "../js/branding/branding-preview.js";
+    import { listTemplates } from "../js/templates/template-registry.js";
 
     const app = initializeApp(firebaseConfig);
     const auth = getAuth(app);
@@ -237,6 +272,110 @@
         const el = $('loginErr');
         el.textContent = msg;
         el.style.display = 'block';
+    }
+
+    // ---------- لوحة مدير المطعم: حالة المنيو/القالب/آخر تعديل/حالة المنتجات ----------
+    const MANAGER_DEFAULT_PERMISSIONS = {
+        allowTemplateSelection: false,
+        allowedColorKeys: ['primary', 'secondary'],
+        allowCoverUpload: true,
+        allowLogoUpload: true,
+        allowVisibilityToggle: true
+    };
+
+    async function loadTenantPermissions(db, tenantId) {
+        try {
+            const snap = await getDoc(doc(db, "tenants", tenantId, "settings", "permissions"));
+            if (snap.exists() && snap.data()) return snap.data();
+        } catch (_) { /* permission-denied أو غير متاح — نستخدم الافتراضي */ }
+        return null;
+    }
+
+    async function readPublishedDesign(db, tenantId) {
+        try {
+            const snap = await getDoc(doc(db, "tenants", tenantId, "branding", "published"));
+            if (snap.exists() && snap.data()) return snap.data();
+        } catch (_) { /* permission-denied أو غير متاح */ }
+        return null;
+    }
+
+    function formatTs(value) {
+        if (!value) return '—';
+        try {
+            const d = new Date(value);
+            if (isNaN(d.getTime())) return String(value);
+            return d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        } catch (_) { return String(value); }
+    }
+
+    async function renderManagerStats(t, db) {
+        const statusEl = $('mgrMenuStatus');
+        if (statusEl) statusEl.textContent = t.active === false ? 'متوقف' : 'نشط';
+        const design = await readPublishedDesign(db, t.slug);
+        let templateId = (design && design.templateId) ? design.templateId : 'legacy';
+        const nameEl = $('mgrTemplateName');
+        if (nameEl) nameEl.textContent = TEMPLATE_LABELS[templateId] || templateId;
+        const badgeEl = $('mgrTemplateBadge');
+        if (badgeEl) badgeEl.textContent = `القالب: ${templateId}`;
+        const modEl = $('mgrModifiedAt');
+        if (modEl) {
+            const ts = (design && (design.updatedAt || design.createdAt)) || t.updatedAt || t.createdAt;
+            modEl.textContent = formatTs(ts);
+        }
+        const byEl = $('mgrModifiedBy');
+        if (byEl) {
+            const by = design ? (design.by || null) : null;
+            byEl.textContent = by ? `بواسطة: ${by}` : 'بواسطة: النظام';
+        }
+        try {
+            const { products } = await loadMenuFromDb(db, t.slug);
+            const activeCount = products.filter(p => p.active !== false).length;
+            const hiddenCount = products.filter(p => p.active === false).length;
+            const actEl = $('mgrProductsActive');
+            const hidEl = $('mgrProductsHidden');
+            if (actEl) actEl.textContent = String(activeCount);
+            if (hidEl) hidEl.textContent = String(hiddenCount);
+        } catch (_) { /* المنتجات غير متاحة حالياً */ }
+    }
+
+    async function initManagerDesignEditor(user) {
+        const container = $('brandingEditorMount');
+        if (!container) return;
+        try {
+            const tenantId = (user && user.tenantId) || null;
+            if (!tenantId) return;
+            const isManager = user.role === 'manager';
+            const permissions = isManager ? (await loadTenantPermissions(db, tenantId)) || { ...MANAGER_DEFAULT_PERMISSIONS } : undefined;
+            // لوحة المعاينة المباشرة
+            const previewContainer = $('brandingPreviewMount');
+            let preview = null;
+            if (previewContainer) {
+                preview = initBrandingPreview(previewContainer, { tenantId, viewUrl: '/r/index.html' });
+            }
+            const editorOptions = {
+                tenantId,
+                db,
+                templateRegistry: listTemplates(),
+                scope: isManager ? 'manager' : 'owner',
+                permissions: isManager ? permissions : undefined,
+                user: isManager ? { role: 'manager', active: true } : undefined,
+                userId: (user && user.uid) || undefined,
+                preview: preview
+            };
+            const editor = initBrandingEditor(container, editorOptions);
+            if (typeof editor.ready?.then === 'function') {
+                editor.ready.then(() => { if (typeof editor.showPreview === 'function') editor.showPreview(); }).catch(() => {});
+            }
+        } catch (err) {
+            console.warn('تعذر تهيئة محرر التصميم للمدير:', err);
+        }
+    }
+
+    function bindManagerExtraButtons() {
+        const designBtn = $('btnDesignCustomization');
+        if (designBtn) designBtn.addEventListener('click', () => { const c = $('brandingEditorMount'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+        const menuBtn = $('btnManageProducts');
+        if (menuBtn) menuBtn.addEventListener('click', () => { const m = $('menuMount'); if (m) m.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
     }
 
     onAuthStateChanged(auth, async (user) => {
@@ -312,10 +451,16 @@
             createMenuEditor($('menuMount'), {
                 db, tenantSlug: tenantId, tenantCurrency: t.currency || '₪'
             });
+
+            // حالة المنيو/القالب/آخر تعديل/حالة المنتجات + محرر التصميم بنفس مسار الأدمن
+            renderManagerStats(t, db).catch(() => {});
+            initManagerDesignEditor({ role: u.role, tenantId, uid: user.uid }).catch(() => {});
         } catch (err) {
             showLoginError('تعذر التحقق من الحساب: ' + err.message);
         }
     });
+
+    bindManagerExtraButtons();
 
     $('btnLogin').addEventListener('click', async () => {
         $('loginErr').style.display = 'none';

@@ -19,6 +19,8 @@
 8. [ترحيل بيانات الموقع القديم](#8-ترحيل-بيانات-الموقع-القديم)
 9. [بنية قاعدة البيانات وقواعد الأمان](#9-بنية-قاعدة-البيانات-وقواعد-الأمان)
 10. [أسئلة شائعة](#10-أسئلة-شائعة)
+11. [سجل التنظيف](#11-سجل-التنظيف-ديسمبر-2026)
+12. [محرر التصميم](#12-محرر-التصميم-design-editor)
 
 ---
 
@@ -35,19 +37,36 @@
 ملفات الكود:
 
 ```
-index.html          الصفحة الرئيسية
-404.html            صفحة الخطأ
-r/index.html        صفحة المنيو العامة (تعمل لكل المطاعم عبر rewrite)
-admin/index.html    لوحة المطور
-manager/index.html  لوحة مدير المطعم
-setup/index.html    الإعداد الأول
-js/firebase-config.js    إعدادات Firebase (عدلها هنا فقط)
-js/ui-utils.js           أدوات مشتركة (تنبيهات، نسخ، QR)
-js/tenant-editor.js      نماذج بيانات المطعم + محرر الأقسام والأصناف + الاستيراد/التصدير
-firestore.rules     قواعد أمان Firestore (multi-tenant)
-firebase.json       إعدادات Hosting + قواعد Firestore
-examples/           ملفات JSON جاهزة للاستيراد (قالب فارغ + مثال كامل)
-_legacy-backup/     نسخة احتياطية من الموقع قبل التحول إلى SaaS (لا تُنشر)
+.
+├── index.html              الصفحة الرئيسية (تعريف بالمنصة)
+├── 404.html                صفحة الخطأ
+├── r/
+│   ├── index.html          صفحة المنيو العامة (rewrite لكل /r/**)
+│   ├── manifest.json       إعداد PWA
+│   ├── sw.js               Service Worker (عمل دون اتصال)
+│   └── icon.svg            أيقونة التطبيق
+├── admin/index.html        لوحة المطور
+├── manager/index.html      لوحة مدير المطعم
+├── setup/index.html        الإعداد الأول (يُقفل بعد أول استخدام)
+├── js/
+│   ├── firebase-config.js  إعدادات Firebase (عدّلها هنا فقط)
+│   ├── ui-utils.js         أدوات مشتركة (تنبيهات، نسخ، QR، CSV)
+│   ├── tenant-editor.js    نماذج بيانات المطعم + محرر الأقسام والأصناف + الاستيراد/التصدير
+│   ├── ripple.js           تأثير Ripple على الأزرار
+│   ├── templates/          سجل القوالب (legacy/coffee-house/luxury/dessert)، المخطط والتحقق، محمّل التصميم
+│   ├── branding/           محرر التصميم (branding-editor.js)، المعاينة المباشرة (branding-preview.js)، خدمة الهوية
+│   ├── admin/              مكتبة القوالب (template-manager.js)
+│   └── features/           سجل المزايا (features)
+├── firestore.rules         قواعد أمان Firestore (multi-tenant)
+├── storage.rules           قواعد أمان Cloud Storage
+├── firebase.json           إعدادات Hosting + القواعد + Rewrites
+├── firestore.indexes.json  فهارس Firestore (فارغة حالياً)
+├── .firebaserc             مشروع Firebase الافتراضي
+├── docs/
+│   ├── CURRENT_STATE.md    توثيق نقطة البداية الحالية (المعمارية، البيانات، CSS، الاختبارات)
+│   ├── PHASE5_MANUAL_TEST.md  اختبار يدوي للمرحلة 5C (التدفق الكامل والأمان)
+│   └── PLANNED_RULES.md    القواعد المقترحة لمسارات القوالب والهوية (غير منشورة بعد)
+└── README.md
 ```
 
 ---
@@ -158,13 +177,9 @@ firebase deploy                  # ينشر الاستضافة + قواعد Fire
 
 ## 6) أمثلة JSON جاهزة
 
-في مجلد `examples/`:
+القالب الجاهز متاح من زر **«تحميل القالب الجاهز»** داخل تبويب **استيراد مطعم (JSON)** في لوحة `/admin` (ينزّل ملف `restaurant-template.json` جاهزاً للتعديل والاستيراد).
 
-- **`examples/restaurant-template.json`** — قالب فارغ بتعليقات عبر قيم توضيحية.
-- **`examples/example-full.json`** — مطعم كامل (3 أقسام، 10 أصناف، أحجام وإضافات وسوشيال).
-- **`examples/example-coffee-shop.json`** — كافيه صغير (قسمان، 5 أصناف).
-
-حمّل أي مثال، عدّله، واستورده من تبويب **استيراد مطعم (JSON)**. نفس المحتوى متاح أيضاً بزر **«تحميل القالب الجاهز»** داخل اللوحة.
+> ملاحظة: مجلد `examples/` المذكور في إصدارات سابقة من التوثيق غير موجود حالياً في المستودع؛ استخدم زر تحميل القالب أو الأمثلة الموضحة في القسم 5.
 
 ---
 
@@ -237,7 +252,114 @@ config/bootstrap                  علامة قفل الإعداد الأول
 
 ---
 
+## 11) سجل التنظيف (ديسمبر 2026)
+
+تمت مراجعة كل ملف في المستودع والتأكد من عدم وجود أي استدعاء له قبل الحذف (لا صفحات HTML ولا سكربتات JS ولا ملفات إعداد تشير إليها):
+
+| الملف المحذوف | السبب |
+|---|---|
+| `admin/index.html.bak` | نسخة احتياطية قديمة من لوحة المطور، مستبدلة بالكامل بـ `admin/index.html` |
+| `admin/index.html.bak4` | نسخة احتياطية أقدم من لوحة المطور |
+| `manager/index.html.bak4` | نسخة احتياطية قديمة من لوحة المدير (الفارق الوحيد روابط `?v=2`) |
+| `admin.html` | صفحة إشراف قديمة مستقلة غير مرتبطة بأي صفحة (مستبدلة بـ `admin/index.html`)، وكانت مستثناة أصلاً من النشر |
+| `.firebase/hosting..cache` | كاش نشر محلي تلقائي من Firebase CLI (يُعاد توليده عند كل نشر) |
+| `dj.py` | أداة تطوير لتوليد أرشيف السياق، غير مستخدمة من التطبيق (حُذفت بقرار المالك) |
+| `project_context.txt` | أرشيف نصي مولّد (4.1MB) يحتوي لقطات قديمة فقط، غير منشور (حُذف بقرار المالك) |
+| `run-tests.mjs` | اختبارات تطويرية غير مستدعاة من التطبيق وكانت معطلة لغياب `examples/` (حُذفت بقرار المالك) |
+
+كما أضيف `.firebase/` و `*.bak*` إلى `.gitignore` لمنع عودتها مستقبلاً.
+
+ملاحظات بعد التنظيف:
+- مجلدات `examples/` و `_legacy-backup/` المذكورة في `firebase.json` غير موجودة حالياً (تبقى في قائمة الاستثناء كإجراء وقائي). القالب الجاهز للاستيراد متاح من زر «تحميل القالب الجاهز» داخل `/admin`.
+
+---
+
+## 12) محرر التصميم (Design Editor)
+
+محرر التصميم متاح من **`/admin` ← إدارة المطعم ← تبويب «تصميم المنيو»**، وهو **لمالك المنصة فقط** (`role: owner` وحساب نشط `active !== false`). مدير المطعم لا يستطيع فتح `/admin` أصلاً، ولا يمكنه فتح المحرر حتى عبر استدعاء وحدته مباشرة.
+
+### 12.1 ماذا يمكن تعديله؟
+- **القالب (`templateId`)** من القوالب المسجلة: `legacy`، `coffee-house`، `luxury`، `dessert` — تغيير القالب يعيد تعبئة كل القيم من تعريف القالب في السجل.
+- **الألوان (7 hex):** `theme.primary`, `secondary`, `background`, `backgroundSoft`, `surface`, `text`, `muted`.
+- **الخطوط:** العائلة من قائمة مسموحة (`Cairo`, `Tajawal`, `Almarai`, `Noto Kufi Arabic`, `Changa`, `system-ui`) وأوزان 100–900.
+- **تخطيط الصفحة (5 enums):** `headerStyle`, `categoriesStyle`, `productsStyle`, `productCardStyle`, `cartStyle` (قيم whitelist فقط).
+- **الأبعاد:** `layout.header.height` (120–600px)، `layout.header.top` (0–240px)، `layout.products.maxWidth` (320–1200px)، `layout.productCard.radius`، `layout.productCard.shadow`، `layout.cart.bottom`، `layout.cart.radius`.
+- **الظهور:** `visibility.showOffers`, `showSocialLinks`, `showRestaurantInfo` (تُرسل ضمن التصميم وتُطبَّق في `r/index.html` عبر `applyVisibility`: `showOffers=false` يخفي `#menuGrid`، `showSocialLinks=false` يخفي `#socialSection`، `showRestaurantInfo=false` يخفي `#infoModal` وزر المعلومات في الترويسة).
+- زر **«إعادة الإعدادات الافتراضية»** يعيد قيم **القالب المختار حالياً** من السجل (وليس ثوابت عامة).
+
+### 12.2 كيف يُقرأ التصميم في المحرر؟
+- عند فتح التبويب يقرأ المحرر `tenants/{slug}/branding/published` ثم `tenants/{slug}/branding/draft`، ويبدأ من قالب السجل ثم يدمج `published` ثم `draft` (المسودة لها الأولوية).
+- عند اختلاف قالب `draft` عن `published` تُعتمد قيم `draft` والقالب الجديد دون دمج قيم `published` من قالب آخر.
+- لا توجد مستندات بعد → يعرض قيم القالب الافتراضي (`legacy`).
+- عند رفض القراءة (`permission-denied` بسبب القواعد الحالية) تُعرض قيم القالب مع تنبيه لطيف دون استثناءات.
+
+### 12.3 المعاينة المباشرة (Split View)
+- بجانب المحرر تظهر لوحة معاينة مباشرة عبر iframe على:
+  `/r/index.html?tenant={slug}&preview=1`
+- **المعاينة لا تقرأ `branding/published` ولا `branding/draft`**؛ تُطبّق القيم الافتراضية ثم تستقبل التصميم من المحرر عبر `postMessage`:
+  | الرسالة | الاتجاه | الحمولة | متى؟ |
+  |---|---|---|---|
+  | `ready` | المعاينة → الأب | `{ type: 'ready' }` | عند جاهزية المعاينة (وضع preview فقط) ليرسل الأب التصميم الحالي |
+  | `design-update` | الأب → المعاينة | `{ type: 'design-update', design }` | عند كل تغيير في المحرر، وعند التحميل الأولي، وزر «معاينة»، وبعد `ready` |
+- أي تغيير في أي حقل (لون، قالب، خط، enum، بُعد، ظهور) يحدّث المعاينة **فوراً** دون حفظ (`applyDesignVariables` + `applyTemplateLayout` مع CSS القالب).
+- أزرار حجم المعاينة: **هاتف 375px / لوحي 768px / كمبيوتر 1280px**، مع إخفاء/إظهار اللوحة من زر «معاينة» أو زر الإخفاء داخل رأس المعاينة.
+- في الوضع الطبيعي (بدون `preview`) لا تُرسل `ready` ولا تُستمع رسائل `design-update`.
+
+### 12.4 حفظ المسودة والنشر
+| الإجراء | ما يكتبه | المسار | ملاحظات |
+|---|---|---|---|
+| **حفظ مسودة** | حقول التصميم + `updatedAt` | `tenants/{slug}/branding/draft` فقط | `{ merge: true }`؛ لا يكتب `published` ولا `auditLogs` |
+| **نشر** | حقول التصميم + `createdAt` + `by` | `tenants/{slug}/branding/published` | `{ merge: true }`؛ لا يكتب `draft` |
+| **نشر (سجل)** | `action: 'publish-design'`, `before`, `after`, `userId`, `timestamp` | `tenants/{slug}/auditLogs/{auditId}` | يُكتب بعد نجاح `published`؛ فشله يعرض تحذير «تم النشر لكن تعذر السجل» |
+
+- إعادة تحميل الصفحة بعد «حفظ مسودة» تُظهر المسودة في المحرر والمعاينة (المصدر «مسودة محفوظة»).
+- أي تعديل غير محفوظ يظهر في المعاينة فقط، **ولا يؤثر إطلاقاً على `branding/published` ولا على المنيو العام `/r/{slug}`**.
+- بعد «نشر»، يفتح `/r/{slug}` (أو `/r/index.html?tenant={slug}` بدون preview) التصميم المنشور الجديد مباشرة.
+- الوضع الطبيعي في `r/index.html` يقرأ **`branding/published` فقط** (عبر adapter يحوّل `doc/getDoc` إلى واجهة `readBranding`)، ويدمج القالب مع تخصيص المطعم ثم يطبّق المتغيرات وكلاسات التخطيط؛ **لا يقرأ `draft`**.
+- `?preview=draft` مدعوم أيضاً في `r/index.html` بنفس بروتوكول المعاينة (بدون قراءة Firestore للتصميم).
+- رسالة خطأ واضحة عند `permission-denied` أو فشل التحقق، مع بقاء التغييرات ومؤشر «غير محفوظ» عند فشل الحفظ/النشر.
+
+### 12.5 الأمان والصلاحيات
+- **الواجهة:** `/admin` يرفض أي حساب ليس مالكاً نشطاً ويسجّل خروجه؛ `ensureBrandingEditor` يمنع تهيئة المحرر/المعاينة ويعرض رسالة قفل؛ `initialize` في المحرر يعيد `accessDenied: true` دون أي قراءة/كتابة/معاينة.
+- **النشر (`publishDesign`):**
+  - يرفض `role`/`user` غير المالك النشط بكود `forbidden`.
+  - يرفض `userId` المفقود/الفارغ/غير النصي/الأطول من 200/ذي محارف تحكم بكود `invalid-user-id`.
+  - كل الحراس يعملون **قبل** أي قراءة أو كتابة إلى `published` أو `auditLogs`.
+- **الضامن النهائي:** قواعد Firestore المنشورة (`docs/PLANNED_RULES.md`) هي الضامن الحقيقي، وتمنع كتابة `published` و`auditLogs` من مدير المطعم وتجعل السجل إنشاءً فقط. حراسات العميل دفاع في العمق ولا تكفي وحدها.
+- **`firestore.rules` لم يُعدّل** في المراحل 5A/5B/5C ولا يسمح بعد بمسارات `branding/*` و`auditLogs`؛ لذلك النشر الفعلي يتطلب نشر القواعد المقترحة أو Firestore Emulator. بدون ذلك يظهر `permission-denied` برسالة لطيفة (نتيجة متوقعة).
+- الملفات الممنوعة (`manager/index.html`، `firestore.rules`، `storage.rules`، `js/tenant-editor.js`، `js/ui-utils.js`، `js/firebase-config.js`) لم تُلمس.
+
+### 12.6 الاختبارات
+```bash
+node --check js/branding/branding-editor.js
+node --check js/branding/branding-preview.js
+node js/templates/self-check.mjs   # 62 ناجح، 0 فاشل
+node js/branding/self-check.mjs    # 121 ناجح، 0 فاشل
+node js/admin/self-check.mjs       # 112 ناجح، 0 فاشل
+node js/manager/self-check.mjs    # 28 ناجح، 0 فاشل (12 بنداً قبول)
+```
+- اختبار Chrome Headless للمعاينة المباشرة: 19/19.
+- اختبار Chrome Headless لتكامل الأدمن (5B): 13/13.
+- اختبار Chrome Headless للتدفق الكامل والأمان (5C): 18/18 (يشمل إعادة تحميل المسودة، نشر published + auditLogs، `r/index.html` الطبيعي، والمنع لمدير المطعم/`userId` غير الصالح).
+- خطوات الاختبار اليدوي التفصيلية: [`docs/PHASE5_MANUAL_TEST.md`](docs/PHASE5_MANUAL_TEST.md).
+- التوثيق المرجعي الكامل: [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md) (القسم 12).
+
+---
+
+## 13) المرحلة 6 — تمكين مدير المطاعم وفق الصلاحيات
+
+- **FIX 1:** `?template=<id>` بدون `preview=1` يُحمَّل القالب الخام مع `DESIGN_DEFAULTS` ويُظهر تنبيه «معاينة قابل خام».
+- **FIX 2:** `applyVisibility` في `r/index.html` يطبّق `showOffers` / `showSocialLinks` / `showRestaurantInfo`.
+- **FIX 3:** `r/index.html` تُتجاهل رسائل `postMessage` من origin مختلف.
+- **branding-editor.js:** دعم `scope: 'manager'` مع `permissions` — منع اختيار القالب عند `allowTemplateSelection=false`، تعديل ألوان فقط ضمن `allowedColorKeys`، إخفاء الخطوط/التخطيط/الأبعاد، وتبديل الظهور فقط عند `allowVisibilityToggle=true`. المدير النشط (`role:'manager'`, `active !== false`) مسموح له بنشر التصميم مع `userId` صحيح.
+- **manager/index.html:** لوحة المدير تضيف بطاقات (حالة المنيو، القالب الحالي، آخر تعديل، حالة المنتجات) وأزرار «تخصيص التصميم» (محرر بـ `scope: 'manager'`) و«إدارة المنتجات».
+- **admin/index.html:** تبويب «صلاحيات المدير» (manage tab `permissions`) مع `allowTemplateSelection`, `allowedColorKeys`, `allowCoverUpload`, `allowLogoUpload`, `allowVisibilityToggle`؛ القراءة من `tenants/{tenantId}/settings/permissions` والحفظ في الذاكرة أولاً.
+- **الوحدات:** `node js/templates/self-check.mjs` (62), `node js/branding/self-check.mjs` (121), `node js/admin/self-check.mjs` (112), `node js/manager/self-check.mjs` (12 بنداً قبول).
+- التوثيق: [`docs/PERMISSIONS.md`](docs/PERMISSIONS.md) §5، [`docs/PLANNED_RULES.md`](docs/PLANNED_RULES.md) §6، القسم 12.7 في [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md).
+
+---
+
 ## الترخيص والاستخدام
 
-المنصة من تطوير Yazan — Lamsa NFC Project. ملفات `_legacy-backup/` و `examples/` و `venv/` غير مضمنة في النشر (مستثناة في `firebase.json`).
+المنصة من تطوير Yazan — Lamsa NFC Project. المجلدات المؤقتة والاحتياطية (مثل `_legacy-backup/` و `examples/` و `venv/`) غير مضمنة في النشر إن وُجدت (مستثناة في `firebase.json`).
 # menu

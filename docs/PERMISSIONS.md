@@ -1,0 +1,91 @@
+# مصفوفة الصلاحيات — القوالب والهوية (PERMISSIONS)
+
+> **المصدر:** PRD الأصلي لمشروع Lamsa Menu — طبقة القوالب والهوية (المرحلة 4).
+> **الرموز:** ✅ = مسموح | ❌ = ممنوع (يُرفض على مستوى الواجهة والصلاحيات).
+> **النطاق:** هذه المصفوفة تعكس الفصل بين **مالك المنصة** (لوحة `/admin`) و**مدير المطعم** (لوحة `/manager`)؛ لا يمنح أي دور مدير مطعم صلاحيات على مستوى المنصة.
+
+## 1) الجدول الرسمي
+
+| الوظيفة | مالك المنصة | مدير المطعم |
+|---|:---:|:---:|
+| إنشاء قالب | ✅ | ❌ |
+| تعديل قالب رسمي | ✅ | ❌ |
+| حذف قالب | ✅ | ❌ |
+| اختيار قالب للمطعم | ✅ | ❌ |
+| تغيير ألوان المطعم | ✅ | ✅ (ضمن حدود القالب المسموح) |
+| تغيير شعار المطعم | ✅ | ✅ |
+| تعديل خيارات التصميم المسموحة | ✅ | ❌ |
+| تعديل كود القالب (CSS/HTML) | ✅ | ❌ |
+| تخصيص قالب حصري لمطعم | ✅ | ❌ |
+
+## 2) شرح مختصر لكل بند
+
+- **إنشاء قالب:** استنساخ هيكلي من قالب موجود (`coffee-house` / `luxury` / `dessert` / `legacy`) عبر مكتبة القوالب في `/admin` ← تبويب «القوالب». متاح للمالك فقط.
+- **تعديل قالب رسمي:** تغيير الاسم/التصنيف/الحالة/قيم `layoutEnums` أو `style` لقالب مسجل. متاح للمالك فقط.
+- **حذف قالب:** إزالة/تعطيل قالب من مكتبة المنصة. متاح للمالك فقط (في واجهة المرحلة 4 الإجراء المتاح هو **تعطيل/تفعيل**؛ الحذف النهائي محجوز للمالك).
+- **اختيار قالب للمطعم:** إسناد `templateId` + `templateVersion` للمطعم في `tenants/{tenantId}/branding/published`. يقوم به المالك من لوحة المنصة؛ مدير المطعم لا يستطيع تغيير القالب.
+- **تغيير ألوان المطعم:** مدير المطعم يستطيع تخصيص ألوان مطعمه (theme) ضمن الخيارات التي يسمح بها القالب المسند؛ المالك يستطيع ذلك لأي مطعم.
+- **تغيير شعار المطعم:** ضمن بيانات الهوية للمطعم (`logo`) — متاح للمالك ولمدير مطعمه.
+- **تعديل خيارات التصميم المسموحة:** تحديد الخيارات/الأنماط التي يُسمح لمدير المطعم بتعديلها (مثل الأنماط المسموحة من `layoutEnums`) — للمالك فقط.
+- **تعديل كود القالب (CSS/HTML):** تعديل حقل `style` أو أي كود عرض للقالب — للمالك فقط، وممنوع على مدير المطعم.
+- **تخصيص قالب حصري لمطعم:** إنشاء/إسناد قالب خاص بمطعم واحد (White-label) — للمالك فقط.
+
+## 3) أين تُفرض هذه الصلاحيات في الكود؟
+
+| الطبقة | الملف / الآلية | الحالة في المرحلة 4 |
+|---|---|---|
+| تسجيل الدخول للوحة الأدمن | `admin/index.html` — `onAuthStateChanged` يشترط `role === 'owner' && active !== false` وإلا يُسجَّل الخروج | مفعّل |
+| إخفاء تبويب القوالب | `admin/index.html` — `canManageTemplates(currentUserRecord)` يخفي زر «القوالب» لغير المالك | مفعّل |
+| وحدة إدارة القوالب | `js/admin/template-manager.js` — `canManageTemplates(user)` يحرس `loadTemplateLibrary` وكل إجراءات DOM (`handleAction`) | مفعّل |
+| قراءة القوالب السحابية | `readTemplates` (قراءة فقط) + `saveTemplate` / `publishTemplateVersion` (جاهزتان هيكلياً، غير مستدعيتين للكتابة) | جاهز هيكلياً |
+| قواعد Firestore | `docs/PLANNED_RULES.md` — كتابة `platform/templates` و`platform/templateVersions` للمالك فقط (لم تُنشر بعد) | مقترح — يتطلب نشر القواعد لاحقاً |
+| مسار الهوية للمطعم | `tenants/{tenantId}/branding/published` يحتوي `templateId` + `templateVersion` (يُقرأ في `r/index.html`) | مفعّل للقراءة، والكتابة لاحقاً |
+
+## 4) ملاحظات أمنية
+
+- مدير المطعم **لا يصل إطلاقاً** إلى:
+  - `platform/templates/{templateId}`
+  - `platform/templateVersions/{versionId}`
+  - تبويب «القوالب» في لوحة الأدمن
+- أي محاولة لفتح `/admin` بحساب `manager` تُرفض من شاشة الدخول (تسجيل خروج فوري + رسالة «هذا الحساب لا يملك صلاحيات المالك»).
+- حتى لو عُدّل DOM يدوياً واستُدعي إجراء من مكتبة القوالب، فإن `handleAction` يعيد فحص `canManageTemplates` ويرفض التنفيذ.
+- صلاحيات الكتابة السحابية النهائية تعتمد على نشر قواعد Firestore المقترحة في `docs/PLANNED_RULES.md`؛ `firestore.rules` لم تُعدَّل في هذه المرحلة.
+
+## 5) صلاحيات مدير المطاعف (المرحلة 6) — `tenants/{tenantId}/settings/permissions`
+
+> **ملاحظة سياسة المرحلة 4:** القراءة من هذا المسار متاحة (owner + manager بنفس tenant) لكن الكتابة الفعلية تحتاج نشر قواعد Firestore المقترحة. قبل النشر تُحفظ القيم في الذاكرة (دوال القراءة/الحفظ في الواجهة) ولا يوجد تأثير فعلي على Firestore.
+
+### 5.1 البيانات
+
+| الحقل | النوع | القيمة الافتراضية | الوصف |
+|---|---|---|---|
+| `allowTemplateSelection` | bool | `false` | هل يسمح للمدير اختيار القالب (templateId) في محرر التصميم |
+| `allowedColorKeys` | array | `['primary', 'secondary']` | المفاتيح المسموحة لتعديل الألوان (`theme.*` من `THEME_KEYS`) |
+| `allowCoverUpload` | bool | `true` | هل يسمح برفع/تعديل صورة الغلاف (`headerImage`) |
+| `allowLogoUpload` | bool | `true` | هل يسمح برفع/تعديل الشعار (`logo`) |
+| `allowVisibilityToggle` | bool | `true` | هل يسمح بتبديل toggles الظهور (`visibility.*`) |
+
+### 5.2 ما يستطيع المدير رؤيته/تعديله بحسب permissions
+
+| permission | رؤية/تعديل | ملاحظات |
+|---|---|---|
+| `allowTemplateSelection = false` | ❌ اختيار القالب مخفي ومعطل (`templateId` غير قابل للتغيير) | القالب الحالي يُعرض فقط |
+| `allowTemplateSelection = true` | ✅ اختيار القالب (مع تحميل قيم القالب المختار) | يتطلب `allowTemplateSelection === true` |
+| `allowedColorKeys = ['primary']` | ✅ `theme.primary` فقط؛ بقية الألوان مخفية | القائمة مسموحة من `THEME_KEYS` |
+| `allowCoverUpload = false` | ❌ حقل `headerImage` مخفي/معطل | صورة الغلاف |
+| `allowLogoUpload = false` | ❌ حقل `logo` مخفي/معطل | الشعار |
+| `allowVisibilityToggle = false` | ❌ toggles الظهور (`showOffers`, `showSocialLinks`, `showRestaurantInfo`) مخفاة | |
+| `allowVisibilityToggle = true` | ✅ تبديل toggles الظهور | |
+
+### 5.3 ما لا يراه/يعدّله المدير إطلاقاً (بغض النظر عن permissions)
+
+- enums التخطيط (`headerStyle`, `categoriesStyle`, `productsStyle`, `productCardStyle`, `cartStyle`)
+- أبعاد التخطيط (`layout.header.height/top`, `layout.products.maxWidth`, `layout.productCard.radius/shadow`, `layout.cart.bottom/radius`)
+- الخطوط والأوزان (`typography.fontFamily`, `headingWeight`, `bodyWeight`)
+- أدوات المنصة في محرّف التصميم (مكتبة القوالب، الحسابات العامة)
+
+## 6) مسار `tenants/{tenantId}/settings/permissions`
+
+- **القراءة:** `owner` و`manager` بنفس `tenantId` (من تبويب صلاحيات المدير في لوحة الأدمن).
+- **الكتابة:** `owner` فقط.
+- **التحقق:** كل الحقول يجب أن تكون booleans (`allowTemplateSelection`, `allowCoverUpload`, `allowLogoUpload`, `allowVisibilityToggle`) و`allowedColorKeys` مصفوفة من قائمة معروفة: `primary`, `secondary`, `background`, `backgroundSoft`, `surface`, `text`, `muted`.
