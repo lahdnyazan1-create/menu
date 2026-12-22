@@ -65,10 +65,23 @@ jobs:
 
       - name: Deploy
         run: |
+          status=0
           npx -y firebase-tools@16.0.1 deploy \
             --project "${{ inputs.project }}" \
             --only "${{ inputs.targets }}" \
-            --non-interactive
+            --non-interactive 2>&1 | tee "$RUNNER_TEMP/firebase-deploy.log" || status=$?
+          if [ "$status" -ne 0 ]; then
+            clean=$(sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/firebase-deploy.log")
+            {
+              echo "### فشل نشر Firebase"
+              echo '```'
+              echo "$clean" | tail -n 30
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            message=$(echo "$clean" | tail -n 12 | tr '\n' ' ' | sed 's/%/%25/g')
+            echo "::error title=Firebase deploy failed::$message"
+            exit "$status"
+          fi
 
       - name: Cleanup credentials
         if: always()
