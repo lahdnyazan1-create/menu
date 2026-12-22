@@ -964,7 +964,7 @@ function credentialEmail(credentials) {
 }
 
 // ---------------- تشغيل مباشر ----------------
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
     const args = process.argv.slice(2);
     const getArg = (name, fallback) => {
