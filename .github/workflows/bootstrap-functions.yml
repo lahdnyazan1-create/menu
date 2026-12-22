@@ -54,6 +54,7 @@ jobs:
             --project "${{ inputs.project }}" > "$RUNNER_TEMP/keys/private.pem" 2> "$RUNNER_TEMP/keys/access.log" || true
           if grep -q 'BEGIN .*PRIVATE KEY' "$RUNNER_TEMP/keys/private.pem" 2>/dev/null; then existing=1; fi
           if [ "$existing" -eq 0 ]; then
+            echo "::notice title=Signing key access::$(tr '\n' ' ' < "$RUNNER_TEMP/keys/access.log" | tail -c 300)"
             echo "::notice title=Signing key::لا يوجد سر — إنشاء مفتاح Ed25519 جديد"
             node - <<'NODE'
           const { generateKeyPairSync } = require('node:crypto');
@@ -63,9 +64,17 @@ jobs:
           fs.writeFileSync(dir + '/private.pem', privateKey.export({ type: 'pkcs8', format: 'pem' }));
           fs.writeFileSync(dir + '/public.pem', publicKey.export({ type: 'spki', format: 'pem' }));
           NODE
+            set +e
             npx -y firebase-tools@16.0.1 functions:secrets:set PLATFORM_SIGNING_KEY \
               --data-file "$RUNNER_TEMP/keys/private.pem" \
-              --project "${{ inputs.project }}" --force
+              --project "${{ inputs.project }}" --force > "$RUNNER_TEMP/keys/set.log" 2>&1
+            set_status=$?
+            set -e
+            if [ "$set_status" -ne 0 ]; then
+              clean=$(sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/keys/set.log")
+              echo "::error title=Secret creation failed::$(echo "$clean" | tail -n 10 | tr '\n' ' ' | sed 's/%/%25/g')"
+              exit "$set_status"
+            fi
           else
             echo "::notice title=Signing key::السر موجود مسبقاً — لن يُستبدل"
           fi
