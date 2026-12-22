@@ -30,7 +30,9 @@
       "_*-backup*/**",
       "_edit-category-backup-*/**",
       "_remove-i18n-backup-*/**",
-      "_mission2-backup-*/**"
+      "_mission2-backup-*/**",
+      "platform-service/**",
+      "docs/PLATFORM_ARCHITECTURE.md"
     ],
     "cleanUrls": true,
     "rewrites": [

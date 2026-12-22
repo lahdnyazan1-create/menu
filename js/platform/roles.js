@@ -1,0 +1,181 @@
+// ============================================================
+//  Lamsa Platform — نظام الصلاحيات (RBAC)
+//  الصلاحيات تُحسب على السيرفر دائماً؛ ما ترسله الواجهة يُعتبر
+//  طلباً لا دليلاً. الأدوار القياسية ثابتة في الكود، والأدوار
+//  المخصصة تُخزّن لكل مطعم وتُتحقق من مجموعة الصلاحيات المسموحة.
+// ============================================================
+
+export const PLATFORM_ROLES = {
+    platform_owner: { label: 'مالك المنصة', permissions: ['*'] },
+    platform_admin: {
+        label: 'مسؤول منصة',
+        permissions: [
+            'platform.tenants.view', 'platform.tenants.manage',
+            'platform.plans.view', 'platform.plans.manage',
+            'platform.license.manage', 'platform.entitlements.manage',
+            'platform.audit.view', 'platform.versions.manage',
+            'platform.storage.manage'
+        ]
+    },
+    platform_support: {
+        label: 'دعم فني (قراءة)',
+        permissions: ['platform.tenants.view', 'platform.audit.view', 'platform.plans.view']
+    }
+};
+
+export const TENANT_ROLES = {
+    owner: {
+        label: 'مالك المطعم',
+        permissions: ['*']
+    },
+    manager: {
+        label: 'مدير',
+        permissions: [
+            'pos.use', 'sales.view', 'sales.create', 'sales.refund', 'sales.discount',
+            'shift.manage', 'inventory.view', 'inventory.receive', 'inventory.count',
+            'inventory.waste', 'inventory.transfer', 'inventory.items.manage',
+            'purchasing.view', 'purchasing.manage', 'recipes.view', 'recipes.manage',
+            'accounting.view', 'accounting.journal', 'reports.view', 'reports.export',
+            'customers.view', 'customers.manage', 'loyalty.manage',
+            'delivery.view', 'delivery.assign', 'delivery.status', 'driver.settle', 'driver.pay',
+            'branches.view', 'branches.manage', 'staff.view', 'staff.manage',
+            'menu.manage', 'settings.view', 'settings.manage', 'domains.manage', 'audit.view'
+        ]
+    },
+    cashier: {
+        label: 'كاشير',
+        permissions: [
+            'pos.use', 'sales.view', 'sales.create', 'sales.discount',
+            'customers.view', 'delivery.status'
+        ]
+    },
+    accountant: {
+        label: 'محاسب',
+        permissions: [
+            'sales.view', 'inventory.view', 'purchasing.view', 'recipes.view',
+            'accounting.view', 'accounting.journal', 'accounting.vat',
+            'reports.view', 'reports.export', 'driver.settle', 'driver.pay',
+            'settings.view'
+        ]
+    },
+    storekeeper: {
+        label: 'أمين مخزن',
+        permissions: [
+            'inventory.view', 'inventory.receive', 'inventory.count',
+            'inventory.waste', 'inventory.transfer', 'inventory.items.manage',
+            'purchasing.view', 'purchasing.manage', 'recipes.view'
+        ]
+    },
+    dispatcher: {
+        label: 'موزّع توصيل',
+        permissions: ['delivery.view', 'delivery.assign', 'delivery.status', 'sales.view', 'customers.view']
+    },
+    driver: {
+        label: 'سائق',
+        permissions: ['delivery.status']
+    }
+};
+
+export const PERMISSIONS = {
+    'pos.use': 'استخدام نقطة البيع',
+    'shift.manage': 'إدارة الورديات',
+    'sales.view': 'عرض المبيعات',
+    'sales.create': 'إنشاء فاتورة',
+    'sales.refund': 'استرداد فاتورة',
+    'sales.discount': 'منح خصم',
+    'inventory.view': 'عرض المخزون',
+    'inventory.items.manage': 'إدارة الأصناف/المواد',
+    'inventory.receive': 'استلام مخزون',
+    'inventory.count': 'الجرد',
+    'inventory.waste': 'تسجيل تالف',
+    'inventory.transfer': 'تحويل بين الفروع',
+    'purchasing.view': 'عرض المشتريات',
+    'purchasing.manage': 'إدارة المشتريات',
+    'recipes.view': 'عرض الوصفات',
+    'recipes.manage': 'تعديل الوصفات',
+    'accounting.view': 'عرض المحاسبة',
+    'accounting.journal': 'قيود يدوية',
+    'accounting.vat': 'إقفال الضريبة',
+    'reports.view': 'عرض التقارير',
+    'reports.export': 'تصدير التقارير',
+    'customers.view': 'عرض العملاء',
+    'customers.manage': 'إدارة العملاء',
+    'loyalty.manage': 'إدارة الولاء والكوبونات',
+    'delivery.view': 'عرض التوصيل',
+    'delivery.assign': 'إسناد التوصيل',
+    'delivery.status': 'تحديث حالة التوصيل',
+    'driver.settle': 'تسوية نقد السائق',
+    'driver.pay': 'صرف العمولات',
+    'branches.view': 'عرض الفروع',
+    'branches.manage': 'إدارة الفروع',
+    'staff.view': 'عرض الفريق',
+    'staff.manage': 'إدارة الفريق',
+    'roles.manage': 'إدارة الأدوار المخصصة',
+    'menu.manage': 'إدارة القائمة والأصناف المعروضة',
+    'settings.view': 'عرض الإعدادات',
+    'settings.manage': 'تعديل الإعدادات',
+    'domains.manage': 'إدارة النطاقات',
+    'audit.view': 'عرض سجل التدقيق'
+};
+
+export const TENANT_PERMISSION_IDS = Object.keys(PERMISSIONS);
+
+/** صلاحيات لوحة المنصة منفصلة تماماً عن صلاحيات المطعم */
+export const PLATFORM_PERMISSIONS = [
+    'platform.tenants.view', 'platform.tenants.manage',
+    'platform.plans.view', 'platform.plans.manage',
+    'platform.license.manage', 'platform.entitlements.manage',
+    'platform.audit.view', 'platform.versions.manage', 'platform.storage.manage'
+];
+
+export const ADMIN_CUSTOM_CLAIM = 'platformAdmin';
+export const ADMIN_ROLE_CLAIM = 'platformRole';
+
+export function roleTemplate(role, scope = 'tenant') {
+    const table = scope === 'platform' ? PLATFORM_ROLES : TENANT_ROLES;
+    return table[role] || null;
+}
+
+/** الصلاحيات الفعلية لدور قياسي أو دور مخصص (يُتحقق منه) */
+export function resolveRolePermissions({ role, customRole = null, scope = 'tenant' } = {}) {
+    const template = roleTemplate(role, scope);
+    if (template) {
+        return template.permissions.includes('*')
+            ? (scope === 'platform' ? [...PLATFORM_PERMISSIONS] : [...TENANT_PERMISSION_IDS])
+            : [...template.permissions];
+    }
+    if (customRole && customRole.active !== false) {
+        return validatePermissions(customRole.permissions || [], scope);
+    }
+    return [];
+}
+
+/** تنقية صلاحيات مخصصة إلى المسموح فقط */
+export function validatePermissions(list = [], scope = 'tenant') {
+    const allowed = new Set(scope === 'platform' ? PLATFORM_PERMISSIONS : TENANT_PERMISSION_IDS);
+    return [...new Set((Array.isArray(list) ? list : [])
+        .filter(p => typeof p === 'string' && allowed.has(p)))];
+}
+
+/** فحص صلاحية واحدة (بدون أي اعتماد على حالة الواجهة) */
+export function hasPermission(permissions, permission) {
+    if (!permission) return true;
+    if (!Array.isArray(permissions)) return false;
+    if (permissions.includes('*')) return true;
+    return permissions.includes(permission);
+}
+
+/** وصف دور فريد مع لون/أيقونة لعرضه */
+export function describeRole(role, customRole = null) {
+    if (customRole) return { id: role, label: customRole.label || 'دور مخصص', custom: true, permissions: validatePermissions(customRole.permissions) };
+    const found = TENANT_ROLES[role] || PLATFORM_ROLES[role];
+    return found ? { id: role, label: found.label, custom: false, permissions: resolveRolePermissions({ role }) } : null;
+}
+
+/**
+ * بناء قائمة المرشحين للتحقق من المفتاح/الدور.
+ * لا تُستخدم للتحقق النهائي — التحقق يتم عبر policy.authorize.
+ */
+export function isTenantRole(role) {
+    return Object.prototype.hasOwnProperty.call(TENANT_ROLES, role);
+}

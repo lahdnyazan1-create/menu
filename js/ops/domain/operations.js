@@ -37,10 +37,10 @@ export const DEFAULT_SETTINGS = {
 export function createEmptyState(tenant = {}) {
     return {
         tenant: {
-            slug: tenant.slug || 'demo',
-            name: tenant.name || 'مطعم تجريبي',
-            currency: tenant.currency || '₪',
-            plan: tenant.plan || 'pro',
+            slug: tenant.slug || 'restaurant',
+            name: tenant.name || 'مطعم',
+            currency: tenant.currency || 'ILS',
+            plan: tenant.plan || 'trial',
             ...tenant
         },
         settings: { ...DEFAULT_SETTINGS, ...(tenant.settings || {}) },

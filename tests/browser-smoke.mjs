@@ -32,6 +32,19 @@ const results = [];
 const fail = (name, detail) => { results.push({ name, ok: false, detail }); };
 const pass = (name, detail = '') => { results.push({ name, ok: true, detail }); };
 
+// حقن مخزن اختباري (بيانات اختبار فقط — مسار الإنتاج لا يستوردها)
+const { buildDemoState } = await import(path.join(root, 'js/ops/data/seed.js'));
+const { createLocalStore } = await import(path.join(root, 'js/ops/data/local-store.js'));
+window.__LAMSA_OPS_STORE__ = createLocalStore({ initialState: buildDemoState() });
+window.__LAMSA_OPS_CONTEXT__ = {
+    features: ['pos', 'sales', 'inventory', 'recipes', 'accounting', 'delivery', 'payments',
+        'loyalty', 'aiAssistant', 'branches', 'digitalMenu', 'qrCode', 'purchasing', 'wasteCount'],
+    permissions: ['*'],
+    writable: true,
+    name: 'دار الشام',
+    license: { state: 'active' },
+    user: { name: 'مستخدم اختبار', role: 'owner', email: 'test@example.com' }
+};
 const { boot } = await import(path.join(root, 'js/ops/ui/app.js'));
 await boot();
 const doc = window.document;

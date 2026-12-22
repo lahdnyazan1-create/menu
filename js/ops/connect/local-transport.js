@@ -1,0 +1,178 @@
+// ============================================================
+//  Lamsa — ناقل المزامنة إلى خدمة المطعم المحلية (LAN)
+//  يعمل مع createSyncEngine كطبقة transport.
+//  كل الطلبات تحمل مفتاح الجهاز؛ المستأجر يُشتق من الخدمة نفسها.
+// ============================================================
+
+function shortHash(text) {
+    let hash = 5381;
+    for (let i = 0; i < text.length; i += 1) {
+        hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0;
+    }
+    return hash.toString(36);
+}
+
+export function createLocalTransport({
+    baseUrl,
+    deviceKey,
+    tenantId,
+    token = null,
+    getToken = null,
+    fetchImpl = globalThis.fetch,
+    timeoutMs = 20000
+} = {}) {
+    if (!baseUrl) throw new Error('baseUrl مطلوب');
+    if (!deviceKey) throw new Error('deviceKey مطلوب');
+    const root = String(baseUrl).replace(/\/+$/, '');
+
+    async function request(method, route, body, { allowStatus = [] } = {}) {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller && timeoutMs ? setTimeout(() => controller.abort(), timeoutMs) : null;
+        try {
+            const sessionToken = getToken ? await getToken() : token;
+            const response = await fetchImpl(root + route, {
+                method,
+                headers: {
+                    'content-type': 'application/json',
+                    'x-device-key': deviceKey,
+                    ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
+                    ...(sessionToken ? { authorization: `Bearer ${sessionToken}` } : {})
+                },
+                body: body === undefined ? undefined : JSON.stringify(body),
+                signal: controller?.signal
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok && !allowStatus.includes(response.status)) {
+                const error = new Error(payload?.message || `HTTP ${response.status}`);
+                error.status = response.status;
+                error.code = payload?.error || 'HTTP_ERROR';
+                error.payload = payload;
+                throw error;
+            }
+            return payload;
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }
+
+    function keyLookup(ops) {
+        const map = new Map();
+        for (const op of ops) map.set(`${op.store}|${op.id}`, op.key);
+        return map;
+    }
+
+    return {
+        mode: 'local',
+        baseUrl: root,
+
+        /** دفع دفعة عمليات — يعيد مفاتيح العمليات لا كائناتها */
+        async push({ ops = [], deviceId = null } = {}) {
+            const lookup = keyLookup(ops);
+            const idempotencyKey = `c_${shortHash(ops.map(op => op.key).sort().join(','))}`;
+            // 409 ليس فشلاً شبكياً: يحمل قائمة التعارضات التي يعالجها المحرك
+            const result = await request('POST', '/api/commit', {
+                idempotencyKey,
+                actor: deviceId || 'device',
+                atomic: true,
+                ops
+            }, { allowStatus: [409] });
+            const mapKey = item => lookup.get(`${item.store}|${item.id}`) || `${item.store}:${item.id}`;
+            return {
+                applied: (result.applied || []).map(mapKey),
+                duplicates: (result.duplicates || []).map(mapKey),
+                conflicts: (result.conflicts || []).map(item => ({
+                    key: lookup.get(`${item.store}|${item.id}`) || `${item.store}:${item.id}`,
+                    store: item.store,
+                    id: item.id,
+                    reason: item.reason || 'تعارض بيانات',
+                    serverVersion: item.serverVersion ?? null
+                })),
+                cursor: result.cursor ?? null
+            };
+        },
+
+        /** سحب تغييرات منذ المؤشر */
+        async pull({ cursor = null } = {}) {
+            const query = cursor ? `?since=${encodeURIComponent(cursor)}` : '?since=0';
+            const result = await request('GET', `/api/state${query}`);
+            const changes = (result.docs || []).map(doc => ({
+                store: doc.store,
+                id: doc.id,
+                data: doc.data,
+                version: doc.version,
+                seq: doc.seq,
+                updatedAt: doc.updatedAt || null
+            }));
+            return { changes, cursor: result.cursor ?? cursor };
+        },
+
+        async health() { return request('GET', '/health'); },
+        async stats() { return request('GET', '/api/stats'); },
+        async pending(limit = 200) { return request('GET', `/api/ops/pending?limit=${limit}`); },
+        async ack(keys) { return request('POST', '/api/ops/ack', { keys }); },
+        async backup() { return request('POST', '/api/backup'); },
+        async backups() { return request('GET', '/api/backups'); },
+        async restore(name) { return request('POST', '/api/restore', { name }); },
+        request
+    };
+}
+
+/**
+ * نقل سحابي عبر Cloud Functions.
+ * الدوال تتحقق من العضوية والميزة والترخيص على السيرفر.
+ */
+export function createCloudTransport({ callFunction, tenantId } = {}) {
+    if (!callFunction) throw new Error('callFunction مطلوب');
+    return {
+        mode: 'cloud',
+        async push({ ops = [] } = {}) {
+            const result = await callFunction('opsSyncPush', { tenantId, ops });
+            if (!result?.ok) throw new Error(result?.error || 'فشل دفع العمليات');
+            return {
+                applied: result.applied || [],
+                duplicates: result.duplicates || [],
+                conflicts: result.conflicts || [],
+                cursor: result.cursor ?? null
+            };
+        },
+        async pull({ cursor = null } = {}) {
+            const result = await callFunction('opsSyncPull', { tenantId, cursor });
+            if (!result?.ok) throw new Error(result?.error || 'فشل سحب التغييرات');
+            return { changes: result.changes || [], cursor: result.cursor ?? cursor };
+        }
+    };
+}
+
+/** تخزين طابور المزامنة في IndexedDB (وليس LocalStorage) */
+export function createIndexedDbSyncStorage({ dbName = 'lamsa-sync', storeName = 'state', key = 'global' } = {}) {
+    let dbPromise = null;
+    function open() {
+        if (dbPromise) return dbPromise;
+        dbPromise = new Promise((resolve, reject) => {
+            const factory = globalThis.indexedDB;
+            if (!factory) { reject(new Error('IndexedDB غير متاح')); return; }
+            const request = factory.open(dbName, 1);
+            request.onupgradeneeded = () => {
+                const db = request.result;
+                if (!db.objectStoreNames.contains(storeName)) db.createObjectStore(storeName);
+            };
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error || new Error('فشل فتح IndexedDB'));
+        });
+        return dbPromise;
+    }
+    async function withStore(mode, run) {
+        const db = await open();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(storeName, mode);
+            const request = run(tx.objectStore(storeName));
+            tx.oncomplete = () => resolve(request?.result ?? null);
+            tx.onerror = () => reject(tx.error || new Error('فشل IndexedDB'));
+            tx.onabort = () => reject(tx.error || new Error('أُلغيت العملية'));
+        });
+    }
+    return {
+        async load() { return withStore('readonly', os => os.get(key)); },
+        async save(state) { await withStore('readwrite', os => os.put(state, key)); }
+    };
+}

@@ -1,0 +1,242 @@
+// ============================================================
+//  Lamsa Ops — مخزن التشغيل فوق خدمة المطعم المحلية
+//  ------------------------------------------------------------
+//  * لا LocalStorage ولا كاش متصفح لبيانات التشغيل: الحالة تأتي من
+//    قاعدة SQLite في خدمة المطعم، وكل تغيير يُرسل كعمليات ذرّية.
+//  * كل تعديل يمر عبر محرك المزامنة (طابور دائم + idempotency +
+//    إعادة محاولة + كشف تعارضات) قبل/بعد التثبيت على السيرفر.
+//  * الحالة المحلية في الذاكرة نسخة عرض فقط، وتُعاد من السيرفر.
+// ============================================================
+
+const STATE_STORES = {
+    products: 'products',
+    categories: 'categories',
+    items: 'items',
+    levels: 'levels',
+    stockMoves: 'stockMoves',
+    suppliers: 'suppliers',
+    purchaseOrders: 'purchaseOrders',
+    recipes: 'recipes',
+    accounts: 'accounts',
+    journals: 'journals',
+    sales: 'sales',
+    payments: 'payments',
+    refunds: 'refunds',
+    customers: 'customers',
+    coupons: 'coupons',
+    drivers: 'drivers',
+    deliveries: 'deliveries',
+    sessions: 'sessions',
+    domains: 'domains'
+};
+
+export function stateFromDocs(docs = []) {
+    const state = {
+        tenant: {},
+        settings: {},
+        counters: {},
+        meta: { version: 1, service: true },
+        auditLog: []
+    };
+    for (const key of Object.keys(STATE_STORES)) state[key] = [];
+    for (const doc of docs) {
+        if (doc.store === 'settings' && doc.id === 'ops') { state.settings = doc.data || {}; continue; }
+        if (doc.store === 'auditLog') { state.auditLog.push({ id: doc.id, ...(doc.data || {}) }); continue; }
+        const key = Object.keys(STATE_STORES).find(k => STATE_STORES[k] === doc.store);
+        if (!key) continue;
+        state[key].push({ id: doc.id, ...(doc.data || {}) });
+    }
+    for (const key of Object.keys(STATE_STORES)) {
+        state[key].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    }
+    state.auditLog.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+    return state;
+}
+
+function docMap(state) {
+    const map = new Map();
+    for (const [key, store] of Object.entries(STATE_STORES)) {
+        for (const doc of state[key] || []) {
+            if (!doc?.id) continue;
+            const { id, ...payload } = doc;
+            map.set(`${store}|${id}`, { store, id, payload });
+        }
+    }
+    const { id: _settingsId, ...settingsPayload } = state.settings || {};
+    map.set('settings|ops', { store: 'settings', id: 'ops', payload: settingsPayload });
+    return map;
+}
+
+/** فروقات الحالة → عمليات CRUD (لا نشمل auditLog: السيرفر يكتبه) */
+export function diffState(previous, next) {
+    const before = docMap(previous || {});
+    const after = docMap(next || {});
+    const ops = [];
+    for (const [key, doc] of after) {
+        const old = before.get(key);
+        if (!old || JSON.stringify(old.payload) !== JSON.stringify(doc.payload)) {
+            ops.push({ type: 'set', store: doc.store, id: doc.id, payload: doc.payload, baseVersion: null });
+        }
+    }
+    for (const [key, doc] of before) {
+        if (after.has(key)) continue;
+        if (doc.store === 'settings') continue;
+        ops.push({ type: 'delete', store: doc.store, id: doc.id });
+    }
+    return ops;
+}
+
+/** دمج تغييرات السيرفر في الحالة المعروضة */
+export function applyChanges(state, changes = []) {
+    const next = {
+        ...state,
+        settings: { ...(state.settings || {}) },
+        auditLog: [...(state.auditLog || [])]
+    };
+    const keyFor = store => Object.keys(STATE_STORES).find(key => STATE_STORES[key] === store) || null;
+    for (const change of changes) {
+        if (change.store === 'settings' && change.id === 'ops') {
+            next.settings = change.data || {};
+            continue;
+        }
+        if (change.store === 'auditLog') {
+            if (change.deleted) next.auditLog = next.auditLog.filter(entry => entry.id !== change.id);
+            else next.auditLog = [{ id: change.id, ...(change.data || {}) }, ...next.auditLog.filter(entry => entry.id !== change.id)];
+            continue;
+        }
+        const key = keyFor(change.store);
+        if (!key) continue;
+        const list = (next[key] || []).filter(doc => doc.id !== change.id);
+        if (!change.deleted) list.push({ id: change.id, ...(change.data || {}) });
+        next[key] = list;
+    }
+    return next;
+}
+
+export function createServiceStore({
+    engine,
+    initialState,
+    tenantId,
+    deviceId = 'device',
+    debounceMs = 250,
+    onStatus = null
+}) {
+    let state = initialState || stateFromDocs([]);
+    const listeners = new Set();
+    let timer = null;
+    let flushing = null;
+    let pendingCount = 0;
+
+    function emit() {
+        for (const listener of listeners) {
+            try { listener(state); } catch (err) { console.error('[ops] listener', err); }
+        }
+    }
+
+    function scheduleFlush() {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+            timer = null;
+            flush().catch(err => console.warn('[ops] sync failed', err?.message));
+        }, debounceMs);
+    }
+
+    async function flush() {
+        if (flushing) return flushing;
+        flushing = (async () => {
+            const result = await engine.syncNow();
+            pendingCount = engine.snapshot().queue.length;
+            onStatus?.({ ...result, queue: pendingCount });
+            return result;
+        })();
+        try { return await flushing; } finally { flushing = null; }
+    }
+
+    function enqueueOps(ops) {
+        const queued = [];
+        for (const op of ops) {
+            queued.push(engine.enqueue({
+                type: op.type,
+                store: op.store,
+                id: op.id,
+                payload: op.payload ?? null,
+                baseVersion: op.baseVersion ?? null
+            }));
+        }
+        return Promise.all(queued);
+    }
+
+    const store = {
+        mode: 'service',
+        tenantId,
+        deviceId,
+
+        getState: () => state,
+        subscribe(listener) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+        },
+
+        /** تعديل حالة محلية + إرسال الفروقات كعمليات إلى خدمة المطعم */
+        setState(updater) {
+            const next = typeof updater === 'function' ? updater(state) : updater;
+            if (!next) return state;
+            const ops = diffState(state, next);
+            state = next;
+            emit();
+            if (ops.length) {
+                enqueueOps(ops).catch(err => console.warn('[ops] enqueue failed', err?.message));
+                scheduleFlush();
+            }
+            return state;
+        },
+
+        replaceState(next) {
+            const ops = diffState(state, next);
+            state = next;
+            emit();
+            if (ops.length) {
+                enqueueOps(ops).catch(err => console.warn('[ops] enqueue failed', err?.message));
+                scheduleFlush();
+            }
+            return state;
+        },
+
+        /** إعادة تحميل التغييرات الجديدة من السيرفر (بعد التعارضات أو أجهزة أخرى) */
+        async reload() {
+            const result = await engine.pullOnce();
+            if (result.ok && result.changes?.length) {
+                state = applyChanges(state, result.changes);
+            }
+            emit();
+            return state;
+        },
+
+        flush,
+        pending: () => engine.snapshot().queue.length,
+        conflicts: () => engine.snapshot().conflicts,
+        status: () => engine.snapshot().status,
+        dead: () => engine.snapshot().dead,
+        retryDead: () => engine.retryDead(),
+        syncNow: () => flush(),
+
+        exportJson() {
+            return JSON.stringify(state, null, 2);
+        },
+
+        /** استيراد ملف: يمر كعمليات مدقّقة على السيرفر، لا كتابة مباشرة */
+        importJson(json) {
+            const parsed = typeof json === 'string' ? JSON.parse(json) : json;
+            if (!parsed || !Array.isArray(parsed.products)) throw new Error('ملف غير صالح');
+            store.replaceState({ ...parsed, meta: { ...(parsed.meta || {}), importedAt: new Date().toISOString() } });
+            return state;
+        },
+
+        dispose() {
+            if (timer) clearTimeout(timer);
+            listeners.clear();
+        }
+    };
+
+    return store;
+}

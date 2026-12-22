@@ -1,18 +1,26 @@
 rules_version = '2';
 
 // ============================================================
-//  قواعد أمان منصة Lamsa Menu SaaS (متعددة المستأجرين)
+//  قواعد أمان منصة Lamsa Menu — الإصدار 2 (SaaS متعدد المستأجرين)
 // ------------------------------------------------------------
-//  البنية:
-//    tenants/{slug}                  → بطاقة المطعم (اسم، شعار، تواصل، active...)
-//    tenants/{slug}/categories/{id}  → أقسام المنيو
-//    tenants/{slug}/products/{id}    → أصناف المنيو
-//    users/{uid}                     → { role: owner|manager, tenantId?, name, active }
-//    config/bootstrap                 → علامة "تم الإعداد الأول" (تُقرأ عام، وتمنع
-//                                       إنشاء حساب مالك ثانٍ بمفتاح الإعداد)
+//  المبادئ:
+//   1) لا تسجيل ذاتي ولا حساب مالك عبر الواجهة. حسابات المنصة
+//      والمطاعم تُنشأ من لوحة المالك / Cloud Functions فقط.
+//   2) صلاحيات المنصة عبر Custom Claim  platformAdmin == true.
+//   3) عزل المستأجر: كل قراءة تشغيلية تتطلب عضوية في نفس المطعم.
+//   4) كل الحركات المالية/المخزنية تُكتب من السيرفر (Admin SDK)
+//      وليس من المتصفح — allow write: if false.
+//   5) لا مفاتيح سرية ولا كلمات مرور ولا بيانات اعتماد هنا.
 //
-//  ملاحظة مهمة: مفتاح الإعداد (LAMSA-OWNER-SETUP-2026) يظهر هنا فقط ولا يظهر
-//  في أي ملف عام. يمكنك تغييره قبل أول نشر — لكن غيّره هنا فقط.
+//  البنية:
+//    platformTenants/{slug}            → سجل المنصة (ترخيص/ميزات/حدود/تخزين)
+//    platformPlans/{planId}            → قوالب الباقات
+//    platformAudit/{logId}             → سجل تدقيق المنصة (كتابة سيرفر فقط)
+//    users/{uid}                       → بطاقة المستخدم (تُدار من السيرفر)
+//    tenants/{slug}                    → بيانات المطعم العامة/التشغيلية
+//    tenants/{slug}/members/{uid}      → العضوية والدور والصلاحيات
+//    tenants/{slug}/categories|products → المنيو
+//    tenants/{slug}/<ops collections>  → بيانات التشغيل (قراءة فقط للمتصفح)
 // ============================================================
 
 service cloud.firestore {
@@ -22,96 +30,121 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function userData() {
+    function userDoc() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
-    function userExists() {
-      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    // الصلاحية تأتي من الـ token (يُضبط من السيرفر) مع التحقق من البطاقة
+    function platformAdmin() {
+      return signedIn()
+        && request.auth.token.platformAdmin == true
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userDoc().active != false;
     }
 
-    // المالك / المطور: صلاحيات كاملة على المنصة كلها
-    function isOwner() {
-      return userExists() && userData().role == 'owner' && userData().active != false;
+    function memberOf(tenantId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/tenants/$(tenantId)/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/tenants/$(tenantId)/members/$(request.auth.uid)).data.active != false;
     }
 
-    // مدير مطعم: صلاحيات على مطعمه فقط (ولا يمكنه تعديل حالة التفعيل أو الرابط)
-    function isManagerOf(tenantId) {
-      return userExists()
-        && userData().role == 'manager'
-        && userData().active != false
-        && userData().tenantId == tenantId;
+    function memberData(tenantId) {
+      return get(/databases/$(database)/documents/tenants/$(tenantId)/members/$(request.auth.uid)).data;
     }
 
+    function tenantActive(tenantId) {
+      return exists(/databases/$(database)/documents/tenants/$(tenantId))
+        && get(/databases/$(database)/documents/tenants/$(tenantId)).data.active == true;
+    }
+
+    function hasPerm(tenantId, permission) {
+      return memberOf(tenantId) && (
+        memberData(tenantId).role == 'owner'
+        || (memberData(tenantId).permissions is list
+            && (permission in memberData(tenantId).permissions || '*' in memberData(tenantId).permissions))
+      );
+    }
+
+    // قراءة بيانات التشغيل: عضو المطعم أو مسؤول المنصة (للتدقيق)
+    function canReadTenant(tenantId) {
+      return platformAdmin() || memberOf(tenantId) || hasPerm(tenantId, 'settings.view');
+    }
+
+    // تعديل إعدادات المطعم البسيطة: صلاحية صريحة أو مالك
     function canManageTenant(tenantId) {
-      return isOwner() || isManagerOf(tenantId);
+      return platformAdmin()
+        || hasPerm(tenantId, 'settings.manage')
+        || memberData(tenantId).role == 'manager'
+        || memberData(tenantId).role == 'owner';
     }
 
-    // ============ علامة الإعداد الأول ============
-    // عامة القراءة (لتعرف صفحة /setup إن كان الإعداد منجزاً قبل أي محاولة)
-    // تُنشأ مرة واحدة فقط بمعرفة مفتاح الإعداد، ولا يمكن تعديلها أو حذفها أبداً
+    // ============ سجل المنصة (خاص بمسؤول المنصة) ============
+    match /platformTenants/{tenantId} {
+      allow read: if platformAdmin();
+      allow write: if false; // الكتابة عبر Cloud Functions فقط
+    }
+
+    match /platformPlans/{planId} {
+      allow read: if platformAdmin();
+      allow write: if false;
+    }
+
+    match /platformAudit/{logId} {
+      allow read: if platformAdmin();
+      allow write: if false;
+    }
+
+    match /platformConfig/{docId} {
+      allow read: if platformAdmin();
+      allow write: if false;
+    }
+
+    // علامة "تم التجهيز" — قراءة عامة لمنع إعادة التهيئة، كتابة سيرفر فقط
     match /config/bootstrap {
       allow read: if true;
-      allow create: if request.resource.data.setupKey == 'LAMSA-OWNER-SETUP-2026'
-        && !exists(/databases/$(database)/documents/config/bootstrap);
-      allow update, delete: if false;
+      allow write: if false;
     }
 
-    // ============ سجل المستخدمين والأدوار ============
+    // ============ المستخدمون ============
     match /users/{uid} {
-      // المالك يقرأ الكل، والمستخدم يقرأ بطاقته فقط (لاحتياج تسجيل الدخول لفحص دوره)
-      allow get, list: if isOwner() || (signedIn() && request.auth.uid == uid);
-
-      // المالك ينشئ الحسابات (مديري المطاعم والملاك الإضافيين).
-      // حساب المالك الأول يُنشأ بدون تسجيل دخول عبر مفتاح الإ-setup مرة واحدة فقط.
-      allow create: if isOwner()
-        || (signedIn()
-            && request.resource.data.role == 'owner'
-            && request.resource.data.setupKey == 'LAMSA-OWNER-SETUP-2026'
-            && !exists(/databases/$(database)/documents/config/bootstrap));
-
-      // المالك فقط يعدل الحسابات، مع منع تخفيض رتبة أي مالك
-      allow update: if isOwner()
-        && !(resource.data.role == 'owner' && request.resource.data.role != 'owner');
-
-      // المالك يحذف أي حساب ما عدا حسابات الملاك
-      allow delete: if isOwner() && resource.data.role != 'owner';
+      allow get: if platformAdmin() || (signedIn() && request.auth.uid == uid);
+      allow list: if platformAdmin();
+      // لا إنشاء ولا تعديل من المتصفح: الحسابات تُنشأ من المنصة (Admin SDK)
+      allow create, update, delete: if false;
     }
 
-    // ============ المطاعم (المستأجرون) ============
+    // ============ المطاعم ============
     match /tenants/{tenantId} {
-      // بطاقة المطعم: عامة القراءة للمطاعم المفعّلة فقط
-      // (السطر الأول يسمح بقراءة المستند غير الموجود كي تعرض صفحة المنيو رسالة "غير موجود" بدل خطأ صلاحيات)
+      // بطاقة المطعم عامة القراءة إن كان مفعّلاً (المنيو العام يحتاجها)
       allow get: if !exists(/databases/$(database)/documents/tenants/$(tenantId))
-        || resource.data.active == true
-        || canManageTenant(tenantId);
-      allow list: if isOwner() || resource.data.active == true;
+        || tenantActive(tenantId)
+        || canReadTenant(tenantId);
+      allow list: if platformAdmin();
+      allow create, delete: if false; // من المنصة فقط
 
-      // إنشاء وحذف المطاعم: المالك فقط
-      allow create, delete: if isOwner();
-
-      // التعديل: المالك أو مدير المطعم نفسه، مع منع المدير من العبث
-      // بحالة التفعيل (active) أو بالرابط (slug = معرف المستند)
-      allow update: if canManageTenant(tenantId) && (
-        isOwner()
-        || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['active', 'slug'])
+      // التعديل: مسؤول المنصة، أو إدارة المطعم لبيانات غير حساسة فقط
+      allow update: if platformAdmin() || (
+        canManageTenant(tenantId)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'active', 'status', 'slug', 'plan', 'planId', 'subscription',
+          'license', 'features', 'limits', 'storage', 'version', 'provisioning'
+        ])
       );
 
-      // ---- الأقسام والأصنام: عامة للقراءة للمطاعم المفعّلة ----
+      // ---- المنيو ----
       match /categories/{catId} {
-        allow read: if get(/databases/$(database)/documents/tenants/$(tenantId)).data.active == true
-          || canManageTenant(tenantId);
-        allow write: if canManageTenant(tenantId);
+        allow read: if tenantActive(tenantId) || canReadTenant(tenantId);
+        allow write: if !platformAdmin() && hasPerm(tenantId, 'menu.manage');
       }
       match /products/{prodId} {
-        allow read: if get(/databases/$(database)/documents/tenants/$(tenantId)).data.active == true
-          || canManageTenant(tenantId);
-        allow write: if canManageTenant(tenantId);
+        allow read: if tenantActive(tenantId) || canReadTenant(tenantId);
+        allow write: if !platformAdmin() && hasPerm(tenantId, 'menu.manage');
       }
 
+      // ---- الطلبات القادمة من المنيو الرقمي ----
       match /orders/{orderId} {
-        allow read: if canManageTenant(tenantId);
-        allow create: if get(/databases/$(database)/documents/tenants/$(tenantId)).data.active == true
+        allow read: if canReadTenant(tenantId);
+        allow create: if tenantActive(tenantId)
           && request.resource.data.keys().hasOnly(['customerName', 'location', 'orderType', 'items', 'total', 'status', 'createdAt', 'source'])
           && request.resource.data.customerName is string
           && request.resource.data.customerName.size() > 0
@@ -129,118 +162,74 @@ service cloud.firestore {
           && request.resource.data.total <= 1000000
           && request.resource.data.status == 'new'
           && request.resource.data.source == 'whatsapp';
-        allow update: if canManageTenant(tenantId)
+        allow update: if hasPerm(tenantId, 'sales.view')
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
-        allow delete: if isOwner();
+        allow delete: if false;
       }
-      // ============ وحدات التشغيل (Ops) ============
-      // القراءة: أعضاء المطعم فقط (لا بيانات مالية عامة).
-      // الكتابة: محصورة في مستندات الإعداد البسيطة عبر الواجهة.
-      // كل حركة مالية أو مخزنية تُكتب من Cloud Functions عبر Admin SDK
-      // (opsCommitSale / opsRunOperation) لضمان توازن الدفاتر وذرّية الحركة.
-      match /branches/{branchId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if canManageTenant(tenantId);
-      }
+
+      // ---- العضوية: تُدار من السيرفر فقط ----
       match /members/{memberId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if canManageTenant(tenantId);
+        allow read: if platformAdmin() || (signedIn() && memberId == request.auth.uid) || hasPerm(tenantId, 'staff.view');
+        allow write: if false;
+      }
+
+      // ---- إعدادات وبيانات يعدّلها مدير المطعم ----
+      match /settings/{docId} {
+        allow read: if canReadTenant(tenantId);
+        allow write: if !platformAdmin() && canManageTenant(tenantId);
+      }
+      match /branches/{branchId} {
+        allow read: if canReadTenant(tenantId);
+        allow write: if !platformAdmin() && hasPerm(tenantId, 'branches.manage');
       }
       match /domains/{domainId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if canManageTenant(tenantId);
+        allow read: if canReadTenant(tenantId);
+        allow write: if !platformAdmin() && hasPerm(tenantId, 'domains.manage');
       }
       match /zones/{zoneId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if canManageTenant(tenantId);
+        allow read: if canReadTenant(tenantId);
+        allow write: if !platformAdmin() && hasPerm(tenantId, 'delivery.assign');
       }
       match /coupons/{couponId} {
-        // القراءة العامة مطلوبة لتحقق الكوبون في صفحة المنيو
-        allow read: if canManageTenant(tenantId)
-          || (resource.data.active == true
-              && get(/databases/$(database)/documents/tenants/$(tenantId)).data.active == true);
-        allow write: if canManageTenant(tenantId);
-      }
-      match /settings/{docId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if canManageTenant(tenantId);
-      }
-
-      // مجموعات مالية/مخزنية: قراءة للإدارة، كتابة ممنوعة من المتصفح
-      match /inventoryItems/{itemId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if false;
-      }
-      match /stockLevels/{levelId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if false;
-      }
-      match /stockMoves/{moveId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if false;
+        allow read: if canReadTenant(tenantId)
+          || (resource.data.active == true && tenantActive(tenantId));
+        allow write: if !platformAdmin() && hasPerm(tenantId, 'loyalty.manage');
       }
       match /suppliers/{supplierId} {
-        allow read, write: if canManageTenant(tenantId);
-      }
-      match /purchaseOrders/{poId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if false;
+        allow read: if canReadTenant(tenantId);
+        allow write: if !platformAdmin() && hasPerm(tenantId, 'purchasing.manage');
       }
       match /recipes/{recipeId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if canManageTenant(tenantId);
-      }
-      match /accounts/{accountId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if false;
-      }
-      match /journals/{journalId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if false;
-      }
-      match /sales/{saleId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if false;
-      }
-      match /payments/{paymentId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if false;
-      }
-      match /refunds/{refundId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if false;
-      }
-      match /customers/{customerId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if false;
+        allow read: if canReadTenant(tenantId);
+        allow write: if !platformAdmin() && hasPerm(tenantId, 'recipes.manage');
       }
       match /drivers/{driverId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if canManageTenant(tenantId);
+        allow read: if canReadTenant(tenantId);
+        allow write: if !platformAdmin() && hasPerm(tenantId, 'delivery.assign');
       }
-      match /deliveries/{deliveryId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if false;
-      }
-      match /sessions/{sessionId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if false;
-      }
-      match /auditLog/{logId} {
-        allow read: if canManageTenant(tenantId);
-        allow write: if false;
-      }
+
+      // ---- مجموعات مالية/مخزنية: قراءة فقط من المتصفح ----
+      // كل كتابة تمر عبر Cloud Functions (opsCommitSale / opsRunOperation)
+      match /inventoryItems/{id} { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /stockLevels/{id}    { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /stockMoves/{id}     { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /purchaseOrders/{id} { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /accounts/{id}       { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /journals/{id}       { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /sales/{id}          { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /payments/{id}       { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /refunds/{id}        { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /deliveries/{id}     { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /sessions/{id}       { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /customers/{id}      { allow read: if hasPerm(tenantId, 'customers.view') || platformAdmin(); allow write: if false; }
+      match /auditLog/{id}       { allow read: if hasPerm(tenantId, 'audit.view') || platformAdmin(); allow write: if false; }
+      match /syncKeys/{id}       { allow read, write: if false; }
+      match /meta/{id}           { allow read: if false; allow write: if false; }
     }
 
-    // ============ البنية القديمة (نسخة ما قبل SaaS) ============
-    // للقراءة فقط بواسطة المالك — تستخدمها أداة "ترحيل البيانات القديمة"
-    match /categories/{catId} {
-      allow read: if isOwner();
-      allow write: if false;
-    }
-    match /products/{prodId} {
-      allow read: if isOwner();
-      allow write: if false;
-    }
+    // ============ البنية القديمة (ما قبل SaaS) ============
+    // قراءة فقط لمسؤول المنصة لأغراض الترحيل
+    match /categories/{catId} { allow read: if platformAdmin(); allow write: if false; }
+    match /products/{prodId}  { allow read: if platformAdmin(); allow write: if false; }
   }
 }

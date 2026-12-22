@@ -29,9 +29,14 @@ import {
     settleVat, addInventoryItem
 } from './ops/domain/operations.js';
 import { checkLimit, subscriptionState } from './ops/domain/subscription.js';
+import { gateForOperation } from './platform/licensing.js';
+import { createTenantAccess } from './tenant-access.js';
+import { createOpsSync } from './ops-sync.js';
+import { createPlatformFunctions } from './platform-functions.js';
 
 initializeApp();
 const db = getFirestore();
+const tenantAccess = createTenantAccess({ db });
 
 // ------------------------------------------------------------------
 //  خريطة المجموعات: مفتاح الحالة ↔ اسم المجموعة في Firestore
@@ -76,7 +81,10 @@ async function requireMember(uid, slug, roles = ['owner', 'manager', 'cashier', 
     const userSnap = await db.collection('users').doc(uid).get();
     const user = userSnap.exists ? userSnap.data() : null;
     if (user && user.active === false) throw new HttpsError('permission-denied', 'الحساب موقوف');
-    if (user?.role === 'owner') return { role: 'owner', name: user.name || 'owner', user };
+    // عزل صارم: دور owner لا يسري إلا على مطعمه المُعلن (أو كمسؤول منصة)
+    if (user?.role === 'owner' && (user.tenantId === slug || user.platformAdmin === true)) {
+        return { role: 'owner', name: user.name || 'owner', user };
+    }
 
     // عضو فرع/مطعم مسجّل في members
     const memberSnap = await tenantRef(slug).collection('members').where('uid', '==', uid).limit(1).get();
@@ -113,7 +121,21 @@ async function loadState(slug) {
     };
 }
 
-/** التأكد من أن الاشتراك نشط وإرجاع معرّف الخطة */
+/**
+ * حد الطلبات الشهرية وفق استحقاقات المنصة (وليست نسخة العميل).
+ * null/undefined = بلا حد.
+ */
+function assertMonthlyLimitFromEntitlements(state, limits = {}) {
+    const limit = limits.monthlyOrders;
+    if (limit === null || limit === undefined) return;
+    const month = new Date().toISOString().slice(0, 7);
+    const used = (state.sales || []).filter(s => String(s.createdAt || '').startsWith(month)).length;
+    if (used + 1 > Number(limit)) {
+        throw new HttpsError('resource-exhausted', `تجاوزت حد الطلبات الشهرية في باقتك (${limit})`);
+    }
+}
+
+/** التأكد من أن الاشتراك نشط وإرجاع معرّف الخطة (للتوافق مع المستأجرين القدامى) */
 function assertSubscription(state) {
     const sub = subscriptionState(state.subscription || state.tenant.subscription);
     if (!sub.active) {
@@ -201,8 +223,12 @@ export const opsCommitSale = onCall({ region: 'europe-west1', memory: '512MiB', 
     if (draft.lines.length > 80) throw new HttpsError('invalid-argument', 'عدد الأسطر كبير جداً');
 
     const member = await requireMember(request.auth.uid, slug, ['owner', 'manager', 'cashier']);
+    // إنفاذ الميزة والصلاحية والترخيص على السيرفر (لا يكفي الدور)
+    const access = await tenantAccess.assertAccess(slug, request.auth.uid, {
+        permission: 'sales.create', feature: 'sales', write: true
+    });
     const state = await loadState(slug);
-    assertMonthlyOrderLimit(state, assertSubscription(state));
+    assertMonthlyLimitFromEntitlements(state, access.entitlements?.limits || {});
 
     // إغلاق مسبق للتكرار: نفس saleToken لا يُنفّذ مرتين
     const token = draft.saleToken || options.saleToken;
@@ -273,7 +299,14 @@ export const opsRunOperation = onCall({ region: 'europe-west1', memory: '512MiB'
     const spec = OPERATIONS[operation];
     if (!spec) throw new HttpsError('invalid-argument', `عملية غير معروفة: ${operation}`);
 
-    const member = await requireMember(request.auth.uid, slug, spec.roles);
+    // العضوية للتحقق من الهوية، ثم بوابة العملية (صلاحية + ميزة + ترخيص)
+    const member = await requireMember(request.auth.uid, slug, []);
+    const gate = gateForOperation(operation);
+    if (gate) {
+        await tenantAccess.assertAccess(slug, request.auth.uid, {
+            permission: gate.permission, feature: gate.feature, write: true
+        });
+    }
     const state = await loadState(slug);
 
     let result;
@@ -376,6 +409,33 @@ function mapStripeStatus(type, stripeStatus) {
     if (stripeStatus === 'processing') return 'processing';
     return 'requires_payment';
 }
+
+// ------------------------------------------------------------------
+//  مزامنة السحابة ووظائف المنصة — نفس طبقة القواعد المختبَرة
+// ------------------------------------------------------------------
+const opsSync = createOpsSync({ db, access: tenantAccess });
+export const opsSyncPush = opsSync.opsSyncPush;
+export const opsSyncPull = opsSync.opsSyncPull;
+
+const platformFunctions = createPlatformFunctions({ db });
+export const platformOverview = platformFunctions.platformOverview;
+export const platformListTenants = platformFunctions.platformListTenants;
+export const platformGetTenant = platformFunctions.platformGetTenant;
+export const platformCreateTenant = platformFunctions.platformCreateTenant;
+export const platformUpdateTenant = platformFunctions.platformUpdateTenant;
+export const platformSetLicense = platformFunctions.platformSetLicense;
+export const platformSetEntitlements = platformFunctions.platformSetEntitlements;
+export const platformSetLimits = platformFunctions.platformSetLimits;
+export const platformSetStorage = platformFunctions.platformSetStorage;
+export const platformSetStatus = platformFunctions.platformSetStatus;
+export const platformListPlans = platformFunctions.platformListPlans;
+export const platformSavePlan = platformFunctions.platformSavePlan;
+export const platformListAudit = platformFunctions.platformListAudit;
+export const platformPushUpdate = platformFunctions.platformPushUpdate;
+export const platformListAdmins = platformFunctions.platformListAdmins;
+export const platformIssueConfig = platformFunctions.platformIssueConfig;
+export const platformInviteOwner = platformFunctions.platformInviteOwner;
+export const tenantResolve = platformFunctions.tenantResolve;
 
 // ------------------------------------------------------------------
 //  صحة النشر (بدون مصادقة — لا يكشف بيانات)
