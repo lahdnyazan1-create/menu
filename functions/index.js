@@ -9,7 +9,6 @@
 //   - opsCommitSale      : تنفيذ فاتورة كاملة (مخزون + قيد + ولاء + توصيل)
 //   - opsRunOperation    : عمليات مرخّصة (استرداد، هدر، جرد، تحويل، شراء،
 //                          توصيل، وردية، عمولات، إقفال ضريبة)
-//   - paymentWebhook     : Webhook موقّع لبوابات الدفع (Stripe-compatible)
 //   - opsHealth          : فحص صحة سريع للنشر
 //
 //  الأمان: كل استدعاء يتحقق من هوية المستخدم وعضويته في المستأجر،
@@ -21,7 +20,6 @@ import { logger } from 'firebase-functions';
 import { defineSecret } from 'firebase-functions/params';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
-import crypto from 'node:crypto';
 
 import {
     commitSale, refundSaleCompletely, recordWaste, stockCount, transferStock,
@@ -41,7 +39,6 @@ const tenantAccess = createTenantAccess({ db });
 
 // أسرار الإنتاج: يحقنها Secret Manager في بيئة الدالة فقط عند ربطها
 const platformSigningKeySecret = defineSecret('PLATFORM_SIGNING_KEY');
-const stripeWebhookSecret = defineSecret('STRIPE_WEBHOOK_SECRET');
 
 function secretValue(secretParam) {
     try {
@@ -341,91 +338,6 @@ export const opsRunOperation = onCall({ region: 'europe-west1', memory: '512MiB'
 });
 
 // ------------------------------------------------------------------
-//  Webhook الدفع (Stripe-compatible)
-//  التوقيع: Stripe-Signature: t=timestamp,v1=hmac_sha256(secret, "t.payload")
-//  الأسرار في متغيرات البيئة: STRIPE_WEBHOOK_SECRET (لا تُخزّن في Firestore)
-// ------------------------------------------------------------------
-export const paymentWebhook = onRequest({
-    region: 'europe-west1', cors: false, secrets: [stripeWebhookSecret]
-}, async (req, res) => {
-    if (req.method !== 'POST') { res.status(405).send('method not allowed'); return; }
-    const secret = secretValue(stripeWebhookSecret) || process.env.STRIPE_WEBHOOK_SECRET;
-    if (!secret) { logger.error('STRIPE_WEBHOOK_SECRET غير مهيأ'); res.status(500).send('webhook not configured'); return; }
-
-    const signature = String(req.headers['stripe-signature'] || '');
-    const raw = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
-    if (!verifyStripeSignature(raw, signature, secret)) {
-        res.status(400).send('invalid signature');
-        return;
-    }
-
-    let event;
-    try {
-        event = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
-    } catch {
-        res.status(400).send('invalid json');
-        return;
-    }
-
-    const slug = event?.data?.object?.metadata?.slug || event?.metadata?.slug;
-    const gatewayRef = event?.data?.object?.id || event?.id;
-    if (!slug || !gatewayRef) { res.status(400).send('missing metadata'); return; }
-
-    try {
-        const ref = tenantRef(slug);
-        const snap = await ref.collection('payments').where('gatewayRef', '==', gatewayRef).limit(1).get();
-        if (snap.empty) {
-            logger.warn('[paymentWebhook] intent not found', gatewayRef);
-            res.status(202).send('ignored');
-            return;
-        }
-        const doc = snap.docs[0];
-        const status = mapStripeStatus(event.type, event.data.object.status);
-        await doc.ref.set({
-            status,
-            gatewayEvent: event.type,
-            gatewayPayload: { status: event.data.object.status, amount: event.data.object.amount },
-            updatedAt: new Date().toISOString(),
-            ...(status === 'paid' ? { paidAt: new Date().toISOString() } : {})
-        }, { merge: true });
-        await auditLog(slug, {
-            uid: 'stripe', name: 'stripe-webhook', action: 'payment.webhook',
-            entityId: doc.id, detail: `${event.type} → ${status}`
-        });
-        logger.info('[paymentWebhook]', slug, gatewayRef, status);
-        res.status(200).send('ok');
-    } catch (err) {
-        logger.error('[paymentWebhook]', err);
-        res.status(500).send('error');
-    }
-});
-
-function verifyStripeSignature(rawBody, header, secret) {
-    const parts = String(header).split(',').reduce((acc, part) => {
-        const [key, value] = part.split('=');
-        acc[key] = value;
-        return acc;
-    }, {});
-    if (!parts.t || !parts.v1) return false;
-    const expected = crypto.createHmac('sha256', secret)
-        .update(`${parts.t}.${rawBody.toString('utf8')}`)
-        .digest('hex');
-    const a = Buffer.from(expected, 'utf8');
-    const b = Buffer.from(parts.v1, 'utf8');
-    if (a.length !== b.length) return false;
-    return crypto.timingSafeEqual(a, b);
-}
-
-function mapStripeStatus(type, stripeStatus) {
-    if (type === 'charge.refunded' || type === 'charge.refund.updated') return 'refunded';
-    if (type === 'charge.failed' || type === 'payment_intent.payment_failed') return 'failed';
-    if (type === 'charge.succeeded' || type === 'payment_intent.succeeded') return 'paid';
-    if (stripeStatus === 'succeeded') return 'paid';
-    if (stripeStatus === 'processing') return 'processing';
-    return 'requires_payment';
-}
-
-// ------------------------------------------------------------------
 //  مزامنة السحابة ووظائف المنصة — نفس طبقة القواعد المختبَرة
 // ------------------------------------------------------------------
 const opsSync = createOpsSync({ db, access: tenantAccess });
@@ -436,8 +348,7 @@ const platformFunctions = createPlatformFunctions({
     db,
     signingKeySecret: platformSigningKeySecret,
     env: {
-        get PLATFORM_SIGNING_KEY() { return secretValue(platformSigningKeySecret); },
-        get STRIPE_WEBHOOK_SECRET() { return secretValue(stripeWebhookSecret); }
+        get PLATFORM_SIGNING_KEY() { return secretValue(platformSigningKeySecret); }
     }
 });
 export const platformOverview = platformFunctions.platformOverview;
