@@ -18,6 +18,7 @@
 
 import { onCall, onRequest, HttpsError } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
+import { defineSecret } from 'firebase-functions/params';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import crypto from 'node:crypto';
@@ -37,6 +38,18 @@ import { createPlatformFunctions } from './platform-functions.js';
 initializeApp();
 const db = getFirestore();
 const tenantAccess = createTenantAccess({ db });
+
+// أسرار الإنتاج: يحقنها Secret Manager في بيئة الدالة فقط عند ربطها
+const platformSigningKeySecret = defineSecret('PLATFORM_SIGNING_KEY');
+const stripeWebhookSecret = defineSecret('STRIPE_WEBHOOK_SECRET');
+
+function secretValue(secretParam) {
+    try {
+        const value = secretParam.value();
+        if (value) return value;
+    } catch { /* غير مربوط/غير مهيأ */ }
+    return null;
+}
 
 // ------------------------------------------------------------------
 //  خريطة المجموعات: مفتاح الحالة ↔ اسم المجموعة في Firestore
@@ -332,9 +345,11 @@ export const opsRunOperation = onCall({ region: 'europe-west1', memory: '512MiB'
 //  التوقيع: Stripe-Signature: t=timestamp,v1=hmac_sha256(secret, "t.payload")
 //  الأسرار في متغيرات البيئة: STRIPE_WEBHOOK_SECRET (لا تُخزّن في Firestore)
 // ------------------------------------------------------------------
-export const paymentWebhook = onRequest({ region: 'europe-west1', cors: false }, async (req, res) => {
+export const paymentWebhook = onRequest({
+    region: 'europe-west1', cors: false, secrets: [stripeWebhookSecret]
+}, async (req, res) => {
     if (req.method !== 'POST') { res.status(405).send('method not allowed'); return; }
-    const secret = process.env.STRIPE_WEBHOOK_SECRET;
+    const secret = secretValue(stripeWebhookSecret) || process.env.STRIPE_WEBHOOK_SECRET;
     if (!secret) { logger.error('STRIPE_WEBHOOK_SECRET غير مهيأ'); res.status(500).send('webhook not configured'); return; }
 
     const signature = String(req.headers['stripe-signature'] || '');
@@ -417,7 +432,14 @@ const opsSync = createOpsSync({ db, access: tenantAccess });
 export const opsSyncPush = opsSync.opsSyncPush;
 export const opsSyncPull = opsSync.opsSyncPull;
 
-const platformFunctions = createPlatformFunctions({ db });
+const platformFunctions = createPlatformFunctions({
+    db,
+    signingKeySecret: platformSigningKeySecret,
+    env: {
+        get PLATFORM_SIGNING_KEY() { return secretValue(platformSigningKeySecret); },
+        get STRIPE_WEBHOOK_SECRET() { return secretValue(stripeWebhookSecret); }
+    }
+});
 export const platformOverview = platformFunctions.platformOverview;
 export const platformListTenants = platformFunctions.platformListTenants;
 export const platformGetTenant = platformFunctions.platformGetTenant;

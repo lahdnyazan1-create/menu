@@ -39,7 +39,7 @@ function fail(err) {
     throw new HttpsError(map[code] || 'internal', err?.message || 'فشل تنفيذ العملية', { code });
 }
 
-export function createPlatformFunctions({ db, env = process.env }) {
+export function createPlatformFunctions({ db, env = process.env, signingKeySecret = null }) {
     const store = createFirestorePlatformStore({ db });
     const access = createTenantAccess({ db });
 
@@ -62,8 +62,8 @@ export function createPlatformFunctions({ db, env = process.env }) {
         };
     }
 
-    function callable(name, handler) {
-        return onCall({ region: REGION, memory: '256MiB', timeoutSeconds: 60 }, async request => {
+    function callable(name, handler, options = {}) {
+        return onCall({ region: REGION, memory: '256MiB', timeoutSeconds: 60, ...options }, async request => {
             try {
                 const result = await handler(request);
                 return { ok: true, ...result };
@@ -259,7 +259,7 @@ export function createPlatformFunctions({ db, env = process.env }) {
                 detail: 'إصدار إعداد موقّع'
             });
             return { config };
-        }),
+        }, signingKeySecret ? { secrets: [signingKeySecret] } : {}),
 
         /**
          * دعوة مالك المطعم: ينشئ حساب مصادقة + عضوية مالك، ويعيد رابط
