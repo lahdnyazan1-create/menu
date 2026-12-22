@@ -15,6 +15,10 @@ on:
         description: 'أهداف النشر (functions أو functions:name1,functions:name2)'
         required: true
         default: 'functions'
+      predelete:
+        description: 'أسماء دوال تُحذف قبل النشر (اختياري، مفصولة بفواصل)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -102,6 +106,14 @@ jobs:
           fs.writeFileSync(dir + '/public.pem', pub);
           console.log('::notice title=PLATFORM_PUBLIC_KEY_B64::' + Buffer.from(pub).toString('base64'));
           NODE
+
+      - name: Delete optional functions
+        if: ${{ inputs.predelete != '' }}
+        run: |
+          names=$(echo "${{ inputs.predelete }}" | tr ',' ' ')
+          echo "::notice title=Deleting::${names}"
+          npx -y firebase-tools@16.0.1 functions:delete ${names} \
+            --project "${{ inputs.project }}" --region europe-west1 --force || true
 
       - name: Clear failed Cloud Run services
         run: |
