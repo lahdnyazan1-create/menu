@@ -443,6 +443,7 @@ node tools/build-pwa.mjs --check
 
 **المعمارية الكاملة وخريطة الملفات والاختبارات:** `docs/PLATFORM_ARCHITECTURE.md`.
 **المراجعة الأمنية وبروتوكول تحقق Chrome/Safari وPWA:** `docs/SECURITY_REVIEW.md`.
+**نشر Firebase (Hosting/Rules/Functions) والأسرار:** `docs/FIREBASE_DEPLOY.md`.
 
 **قبل النشر:**
 ```bash

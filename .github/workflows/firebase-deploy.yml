@@ -1,0 +1,75 @@
+name: Firebase deploy
+
+# نشر يدوي ومقصود (ليس مع كل push) — يتطلب سراً واحداً في GitHub:
+#   FIREBASE_SERVICE_ACCOUNT = محتوى JSON لحساب خدمة Firebase/Google Cloud
+# لا تُرسل هذا الملف أو مفتاحه في المحادثة؛ يُضاف من Settings → Secrets.
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: 'أهداف النشر (مفصولة بفواصل)'
+        required: true
+        default: 'hosting,firestore:rules,firestore:indexes'
+      project:
+        description: 'معرّف مشروع Firebase'
+        required: true
+        default: 'lamsa-menu'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firebase-deploy-${{ inputs.project }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      - name: Verify PWA / tests / functions build
+        run: |
+          node tools/build-pwa.mjs --check
+          npm test
+          npm run check
+          npm --prefix functions run build
+
+      - name: Check service account
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "::error::أضف السر FIREBASE_SERVICE_ACCOUNT (JSON حساب خدمة) قبل النشر."
+            exit 1
+          fi
+
+      - name: Write service account
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/firebase-sa.json"
+          chmod 600 "$RUNNER_TEMP/firebase-sa.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-sa.json" >> "$GITHUB_ENV"
+
+      - name: Deploy
+        run: |
+          npx -y firebase-tools@16.0.1 deploy \
+            --project "${{ inputs.project }}" \
+            --only "${{ inputs.targets }}" \
+            --non-interactive
+
+      - name: Cleanup credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/firebase-sa.json"
