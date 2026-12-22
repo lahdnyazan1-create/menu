@@ -103,6 +103,19 @@ jobs:
           console.log('::notice title=PLATFORM_PUBLIC_KEY_B64::' + Buffer.from(pub).toString('base64'));
           NODE
 
+      - name: Clear failed Cloud Run services
+        run: |
+          if ! command -v gcloud >/dev/null 2>&1; then
+            echo "::warning title=gcloud::غير مثبت — تخطي التنظيف"
+            exit 0
+          fi
+          gcloud auth activate-service-account --quiet --key-file="$GOOGLE_APPLICATION_CREDENTIALS" || true
+          gcloud config set project "${{ inputs.project }}" >/dev/null
+          for svc in opsrunoperation platformlistaudit platformsetstatus; do
+            gcloud run services delete "$svc" --region europe-west1 --quiet >/dev/null 2>&1 || true
+          done
+          echo "::notice title=Cloud Run cleanup::تم حذف الخدمات الفاشلة إن وجدت"
+
       - name: Deploy Functions
         run: |
           status=0
