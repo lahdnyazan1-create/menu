@@ -373,7 +373,7 @@ export const tenantResolve = platformFunctions.tenantResolve;
 // ------------------------------------------------------------------
 //  صحة النشر (بدون مصادقة — لا يكشف بيانات)
 // ------------------------------------------------------------------
-export const opsHealth = onRequest({ region: 'europe-west1', cors: true }, async (req, res) => {
+export const opsHealth = onRequest({ region: 'europe-west1', cors: true, invoker: 'public' }, async (req, res) => {
     const started = Date.now();
     try {
         await db.collection('config').doc('health').get();

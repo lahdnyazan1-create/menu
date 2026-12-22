@@ -1,12 +1,12 @@
 {
     "name": "lamsa-ops-functions",
     "version": "1.0.0",
-    "description": "Lamsa Ops — Cloud Functions (نقطة البيع، العمليات، Webhooks الدفع)",
+    "description": "Lamsa Ops — Cloud Functions (نقطة البيع، العمليات، المزامنة، إدارة المنصة)",
     "type": "module",
     "main": "index.js",
     "private": true,
     "engines": {
-        "node": "20"
+        "node": "22"
     },
     "scripts": {
         "build": "node scripts/sync-domain.mjs",
