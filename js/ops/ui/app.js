@@ -429,6 +429,15 @@ const session = (() => {
     };
 })();
 
+const persistent = {
+    get(key) {
+        try { return localStorage.getItem(key) || ''; } catch { return ''; }
+    },
+    set(key, value) {
+        try { localStorage.setItem(key, value); } catch { /* محظور */ }
+    }
+};
+
 export async function boot() {
     // حقن مخزن جاهز (اختبارات/تضمين)
     if (window.__LAMSA_OPS_STORE__) {
@@ -436,14 +445,6 @@ export async function boot() {
     }
 
     const params = new URLSearchParams(location.search);
-    const persistent = {
-        get(key) {
-            try { return localStorage.getItem(key) || ''; } catch { return ''; }
-        },
-        set(key, value) {
-            try { localStorage.setItem(key, value); } catch { /* محظور */ }
-        }
-    };
     const prefill = {
         baseUrl: params.get('service') || persistent.get('lamsa-ops-service') || session.getItem('lamsa-ops-service') || '',
         tenantId: params.get('tenant') || persistent.get('lamsa-ops-tenant') || session.getItem('lamsa-ops-tenant') || '',
