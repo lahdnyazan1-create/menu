@@ -1,6 +1,9 @@
+import { OPS_APP_VERSION } from '../core/version.js';
+
 // ============================================================
 //  Lamsa — ناقل المزامنة إلى خدمة المطعم المحلية (LAN)
 //  يعمل مع createSyncEngine كطبقة transport.
+//  كل طلب يحمل ترويسة العميل (حماية CSRF) وإصدار التطبيق.
 //  كل الطلبات تحمل مفتاح الجهاز؛ المستأجر يُشتق من الخدمة نفسها.
 // ============================================================
 
@@ -12,9 +15,17 @@ function shortHash(text) {
     return hash.toString(36);
 }
 
+function devicePlatformHeader() {
+    try {
+        const platform = globalThis.navigator?.userAgentData?.platform || globalThis.navigator?.platform || '';
+        return platform ? { 'x-device-platform': String(platform).slice(0, 40) } : {};
+    } catch { return {}; }
+}
+
 export function createLocalTransport({
     baseUrl,
     deviceKey,
+    // ملاحظة: المفتاح قابل للتحديث بعد التدوير عبر setDeviceKey
     tenantId,
     token = null,
     getToken = null,
@@ -35,6 +46,9 @@ export function createLocalTransport({
                 headers: {
                     'content-type': 'application/json',
                     'x-device-key': deviceKey,
+                    'x-lamsa-client': 'ops',
+                    'x-app-version': OPS_APP_VERSION,
+                    ...devicePlatformHeader(),
                     ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
                     ...(sessionToken ? { authorization: `Bearer ${sessionToken}` } : {})
                 },
@@ -64,6 +78,14 @@ export function createLocalTransport({
     return {
         mode: 'local',
         baseUrl: root,
+        get deviceKey() { return deviceKey; },
+        setDeviceKey(next) {
+            if (!next) throw new Error('مفتاح جهاز غير صالح');
+            deviceKey = String(next);
+        },
+        setToken(next) {
+            token = next ? String(next) : null;
+        },
 
         /** دفع دفعة عمليات — يعيد مفاتيح العمليات لا كائناتها */
         async push({ ops = [], deviceId = null } = {}) {
@@ -110,6 +132,12 @@ export function createLocalTransport({
         async stats() { return request('GET', '/api/stats'); },
         async pending(limit = 200) { return request('GET', `/api/ops/pending?limit=${limit}`); },
         async ack(keys) { return request('POST', '/api/ops/ack', { keys }); },
+        async me() { return request('GET', '/api/me'); },
+        async devices() { return request('GET', '/api/devices'); },
+        async createDevice(payload) { return request('POST', '/api/devices', payload); },
+        async revokeDevice(id, reason = '') { return request('PATCH', '/api/devices', { id, revoke: true, reason }); },
+        async renameDevice(id, name) { return request('PATCH', '/api/devices', { id, name }); },
+        async rotateDeviceKey() { return request('POST', '/api/devices/rotate', {}); },
         async backup() { return request('POST', '/api/backup'); },
         async backups() { return request('GET', '/api/backups'); },
         async restore(name) { return request('POST', '/api/restore', { name }); },

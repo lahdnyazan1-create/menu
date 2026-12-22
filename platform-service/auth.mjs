@@ -51,9 +51,18 @@ function sign(value, secret) {
     return b64url(crypto.createHmac('sha256', secret).update(value).digest());
 }
 
-/** إصدار رمز جلسة؛ الصلاحيات تُقرأ من قاعدة البيانات عند كل طلب */
-export function issueToken({ uid, secret, ttlMs = TOKEN_TTL_MS, now = Date.now() }) {
-    const payload = b64url(JSON.stringify({ uid, iat: now, exp: now + ttlMs }));
+/**
+ * إصدار رمز جلسة؛ الصلاحيات تُقرأ من قاعدة البيانات عند كل طلب.
+ * الرمز مربوط بالجهاز (did)، وبإصدار جلسة المستخدم (epoch)، وبإصدار
+ * مفتاح الجهاز (de) — فلا يُعاد استخدامه من جهاز آخر، ولا بعد تغيير
+ * كلمة المرور/تعطيل الحساب، ولا بعد تدوير مفتاح الجهاز.
+ */
+export function issueToken({ uid, secret, ttlMs = TOKEN_TTL_MS, now = Date.now(), deviceId = null, epoch = 1, deviceEpoch = 1 }) {
+    const claimed = {
+        uid, iat: now, exp: now + ttlMs,
+        did: deviceId, epoch: Number(epoch) || 1, de: Number(deviceEpoch) || 1
+    };
+    const payload = b64url(JSON.stringify(claimed));
     return { token: `${payload}.${sign(payload, secret)}`, expiresAt: now + ttlMs };
 }
 

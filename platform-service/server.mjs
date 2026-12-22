@@ -14,9 +14,14 @@
 // ============================================================
 
 import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { openTenantDatabase } from './db.mjs';
+import { readFileSync, existsSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { networkInterfaces } from 'node:os';
+import { openTenantDatabase, SCHEMA_VERSION } from './db.mjs';
 import { hashPassword, verifyPassword, issueToken, verifyToken } from './auth.mjs';
 import { verifyTenantConfig, resolveLocalEntitlements, canWriteStore } from './config.mjs';
 import { accessForOperation } from '../js/platform/access-map.js';
@@ -26,6 +31,94 @@ import { TENANT_ROLES } from '../js/platform/roles.js';
 const MAX_BODY = 2 * 1024 * 1024;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 6;
+const DEVICE_FAIL_WINDOW_MS = 5 * 60 * 1000;
+const DEVICE_FAIL_MAX = 20;
+const CLIENT_HEADER = 'x-lamsa-client';
+const TOUCH_INTERVAL_MS = 30 * 1000;
+const MIME = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.mjs': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.webmanifest': 'application/manifest+json; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.ico': 'image/x-icon',
+    '.woff2': 'font/woff2',
+    '.woff': 'font/woff',
+    '.txt': 'text/plain; charset=utf-8'
+};
+const SECURITY_HEADERS = {
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+    'x-frame-options': 'DENY',
+    'cross-origin-opener-policy': 'same-origin',
+    'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=()'
+};
+const CONTENT_SECURITY_POLICY = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self'",
+    "img-src 'self' data: blob:",
+    "connect-src 'self'",
+    "manifest-src 'self'",
+    "worker-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'"
+].join('; ');
+
+const STATIC_PREFIXES = ['/ops/', '/js/ops/', '/js/platform/'];
+const STATIC_FILES = new Set(['/js/ui-utils.js']);
+const STATIC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function normalizeOrigin(value) {
+    try {
+        const url = new URL(String(value));
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+        return url.origin;
+    } catch { return null; }
+}
+
+function parseOrigins(value) {
+    const list = String(value || '').split(',').map(item => item.trim()).filter(Boolean);
+    if (list.includes('*')) {
+        throw new Error("ALLOWED_ORIGINS='*' غير مسموح — حدّد أصولاً صريحة (مثال: https://ops.example.com)");
+    }
+    return [...new Set(list.map(normalizeOrigin).filter(Boolean))];
+}
+
+function parseHosts(value) {
+    return String(value || '').split(',').map(item => item.trim().toLowerCase()).filter(Boolean);
+}
+
+function isLoopbackHost(host) {
+    const clean = String(host || '').replace(/^\[|\]$/g, '').toLowerCase();
+    return clean === 'localhost' || clean === '::1' || clean.startsWith('127.');
+}
+
+function isLoopbackBind(host) {
+    return isLoopbackHost(host);
+}
+
+function lanAddress() {
+    for (const addresses of Object.values(networkInterfaces())) {
+        for (const address of addresses || []) {
+            if (address.family === 'IPv4' && !address.internal) return address.address;
+        }
+    }
+    return null;
+}
+
+function clientIp(req) {
+    return String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+}
 
 function json(res, status, body) {
     const payload = JSON.stringify(body);
@@ -55,16 +148,14 @@ function readBody(req) {
     });
 }
 
-function corsHeaders(origin, allowedOrigins) {
-    const allowList = allowedOrigins === '*' ? ['*'] : String(allowedOrigins || '').split(',').map(o => o.trim()).filter(Boolean);
-    const allowed = allowList.includes('*') ? '*' : (allowList.includes(origin) ? origin : null);
-    if (!allowed) return {};
+function corsHeaders(origin) {
+    if (!origin) return {};
     return {
-        'access-control-allow-origin': allowed,
+        'access-control-allow-origin': origin,
         'access-control-allow-methods': 'GET,POST,PATCH,OPTIONS',
-        'access-control-allow-headers': 'content-type,x-device-key,authorization,x-tenant-id',
+        'access-control-allow-headers': `content-type,x-device-key,authorization,x-tenant-id,x-app-version,x-device-platform,${CLIENT_HEADER}`,
         'access-control-max-age': '600',
-        ...(allowed !== '*' ? { vary: 'origin' } : {})
+        vary: 'origin'
     };
 }
 
@@ -76,19 +167,37 @@ function permissionsForRole(role, explicit = null) {
 
 /**
  * opts: { tenantId, dataDir, deviceKey?, allowedOrigins?, logger?,
- *         platformPublicKey?, requireConfig? }
+ *         platformPublicKey?, requireConfig?, allowedHosts?, tls?,
+ *         serveOps?, staticDir?, allowInsecureNetwork? }
+ *
+ * الأمان الافتراضي:
+ *   - لا CORS لأي أصل خارجي (قائمة صريحة فقط).
+ *   - الاستماع على 127.0.0.1 افتراضياً؛ الشبكة المحلية تتطلب TLS أو
+ *     موافقة صريحة allowInsecureNetwork (للتطوير فقط).
+ *   - كل طلب تغيير يتطلب JSON + ترويسة x-lamsa-client، ويُرفض أي
+ *     Origin غير مسموح حتى قبل قراءة الجسم (حماية CSRF).
+ *   - فحص Host لمنع DNS rebinding، وتوصيل الرمز بالجهاز وبإصدار الجلسة.
  */
 export function createLocalService({
     tenantId,
     dataDir,
     deviceKey = null,
-    allowedOrigins = '*',
+    allowedOrigins = '',
     logger = console,
     platformPublicKey = null,
-    requireConfig = true
+    requireConfig = true,
+    allowedHosts = '',
+    tls = null,
+    serveOps = true,
+    staticDir = STATIC_ROOT,
+    allowInsecureNetwork = false
 } = {}) {
+    const insecureNetworkAllowed = allowInsecureNetwork === true;
     if (!tenantId) throw new Error('tenantId مطلوب');
     if (!dataDir) throw new Error('dataDir مطلوب');
+    const allowedOriginsList = parseOrigins(allowedOrigins);
+    const allowedHostsList = parseHosts(allowedHosts);
+    const rootDir = path.resolve(staticDir);
     let db = openTenantDatabase({ dataDir, tenantId, deviceKey });
     if (db.deviceKeyPlain) {
         logger.warn('[lamsa] مفتاح جهاز جديد (يُعرض مرة واحدة فقط):');
@@ -99,7 +208,101 @@ export function createLocalService({
     }
 
     const loginAttempts = new Map();
+    const deviceFailures = new Map();
     const tenantSlug = db.tenantId;
+
+    function requestHostname(req) {
+        const raw = String(req.headers.host || '').trim().toLowerCase();
+        if (!raw) return '';
+        if (raw.startsWith('[')) return raw.slice(1, raw.indexOf(']'));
+        return raw.split(':')[0];
+    }
+
+    function hostAllowed(req) {
+        const host = requestHostname(req);
+        if (!host) return false;
+        if (allowedHostsList.includes(host)) return true;
+        if (host === 'localhost' || host.endsWith('.localhost')) return true;
+        if (net.isIP(host)) return true; // لا اعتماد على أسماء نطاقات قابلة لإعادة التوجيه
+        return false;
+    }
+
+    function originAllowed(req, origin) {
+        if (!origin) return true;
+        if (origin === 'null') return false;
+        if (allowedOriginsList.includes(origin)) return true;
+        try {
+            const parsed = new URL(origin);
+            const host = String(req.headers.host || '').toLowerCase();
+            const scheme = tls || req.socket?.encrypted ? 'https' : 'http';
+            return parsed.host.toLowerCase() === host && parsed.protocol === `${scheme}:`;
+        } catch { return false; }
+    }
+
+    function applySecurityHeaders(res, { html = false } = {}) {
+        for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
+        if (tls) res.setHeader('strict-transport-security', 'max-age=15552000');
+        if (html) res.setHeader('content-security-policy', CONTENT_SECURITY_POLICY);
+    }
+
+    function rateLimited(map, key, windowMs, max, { increment = true } = {}) {
+        const now = Date.now();
+        const record = map.get(key);
+        if (!record || now - record.first > windowMs) {
+            if (!increment) return false;
+            map.set(key, { count: 1, first: now });
+            return false;
+        }
+        if (increment) record.count += 1;
+        return record.count > max;
+    }
+
+    function serveStatic(req, res, url) {
+        if (!serveOps || (req.method !== 'GET' && req.method !== 'HEAD')) {
+            json(res, 404, { ok: false, error: 'NOT_FOUND' });
+            return;
+        }
+        let pathname;
+        try { pathname = decodeURIComponent(url.pathname); } catch { json(res, 400, { ok: false, error: 'BAD_PATH' }); return; }
+        if (pathname === '/' || pathname === '/ops') {
+            res.writeHead(302, { location: '/ops/', ...SECURITY_HEADERS });
+            res.end();
+            return;
+        }
+        if ((!STATIC_PREFIXES.some(prefix => pathname.startsWith(prefix)) && !STATIC_FILES.has(pathname)) || pathname.includes('\0')) {
+            json(res, 404, { ok: false, error: 'NOT_FOUND' });
+            return;
+        }
+        let filePath = path.resolve(rootDir, `.${pathname}`);
+        const relative = path.relative(rootDir, filePath);
+        const insideAllowed = relative === 'ops' || relative.startsWith(`ops${path.sep}`)
+            || relative === path.join('js', 'ops') || relative.startsWith(`js${path.sep}ops${path.sep}`)
+            || relative === path.join('js', 'platform') || relative.startsWith(`js${path.sep}platform${path.sep}`)
+            || relative === path.join('js', 'ui-utils.js');
+        if (relative.startsWith('..') || path.isAbsolute(relative) || !insideAllowed) {
+            json(res, 403, { ok: false, error: 'FORBIDDEN' });
+            return;
+        }
+        if (existsSync(filePath) && statSync(filePath).isDirectory()) filePath = path.join(filePath, 'index.html');
+        if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+            json(res, 404, { ok: false, error: 'NOT_FOUND' });
+            return;
+        }
+        const extension = path.extname(filePath).toLowerCase();
+        const isHtml = extension === '.html';
+        applySecurityHeaders(res, { html: isHtml });
+        res.setHeader('content-type', MIME[extension] || 'application/octet-stream');
+        // ملفات القشرة والخدمة يجب أن تُتحقق دائماً حتى يصل التحديث للمتصفح
+        res.setHeader('cache-control', 'no-cache');
+        if (pathname === '/ops/sw.js') res.setHeader('service-worker-allowed', '/ops/');
+        if (req.method === 'HEAD') {
+            res.writeHead(200, { 'content-length': statSync(filePath).size });
+            res.end();
+            return;
+        }
+        res.writeHead(200);
+        res.end(readFileSync(filePath));
+    }
 
     function entitlements() {
         const config = db.getConfig();
@@ -122,14 +325,23 @@ export function createLocalService({
 
     function resetLoginRate(key) { loginAttempts.delete(key); }
 
-    function authenticate(req) {
+    function authenticate(req, device) {
         const header = req.headers.authorization || '';
         const token = header.startsWith('Bearer ') ? header.slice(7) : null;
         if (!token) return { error: 'UNAUTHENTICATED', status: 401 };
         const payload = verifyToken(token, db.serviceSecret());
         if (!payload) return { error: 'SESSION_EXPIRED', status: 401 };
+        // الجلسة مربوطة بالجهاز وبإصدار جلسة المستخدم
+        if (!device || payload.did !== device.id) return { error: 'SESSION_EXPIRED', status: 401 };
         const user = db.getUser(payload.uid);
         if (!user || !user.active) return { error: 'MEMBERSHIP_INACTIVE', status: 403 };
+        if (Number(payload.epoch || 1) !== Number(db.sessionEpoch(user.id))) {
+            return { error: 'SESSION_EXPIRED', status: 401 };
+        }
+        // تدوير مفتاح الجهاز يُبطل كل رموز الجلسة القديمة لذلك الجهاز
+        if (Number(payload.de || 1) !== Number(device.keyEpoch || 1)) {
+            return { error: 'SESSION_EXPIRED', status: 401 };
+        }
         return { user, token: payload };
     }
 
@@ -179,33 +391,153 @@ export function createLocalService({
         return true;
     }
 
-    function withinLimit(res, key, current) {
-        const state = entitlements();
-        const limit = state?.ent.limits?.[key];
-        if (limit === null || limit === undefined) return true;
-        if (Number.isFinite(limit) && current >= limit) {
-            json(res, 409, { ok: false, error: 'LIMIT_EXCEEDED', message: `تجاوزت حد ${key}`, limit, current });
-            return false;
+    const LIMIT_LABELS = {
+        products: 'الأصناف', branches: 'الفروع', users: 'المستخدمون',
+        devices: 'الأجهزة', monthlyOrders: 'الطلبات الشهرية', storageMb: 'التخزين'
+    };
+
+    function limitFor(key) {
+        const value = entitlements()?.ent?.limits?.[key];
+        if (value === null || value === undefined) return null;
+        const numeric = Number(value);
+        return Number.isFinite(numeric) ? numeric : null;
+    }
+
+    /**
+     * بوابة الحدود المركزية: current + adding يجب ألا يتجاوز الحد.
+     * تُستخدم في كل مسار إنشاء على السيرفر (لا تعتمد على الواجهة).
+     */
+    function ensureCapacity(res, key, current, adding = 1) {
+        const limit = limitFor(key);
+        if (limit === null) return true;
+        const used = Math.max(0, Number(current) || 0);
+        const extra = Math.max(0, Number(adding) || 0);
+        if (used + extra <= limit) return true;
+        json(res, 409, {
+            ok: false,
+            error: 'LIMIT_EXCEEDED',
+            message: `تجاوزت حد ${LIMIT_LABELS[key] || key} في الاشتراك`,
+            resource: key,
+            limit,
+            current: used,
+            requested: extra
+        });
+        return false;
+    }
+
+    function newDocCount(ops, store) {
+        const ids = new Set();
+        for (const op of ops) {
+            if (op?.store !== store || op.type === 'delete') continue;
+            const exists = db.getDoc(store, op.id);
+            if (!exists) ids.add(String(op.id));
+        }
+        return ids.size;
+    }
+
+    function saleMonth(op) {
+        const payload = op?.payload || {};
+        const at = payload.createdAt || payload.date || payload.issuedAt || new Date().toISOString();
+        return String(at).slice(0, 7);
+    }
+
+    function newSalesThisMonth(ops) {
+        const month = new Date().toISOString().slice(0, 7);
+        const ids = new Set();
+        for (const op of ops) {
+            if (op?.store !== 'sales' || op.type === 'delete') continue;
+            if (saleMonth(op) !== month) continue;
+            if (!db.getDoc('sales', op.id)) ids.add(String(op.id));
+        }
+        return ids.size;
+    }
+
+    /** كل حدود الإنشاء على دفعة واحدة — قبل أي كتابة ذرّية */
+    function assertCommitLimits(res, ops) {
+        const checks = [
+            { key: 'products', store: 'products', current: () => db.countStore('products') },
+            { key: 'branches', store: 'branches', current: () => db.countStore('branches') },
+            { key: 'monthlyOrders', count: () => newSalesThisMonth(ops), current: () => db.countMonthlySales() }
+        ];
+        for (const check of checks) {
+            const adding = check.count ? check.count() : newDocCount(ops, check.store);
+            if (!adding) continue;
+            if (!ensureCapacity(res, check.key, check.current(), adding)) return false;
+        }
+        const storageLimit = limitFor('storageMb');
+        if (storageLimit !== null) {
+            const bytesLimit = storageLimit * 1024 * 1024;
+            const incoming = ops.reduce((total, op) => {
+                if (op.type === 'delete') return total;
+                return total + Buffer.byteLength(JSON.stringify(op.payload ?? {}), 'utf8') + 512;
+            }, 0);
+            const currentBytes = db.databaseBytes();
+            if (currentBytes + incoming > bytesLimit) {
+                json(res, 409, {
+                    ok: false, error: 'LIMIT_EXCEEDED', message: 'تجاوزت حد التخزين في الاشتراك',
+                    resource: 'storageMb', limit: storageLimit,
+                    current: Math.round(currentBytes / 1024 / 1024 * 100) / 100,
+                    requested: Math.round(incoming / 1024 / 1024 * 100) / 100
+                });
+                return false;
+            }
+            // حدّ صارم على مستوى SQLite: حتى لو أخطأ التقدير لن تُكتب بيانات تتجاوز الحد
+            db.setMaxBytes(bytesLimit);
         }
         return true;
     }
 
-    const server = http.createServer(async (req, res) => {
-        const origin = req.headers.origin || '';
-        const cors = corsHeaders(origin, allowedOrigins);
-        for (const [name, value] of Object.entries(cors)) res.setHeader(name, value);
-        if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
-
-        const url = new URL(req.url, 'http://local');
-        const route = `${req.method} ${url.pathname}`;
+    const requestHandler = async (req, res) => {
+        let route = `${req.method} ${String(req.url || '').split('?')[0]}`;
         try {
+            applySecurityHeaders(res);
+            // منع DNS rebinding: لا نقبل Host عشوائياً
+            if (!hostAllowed(req)) {
+                json(res, 421, { ok: false, error: 'HOST_NOT_ALLOWED', message: 'اسم المضيف غير مسموح لهذه الخدمة' });
+                return;
+            }
+
+            const url = new URL(req.url, 'http://local');
+            const isApi = url.pathname.startsWith('/api/') || url.pathname === '/health';
+            if (!isApi) { serveStatic(req, res, url); return; }
+
+            const origin = req.headers.origin || '';
+            if (!originAllowed(req, origin)) {
+                json(res, 403, { ok: false, error: 'ORIGIN_NOT_ALLOWED', message: 'أصل الطلب غير مسموح' });
+                return;
+            }
+            const cors = corsHeaders(origin);
+            for (const [name, value] of Object.entries(cors)) res.setHeader(name, value);
+
+            if (req.method === 'OPTIONS') {
+                res.writeHead(204, { ...SECURITY_HEADERS, ...cors, vary: 'origin' });
+                res.end();
+                return;
+            }
+
+            // حماية CSRF: الطلبات المتغيّرة JSON + ترويسة مخصصة لا تستطيع
+            // نماذج HTML إرسالها، وpreflight من أصل غير مسموح يُرفض أعلاه.
+            const mutating = !['GET', 'HEAD'].includes(req.method);
+            if (mutating) {
+                const contentType = String(req.headers['content-type'] || '').toLowerCase();
+                if (!contentType.startsWith('application/json')) {
+                    json(res, 415, { ok: false, error: 'UNSUPPORTED_MEDIA_TYPE', message: 'يجب إرسال JSON' });
+                    return;
+                }
+                if (!CLIENT_HEADER || !/^[a-z0-9._-]{3,40}$/i.test(String(req.headers[CLIENT_HEADER] || ''))) {
+                    json(res, 403, { ok: false, error: 'CSRF_HEADER_REQUIRED', message: 'ترويسة العميل المخصصة مطلوبة' });
+                    return;
+                }
+            }
+
+            route = `${req.method} ${url.pathname}`;
             if (route === 'GET /health') {
                 const state = entitlements();
                 json(res, 200, {
                     ok: true,
                     tenantId: tenantSlug,
                     storage: 'local-sqlite',
-                    schema: 1,
+                    schema: SCHEMA_VERSION,
                     provisioned: Boolean(state),
                     license: state?.ent?.license?.state || null,
                     cursor: db.stats().cursor,
@@ -214,11 +546,34 @@ export function createLocalService({
                 return;
             }
 
-            // كل ما يلي يتطلب مفتاح الجهاز (الجهاز مرخّص داخل شبكة المطعم)
+            // كل ما يلي يتطلب مفتاح جهاز فعّال (الجهاز مرخّص داخل شبكة المطعم).
+            // الأجهزة الملغاة تُرفض هنا قبل أي وصول لبيانات المطعم.
             const provided = req.headers['x-device-key'];
-            if (!provided || !db.verifyDeviceKey(provided)) {
+            const failKey = clientIp(req);
+            if (rateLimited(deviceFailures, failKey, DEVICE_FAIL_WINDOW_MS, DEVICE_FAIL_MAX, { increment: false })) {
+                json(res, 429, { ok: false, error: 'TOO_MANY_ATTEMPTS', message: 'محاولات جهاز كثيرة — أعد المحاولة لاحقاً' });
+                return;
+            }
+            const deviceRow = provided ? db.deviceByKey(String(provided)) : null;
+            if (!deviceRow) {
+                rateLimited(deviceFailures, failKey, DEVICE_FAIL_WINDOW_MS, DEVICE_FAIL_MAX);
                 json(res, 401, { ok: false, error: 'UNAUTHORIZED', message: 'مفتاح الجهاز غير صالح' });
                 return;
+            }
+            if (deviceRow.status !== 'active') {
+                json(res, 403, { ok: false, error: 'DEVICE_REVOKED', message: 'هذا الجهاز ملغى من لوحة المطعم' });
+                return;
+            }
+            deviceFailures.delete(failKey);
+            const device = db.getDevice(deviceRow.id);
+            const appVersionHeader = req.headers['x-app-version'] || null;
+            const lastSeen = device.lastSeenAt ? new Date(device.lastSeenAt).getTime() : 0;
+            if (!lastSeen || Date.now() - lastSeen > TOUCH_INTERVAL_MS || (appVersionHeader && appVersionHeader !== device.appVersion)) {
+                db.touchDevice(device.id, {
+                    appVersion: appVersionHeader,
+                    platform: req.headers['x-device-platform'] || null,
+                    ip: clientIp(req)
+                });
             }
 
             const requestedTenant = req.headers['x-tenant-id'] || url.searchParams.get('tenant') || tenantSlug;
@@ -244,7 +599,13 @@ export function createLocalService({
                     return;
                 }
                 resetLoginRate(rateKey);
-                const { token, expiresAt } = issueToken({ uid: credentials.id, secret: db.serviceSecret() });
+                const { token, expiresAt } = issueToken({
+                    uid: credentials.id,
+                    secret: db.serviceSecret(),
+                    deviceId: device.id,
+                    epoch: credentials.sessionEpoch,
+                    deviceEpoch: device.keyEpoch
+                });
                 const user = db.getUser(credentials.id);
                 db.audit({ actor: credentialEmail(credentials), action: 'login', detail: 'تسجيل دخول ناجح' });
                 json(res, 200, { ok: true, token, expiresAt, user });
@@ -278,7 +639,7 @@ export function createLocalService({
             }
 
             // ---- جلسة ----
-            const session = authenticate(req);
+            const session = authenticate(req, device);
             if (session.error) {
                 json(res, session.status, { ok: false, error: session.error, message: 'يلزم تسجيل الدخول' });
                 return;
@@ -311,7 +672,14 @@ export function createLocalService({
                 if (!valid) { json(res, 403, { ok: false, error: 'INVALID_CREDENTIALS' }); return; }
                 const { salt, hash } = await hashPassword(body.newPassword);
                 db.setUserPassword(user.id, { passwordHash: hash, salt });
-                json(res, 200, { ok: true });
+                // تغيير كلمة المرور يبطل كل الجلسات السابقة، ونمنح جلسة جديدة للجهاز الحالي
+                const renewed = issueToken({
+                    uid: user.id, secret: db.serviceSecret(),
+                    deviceId: device.id, epoch: db.sessionEpoch(user.id),
+                    deviceEpoch: device.keyEpoch
+                });
+                db.audit({ actor: user.email, action: 'auth.password', detail: 'تغيير كلمة المرور' });
+                json(res, 200, { ok: true, token: renewed.token, expiresAt: renewed.expiresAt });
                 return;
             }
 
@@ -344,19 +712,26 @@ export function createLocalService({
                 const ops = Array.isArray(body.ops) ? body.ops : [];
                 if (!ops.length) { json(res, 400, { ok: false, error: 'INVALID_INPUT', message: 'لا توجد عمليات' }); return; }
                 if (!authorizeOps(res, user, ops)) return;
-
-                // حدّ الأصناف/الفروع: نتحقق قبل الكتابة
-                const newProducts = ops.filter(op => op.store === 'products' && op.type !== 'delete' && !db.getDoc('products', op.id));
-                if (newProducts.length) {
-                    const current = db.countStore('products');
-                    if (!withinLimit(res, 'products', current)) return;
+                // كل الحدود (أصناف/فروع/طلبات شهرية/تخزين) قبل الكتابة
+                if (!assertCommitLimits(res, ops)) return;
+                let result;
+                try {
+                    result = db.applyCommit({
+                        idempotencyKey: body.idempotencyKey,
+                        actor: user.email,
+                        ops,
+                        atomic: body.atomic !== false
+                    });
+                } catch (error) {
+                    if (/SQLITE_FULL|database or disk is full/i.test(String(error?.message))) {
+                        json(res, 409, {
+                            ok: false, error: 'LIMIT_EXCEEDED', message: 'تجاوزت حد التخزين في الاشتراك',
+                            resource: 'storageMb'
+                        });
+                        return;
+                    }
+                    throw error;
                 }
-                const result = db.applyCommit({
-                    idempotencyKey: body.idempotencyKey,
-                    actor: user.email,
-                    ops,
-                    atomic: body.atomic !== false
-                });
                 json(res, result.conflicts?.length ? 409 : 200, { ok: !result.conflicts?.length, ...result });
                 return;
             }
@@ -376,6 +751,85 @@ export function createLocalService({
                 return;
             }
 
+            // ---- إدارة الأجهزة ----
+            if (route === 'GET /api/devices') {
+                if (!requirePermission(res, user, 'devices.view')) return;
+                const limit = limitFor('devices');
+                const devices = db.listDevices({ includeRevoked: true });
+                const activeCount = devices.filter(item => item.status === 'active').length;
+                json(res, 200, {
+                    ok: true,
+                    devices,
+                    currentId: device.id,
+                    limit,
+                    activeCount,
+                    remaining: limit === null ? null : Math.max(0, limit - activeCount)
+                });
+                return;
+            }
+
+            if (route === 'POST /api/devices') {
+                if (!requirePermission(res, user, 'devices.manage')) return;
+                const body = await readBody(req);
+                if (!ensureCapacity(res, 'devices', db.countDevices({ status: 'active' }), 1)) return;
+                const created = db.createDevice({
+                    name: body.name || 'جهاز جديد',
+                    appVersion: body.appVersion || null,
+                    platform: body.platform || null,
+                    actor: user.email
+                });
+                json(res, 201, {
+                    ok: true,
+                    device: created.device,
+                    deviceKey: created.key,
+                    notice: 'المفتاح يُعرض مرة واحدة فقط — أدخله في الجهاز الجديد'
+                });
+                return;
+            }
+
+            if (route === 'PATCH /api/devices') {
+                if (!requirePermission(res, user, 'devices.manage')) return;
+                const body = await readBody(req);
+                const target = db.getDevice(body.id);
+                if (!target) { json(res, 404, { ok: false, error: 'NOT_FOUND' }); return; }
+                if (body.revoke === true) {
+                    if (target.id === device.id) {
+                        forbidden(res, 'CURRENT_DEVICE', 'لا يمكنك إلغاء الجهاز الذي تستخدمه الآن');
+                        return;
+                    }
+                    const revoked = db.revokeDevice(target.id, { actor: user.email, reason: body.reason || '' });
+                    json(res, 200, { ok: true, device: revoked });
+                    return;
+                }
+                if (body.name) {
+                    const renamed = db.renameDevice(target.id, { name: body.name, actor: user.email });
+                    json(res, 200, { ok: true, device: renamed });
+                    return;
+                }
+                json(res, 400, { ok: false, error: 'INVALID_INPUT', message: 'لا يوجد تغيير مطلوب' });
+                return;
+            }
+
+            if (route === 'POST /api/devices/rotate') {
+                if (!requirePermission(res, user, 'devices.manage')) return;
+                const rotated = db.rotateDeviceKey(device.id, { actor: user.email });
+                // رمز جديد لنفس المستخدم/الجهاز حتى لا تنقطع جلسته بعد التدوير
+                const renewed = issueToken({
+                    uid: user.id, secret: db.serviceSecret(),
+                    deviceId: device.id, epoch: db.sessionEpoch(user.id),
+                    deviceEpoch: rotated.device.keyEpoch
+                });
+                json(res, 200, {
+                    ok: true,
+                    device: rotated.device,
+                    deviceKey: rotated.key,
+                    token: renewed.token,
+                    expiresAt: renewed.expiresAt,
+                    notice: 'المفتاح الجديد يُعرض مرة واحدة — حدّث إعداد الجهاز فوراً'
+                });
+                return;
+            }
+
             // ---- المستخدمون (على السيرفر فقط) ----
             if (route === 'GET /api/users') {
                 if (!requirePermission(res, user, 'staff.view')) return;
@@ -386,12 +840,7 @@ export function createLocalService({
             if (route === 'POST /api/users') {
                 if (!requirePermission(res, user, 'staff.manage')) return;
                 const body = await readBody(req);
-                const state = entitlements();
-                const limit = state?.ent.limits?.users;
-                if (Number.isFinite(limit) && db.listUsers().length >= limit) {
-                    json(res, 409, { ok: false, error: 'LIMIT_EXCEEDED', message: 'تجاوزت حد المستخدمين', limit });
-                    return;
-                }
+                if (!ensureCapacity(res, 'users', db.listUsers().length, 1)) return;
                 if (!isTenantRole(body.role)) {
                     json(res, 400, { ok: false, error: 'INVALID_ROLE', message: 'دور غير معروف' });
                     return;
@@ -464,16 +913,34 @@ export function createLocalService({
         } catch (err) {
             const status = err?.status || 500;
             logger.error?.('[lamsa] طلب فاشل', route, err?.message);
-            json(res, status, { ok: false, error: status === 500 ? 'INTERNAL' : 'BAD_REQUEST', message: err?.message || 'خطأ' });
+            if (!res.headersSent) {
+                const code = status === 413 ? 'PAYLOAD_TOO_LARGE'
+                    : status === 400 ? 'BAD_REQUEST'
+                    : status === 500 ? 'INTERNAL' : 'BAD_REQUEST';
+                json(res, status, { ok: false, error: code, message: status === 500 ? 'خطأ داخلي' : (err?.message || 'خطأ') });
+            } else {
+                try { res.end(); } catch { /* ignore */ }
+            }
         }
-    });
+    };
 
-    function listen({ port = 8787, host = '0.0.0.0' } = {}) {
+    const server = tls
+        ? https.createServer(tls, requestHandler)
+        : http.createServer(requestHandler);
+
+    function listen({ port = 8787, host = '127.0.0.1', allowInsecureNetwork: allowInsecure = insecureNetworkAllowed } = {}) {
+        if (!isLoopbackBind(host) && !tls && !allowInsecure) {
+            return Promise.reject(new Error(
+                'الاستماع على الشبكة بدون TLS ممنوع. استخدم --tls-cert/--tls-key، أو 127.0.0.1، '
+                + 'أو --allow-insecure-network للتطوير فقط.'
+            ));
+        }
         return new Promise((resolve, reject) => {
             server.once('error', reject);
             server.listen(port, host, () => {
                 const address = server.address();
-                resolve({ port: address.port, host: address.address });
+                const protocol = tls ? 'https' : 'http';
+                resolve({ port: address.port, host: address.address, protocol, secure: Boolean(tls) });
             });
         });
     }
@@ -484,7 +951,12 @@ export function createLocalService({
         });
     }
 
-    return { server, listen, close, db: () => db, dataDir, tenantId, platformRoles: PLATFORM_ROLES, tenantRoles: TENANT_ROLES };
+    return {
+        server, listen, close, db: () => db, dataDir, tenantId,
+        platformRoles: PLATFORM_ROLES, tenantRoles: TENANT_ROLES,
+        allowedOrigins: allowedOriginsList,
+        secure: Boolean(tls)
+    };
 }
 
 function credentialEmail(credentials) {
@@ -502,28 +974,56 @@ if (isMain) {
     const tenantId = getArg('tenant', process.env.TENANT_ID);
     const dataDir = path.resolve(getArg('data', process.env.DATA_DIR || './platform-service/data'));
     const port = Number(getArg('port', process.env.PORT || 8787));
-    const host = getArg('host', process.env.HOST || '0.0.0.0');
-    const allowedOrigins = getArg('origins', process.env.ALLOWED_ORIGINS || '*');
+    const host = getArg('host', process.env.HOST || '127.0.0.1');
+    const allowedOrigins = getArg('origins', process.env.ALLOWED_ORIGINS || '');
+    const allowedHosts = getArg('hosts', process.env.ALLOWED_HOSTS || '');
+    const allowInsecure = args.includes('--allow-insecure-network') || process.env.ALLOW_INSECURE_NETWORK === '1';
     let publicKey = null;
     const keyPath = getArg('public-key', process.env.PLATFORM_PUBLIC_KEY_FILE);
-    if (keyPath) {
-        const { readFileSync } = await import('node:fs');
-        publicKey = readFileSync(path.resolve(keyPath), 'utf8');
+    if (keyPath) publicKey = readFileSync(path.resolve(keyPath), 'utf8');
+    let tls = null;
+    const certPath = getArg('tls-cert', process.env.TLS_CERT_FILE);
+    const tlsKeyPath = getArg('tls-key', process.env.TLS_KEY_FILE);
+    if (Boolean(certPath) !== Boolean(tlsKeyPath)) {
+        console.error('يجب توفير --tls-cert و --tls-key معاً');
+        process.exit(1);
+    }
+    if (certPath && tlsKeyPath) {
+        tls = { cert: readFileSync(path.resolve(certPath), 'utf8'), key: readFileSync(path.resolve(tlsKeyPath), 'utf8') };
     }
     if (!tenantId) {
         console.error('مطلوب: --tenant <slug>  (معرّف المطعم)');
         process.exit(1);
     }
-    const service = createLocalService({
-        tenantId, dataDir, deviceKey: process.env.DEVICE_KEY || null,
-        allowedOrigins, platformPublicKey: publicKey,
-        requireConfig: process.env.ALLOW_UNPROVISIONED !== '1'
-    });
+    if (!isLoopbackBind(host) && !tls && !allowInsecure) {
+        console.error('رفض التشغيل: الاستماع على الشبكة بدون TLS يسمح باعتراض المفاتيح والجلسات.');
+        console.error('استخدم: --tls-cert <cert.pem> --tls-key <key.pem>  (انظر platform-service/make-cert.mjs)');
+        process.exit(1);
+    }
+    let service;
+    try {
+        service = createLocalService({
+            tenantId, dataDir, deviceKey: process.env.DEVICE_KEY || null,
+            allowedOrigins, allowedHosts, platformPublicKey: publicKey,
+            tls, allowInsecureNetwork: allowInsecure,
+            requireConfig: process.env.ALLOW_UNPROVISIONED !== '1'
+        });
+    } catch (error) {
+        console.error(`تعذّر تشغيل الخدمة: ${error.message}`);
+        process.exit(1);
+    }
     const address = await service.listen({ port, host });
+    const protocol = address.secure ? 'https' : 'http';
+    const shownHost = isLoopbackBind(host) ? host : (lanAddress() || '<عنوان-الجهاز>');
     console.log(`\nLamsa local service — ${tenantId}`);
-    console.log(`  http://${host}:${address.port}`);
+    console.log(`  ${protocol}://${shownHost}:${address.port}/ops/   ← لوحة التشغيل (نفس الأصل، بلا Mixed Content)`);
+    console.log(`  ${protocol}://${shownHost}:${address.port}/health`);
     console.log(`  data: ${dataDir}`);
-    console.log(`  الترخيص: ${service.db().getConfig() ? 'مطبّق' : 'بانتظار إعداد موقّع من المنصة'}\n`);
+    console.log(`  الأجهزة: ${service.db().listDevices().filter(d => d.status === 'active').length} فعّال`);
+    console.log(`  الترخيص: ${service.db().getConfig() ? 'مطبّق' : 'بانتظار إعداد موقّع من المنصة'}`);
+    if (!tls) console.log('  تحذير: بلا TLS — مقبول على هذا الجهاز فقط (127.0.0.1).');
+    if (!allowedOrigins) console.log('  CORS: لا أصول خارجية مسموحة (الأفضل). أضف --origins عند الحاجة فقط.');
+    console.log('');
     const shutdown = async () => { await service.close(); process.exit(0); };
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);

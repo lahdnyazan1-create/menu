@@ -39,7 +39,8 @@ export const TENANT_ROLES = {
             'customers.view', 'customers.manage', 'loyalty.manage',
             'delivery.view', 'delivery.assign', 'delivery.status', 'driver.settle', 'driver.pay',
             'branches.view', 'branches.manage', 'staff.view', 'staff.manage',
-            'menu.manage', 'settings.view', 'settings.manage', 'domains.manage', 'audit.view'
+            'menu.manage', 'settings.view', 'settings.manage', 'domains.manage', 'audit.view',
+            'devices.view', 'devices.manage'
         ]
     },
     cashier: {
@@ -115,6 +116,8 @@ export const PERMISSIONS = {
     'settings.view': 'عرض الإعدادات',
     'settings.manage': 'تعديل الإعدادات',
     'domains.manage': 'إدارة النطاقات',
+    'devices.view': 'عرض الأجهزة المتصلة',
+    'devices.manage': 'إدارة الأجهزة وإلغاؤها',
     'audit.view': 'عرض سجل التدقيق'
 };
 
