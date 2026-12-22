@@ -46,6 +46,14 @@ jobs:
           chmod 600 "$RUNNER_TEMP/firebase-sa.json"
           echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-sa.json" >> "$GITHUB_ENV"
 
+      - name: Check Functions API
+        run: |
+          status=0
+          npx -y firebase-tools@16.0.1 functions:list \
+            --project "${{ inputs.project }}" > "$RUNNER_TEMP/functions-list.log" 2>&1 || status=$?
+          tail -n 6 "$RUNNER_TEMP/functions-list.log"
+          echo "::notice title=Functions API::exit=${status} $(tail -n 5 "$RUNNER_TEMP/functions-list.log" | tr '\n' ' ' | tail -c 400)"
+
       - name: Ensure PLATFORM_SIGNING_KEY
         run: |
           mkdir -p "$RUNNER_TEMP/keys"
