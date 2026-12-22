@@ -1,0 +1,55 @@
+name: Set platform admin
+
+# يمنح حساب Firebase Auth موجود صلاحية مالك/مسؤول منصة (Custom Claim).
+# أنشئ الحساب أولاً من Firebase Console → Authentication → Users.
+on:
+  workflow_dispatch:
+    inputs:
+      email:
+        description: 'بريد حساب مالك المنصة (يجب أن يكون موجوداً في Authentication)'
+        required: true
+      role:
+        description: 'platform_owner | platform_admin | platform_support'
+        required: true
+        default: 'platform_owner'
+
+permissions:
+  contents: read
+
+jobs:
+  grant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install functions dependencies
+        run: npm --prefix functions install --no-audit --no-fund
+
+      - name: Write service account
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "::error title=Missing secret::FIREBASE_SERVICE_ACCOUNT غير موجود"
+            exit 1
+          fi
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/firebase-sa.json"
+          chmod 600 "$RUNNER_TEMP/firebase-sa.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-sa.json" >> "$GITHUB_ENV"
+
+      - name: Grant platform claim
+        run: |
+          node functions/scripts/set-platform-admin.mjs \
+            --email "${{ inputs.email }}" \
+            --role "${{ inputs.role }}"
+
+      - name: Cleanup credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/firebase-sa.json"
