@@ -127,16 +127,6 @@
       ]
     },
     {
-      "collectionGroup": "payments",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "gatewayRef",
-          "order": "ASCENDING"
-        }
-      ]
-    },
-    {
       "collectionGroup": "customers",
       "queryScope": "COLLECTION",
       "fields": [
@@ -146,26 +136,6 @@
         },
         {
           "fieldPath": "totalSpend",
-          "order": "DESCENDING"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "customers",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "lastVisitAt",
-          "order": "DESCENDING"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "auditLog",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "at",
           "order": "DESCENDING"
         }
       ]
@@ -195,26 +165,6 @@
         {
           "fieldPath": "openedAt",
           "order": "DESCENDING"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "members",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "uid",
-          "order": "ASCENDING"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "sales",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "saleToken",
-          "order": "ASCENDING"
         }
       ]
     }

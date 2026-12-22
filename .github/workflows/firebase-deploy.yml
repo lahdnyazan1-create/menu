@@ -70,6 +70,13 @@ jobs:
             --project "${{ inputs.project }}" \
             --only "${{ inputs.targets }}" \
             --non-interactive 2>&1 | tee "$RUNNER_TEMP/firebase-deploy.log" || status=$?
+          if [ "$status" -eq 0 ] && grep -qE 'Failed to authenticate|Failed to get|^Error:|HTTP Error:|Error: ' "$RUNNER_TEMP/firebase-deploy.log"; then
+            status=1
+          fi
+          if [ "$status" -eq 0 ]; then
+            summary=$(tail -n 5 "$RUNNER_TEMP/firebase-deploy.log" | tr '\n' ' ' | sed 's/%/%25/g')
+            echo "::notice title=Deploy output::$summary"
+          fi
           if [ "$status" -ne 0 ]; then
             clean=$(sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/firebase-deploy.log")
             {
@@ -93,11 +100,15 @@ jobs:
             echo "::notice title=${path}::HTTP ${code}"
             if [ "$code" != "200" ]; then failed=1; fi
           done
-          headers=$(curl -sSI -L --max-time 30 "https://${{ inputs.project }}.web.app/ops/")
+          headers=$(curl -sS -L -D - -o /dev/null --max-time 30 "https://${{ inputs.project }}.web.app/ops/")
+          headers=$(echo "$headers" | tr -d '\r')
           if echo "$headers" | grep -qi '^content-security-policy:'; then
             echo "::notice title=CSP::موجود على /ops/"
           else
             echo "::warning title=CSP::غير موجود على /ops/"
+            echo "$headers" | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::notice title=HDR::$line"
+            done
             failed=1
           fi
           exit "$failed"
