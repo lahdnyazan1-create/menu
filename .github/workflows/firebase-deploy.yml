@@ -65,10 +65,42 @@ jobs:
 
       - name: Deploy
         run: |
+          status=0
           npx -y firebase-tools@16.0.1 deploy \
             --project "${{ inputs.project }}" \
             --only "${{ inputs.targets }}" \
-            --non-interactive
+            --non-interactive 2>&1 | tee "$RUNNER_TEMP/firebase-deploy.log" || status=$?
+          if [ "$status" -ne 0 ]; then
+            clean=$(sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/firebase-deploy.log")
+            {
+              echo "### فشل نشر Firebase"
+              echo '```'
+              echo "$clean" | tail -n 30
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            message=$(echo "$clean" | tail -n 12 | tr '\n' ' ' | sed 's/%/%25/g')
+            echo "::error title=Firebase deploy failed::$message"
+            exit "$status"
+          fi
+
+      - name: Verify live URLs
+        run: |
+          failed=0
+          for path in / /ops/ /ops/sw.js /ops/manifest.json /platform/; do
+            code=$(curl -sS -L -o /dev/null -w '%{http_code}' \
+              --retry 5 --retry-delay 5 --retry-all-errors --max-time 30 \
+              "https://${{ inputs.project }}.web.app${path}" || echo 000)
+            echo "::notice title=${path}::HTTP ${code}"
+            if [ "$code" != "200" ]; then failed=1; fi
+          done
+          headers=$(curl -sSI -L --max-time 30 "https://${{ inputs.project }}.web.app/ops/")
+          if echo "$headers" | grep -qi '^content-security-policy:'; then
+            echo "::notice title=CSP::موجود على /ops/"
+          else
+            echo "::warning title=CSP::غير موجود على /ops/"
+            failed=1
+          fi
+          exit "$failed"
 
       - name: Cleanup credentials
         if: always()
