@@ -13,7 +13,10 @@
         "platform:serve": "node platform-service/server.mjs",
         "platform:provision": "node platform-service/provision.mjs",
         "platform:issue-config": "node platform-service/issue-config.mjs",
-        "platform:admin": "node functions/scripts/set-platform-admin.mjs"
+        "platform:admin": "node functions/scripts/set-platform-admin.mjs",
+        "pwa:build": "node tools/build-pwa.mjs",
+        "pwa:check": "node tools/build-pwa.mjs --check",
+        "platform:cert": "node platform-service/make-cert.mjs"
     },
     "devDependencies": {
         "jsdom": "^25.0.1"

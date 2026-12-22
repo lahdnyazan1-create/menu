@@ -32,7 +32,9 @@
       "_remove-i18n-backup-*/**",
       "_mission2-backup-*/**",
       "platform-service/**",
-      "docs/PLATFORM_ARCHITECTURE.md"
+      "docs/PLATFORM_ARCHITECTURE.md",
+      "tools/**",
+      "docs/SECURITY_REVIEW.md"
     ],
     "cleanUrls": true,
     "rewrites": [

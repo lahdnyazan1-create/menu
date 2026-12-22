@@ -43,7 +43,10 @@ export async function bootTenant({
     dataDir: existingDir = null,
     ownerEmail = 'owner@example.com',
     ownerPassword = 'owner-test-password-123',
-    cleanup = true
+    cleanup = true,
+    serviceOptions = {},
+    host = '127.0.0.1',
+    deviceKey = DEVICE_KEY
 } = {}) {
     const dataDir = existingDir || mkdtempSync(path.join(tmpdir(), 'lamsa-svc-'));
     const keys = generatePlatformKeyPair();
@@ -53,17 +56,24 @@ export async function bootTenant({
     const service = createLocalService({
         tenantId,
         dataDir,
-        deviceKey: DEVICE_KEY,
+        deviceKey,
         platformPublicKey: publicKey === null ? keys.publicKey : publicKey,
-        logger: silent
+        logger: silent,
+        ...serviceOptions
     });
-    const { port } = await service.listen({ port: 0, host: '127.0.0.1' });
-    const base = `http://127.0.0.1:${port}`;
+    const { port, protocol } = await service.listen({ port: 0, host });
+    const base = `${protocol || 'http'}://${host}:${port}`;
 
     const rawCall = async (method, route, body, headers = {}) => {
         const response = await fetch(base + route, {
             method,
-            headers: { 'content-type': 'application/json', 'x-device-key': DEVICE_KEY, ...headers },
+            headers: {
+                'content-type': 'application/json',
+                'x-device-key': deviceKey,
+                'x-lamsa-client': 'ops',
+                'x-app-version': '1.1.0',
+                ...headers
+            },
             body: body === undefined ? undefined : JSON.stringify(body)
         });
         return { status: response.status, body: await response.json().catch(() => ({})) };
@@ -97,7 +107,7 @@ export async function bootTenant({
     };
 
     const transport = () => createLocalTransport({
-        baseUrl: base, deviceKey: DEVICE_KEY, tenantId,
+        baseUrl: base, deviceKey, tenantId,
         getToken: async () => token
     });
 

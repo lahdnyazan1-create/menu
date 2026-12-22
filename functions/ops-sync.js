@@ -72,13 +72,17 @@ export function createOpsSync({ db, access }) {
                 throw new HttpsError('invalid-argument', 'عملية بلا بيانات');
             }
         }
-        await requireWrite(slug, request.auth.uid, ops);
+        const accessResult = await requireWrite(slug, request.auth.uid, ops);
+        const limits = accessResult?.entitlements?.limits || {};
+        const limitBase = await loadLimitCounts(db, slug, limits);
 
         const metaRef = db.doc(`tenants/${slug}/meta/sync`);
         const results = { applied: [], duplicates: [], conflicts: [], cursor: 0 };
 
         try {
             await db.runTransaction(async tx => {
+                // نسخة جديدة في كل محاولة: Firestore قد يعيد تشغيل المعاملة
+                const limitCounts = { ...limitBase };
                 const metaSnap = await tx.get(metaRef);
                 let seq = Number(metaSnap.exists ? metaSnap.data().seq || 0 : 0);
 
@@ -122,6 +126,23 @@ export function createOpsSync({ db, access }) {
 
                     if (results.conflicts.length) continue; // نُرجع التعارضات ونلغي الدفعة
 
+                    // حدود الاشتراك تُفرض على السيرفر قبل أي كتابة (نفس قواعد الخدمة المحلية)
+                    if (!existing || existing._deleted === true) {
+                        const rule = limitRule(op, existing);
+                        if (rule) {
+                            const limit = limits[rule.key];
+                            if (limit !== undefined && limit !== null) {
+                                const used = limitCounts[rule.key] ?? 0;
+                                if (used + 1 > Number(limit)) {
+                                    throw Object.assign(new Error('LIMIT_EXCEEDED'), {
+                                        limitExceeded: { resource: rule.key, limit: Number(limit), current: used }
+                                    });
+                                }
+                                limitCounts[rule.key] = used + 1;
+                            }
+                        }
+                    }
+
                     seq += 1;
                     const version = currentVersion + 1;
                     if (op.type === 'delete') {
@@ -152,6 +173,13 @@ export function createOpsSync({ db, access }) {
         } catch (err) {
             if (err?.conflicts) {
                 return { ok: true, applied: [], duplicates: [], conflicts: err.conflicts, cursor: 0 };
+            }
+            if (err?.limitExceeded) {
+                return {
+                    ok: false, error: 'LIMIT_EXCEEDED',
+                    message: 'تجاوزت حد الاشتراك', ...err.limitExceeded,
+                    applied: [], duplicates: [], conflicts: [], cursor: 0
+                };
             }
             throw new HttpsError('aborted', 'تعذّر تثبيت الدفعة — أعد المحاولة', { reason: String(err?.message || err) });
         }
@@ -201,6 +229,45 @@ export function createOpsSync({ db, access }) {
     });
 
     return { opsSyncPush: push, opsSyncPull: pull };
+}
+
+/**
+ * عدّادات الحدود قبل المعاملة. Countable resources: products, branches.
+ * monthlyOrders تُحسب من فواتير الشهر الحالي (createdAt).
+ */
+async function loadLimitCounts(db, slug, limits = {}) {
+    const counts = {};
+    for (const [key, collectionName] of [['products', 'products'], ['branches', 'branches']]) {
+        if (limits[key] === undefined || limits[key] === null) continue;
+        try {
+            counts[key] = Number((await db.collection(`tenants/${slug}/${collectionName}`).count().get()).data().count || 0);
+        } catch (error) {
+            // فشل العدّ = فشل مغلق، لا نتجاوز حداً لا نستطيع حسابه
+            throw new HttpsError('failed-precondition', `تعذّر حساب حد ${key}`, { reason: String(error?.message || error) });
+        }
+    }
+    if (limits.monthlyOrders !== undefined && limits.monthlyOrders !== null) {
+        const now = new Date();
+        const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+        try {
+            counts.monthlyOrders = Number((await db.collection(`tenants/${slug}/sales`).where('createdAt', '>=', start).count().get()).data().count || 0);
+        } catch (error) {
+            throw new HttpsError('failed-precondition', 'تعذّر حساب حد الطلبات الشهرية', { reason: String(error?.message || error) });
+        }
+    }
+    return counts;
+}
+
+function limitRule(op, existing) {
+    if (!op || op.type === 'delete') return null;
+    if (op.store === 'products') return { key: 'products' };
+    if (op.store === 'branches') return { key: 'branches' };
+    if (op.store === 'sales') {
+        const at = op.payload?.createdAt || op.payload?.date || op.payload?.issuedAt || new Date().toISOString();
+        const month = new Date().toISOString().slice(0, 7);
+        return String(at).slice(0, 7) === month ? { key: 'monthlyOrders' } : null;
+    }
+    return null;
 }
 
 function stripMeta(data) {

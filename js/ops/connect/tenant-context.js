@@ -5,6 +5,7 @@
 // ============================================================
 
 import { createLocalTransport } from './local-transport.js';
+import { OPS_APP_VERSION } from '../core/version.js';
 
 export function permissionSet(context) {
     const permissions = context?.permissions;
@@ -52,9 +53,18 @@ export function applyBranding(branding = {}, { title = null } = {}) {
 export async function connectLocalService({ baseUrl, tenantId, deviceKey, email, password, fetchImpl = globalThis.fetch }) {
     const root = String(baseUrl || '').replace(/\/+$/, '');
     if (!root) throw new Error('عنوان خدمة المطعم مطلوب');
+    // منع Mixed Content: صفحة HTTPS لا تستطيع الاتصال بخدمة HTTP (Chrome/Safari)
+    if (typeof location !== 'undefined' && location.protocol === 'https:' && /^http:\/\//i.test(root)) {
+        throw new Error('الصفحة مفتوحة عبر HTTPS ولا يمكنها الاتصال بخدمة HTTP. افتح لوحة التشغيل من خدمة المطعم نفسها عبر HTTPS.');
+    }
     const response = await fetchImpl(`${root}/api/auth/login`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-device-key': deviceKey },
+        headers: {
+            'content-type': 'application/json',
+            'x-device-key': deviceKey,
+            'x-lamsa-client': 'ops',
+            'x-app-version': OPS_APP_VERSION
+        },
         body: JSON.stringify({ email, password })
     });
     const payload = await response.json().catch(() => ({}));

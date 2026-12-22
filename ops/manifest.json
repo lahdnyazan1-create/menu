@@ -1,0 +1,28 @@
+{
+  "id": "/ops/",
+  "name": "Lamsa Ops — تشغيل المطعم",
+  "short_name": "Lamsa Ops",
+  "description": "نقطة بيع ومخزون ومحاسبة وتوصيل تعمل داخل شبكة المطعم حتى مع انقطاع الإنترنت.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/ops/#/dashboard",
+  "scope": "/ops/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#f5f6fa",
+  "theme_color": "#121a21",
+  "categories": ["business", "productivity", "food"],
+  "prefer_related_applications": false,
+  "icons": [
+    { "src": "/ops/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/ops/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/ops/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/ops/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "نقطة البيع", "short_name": "بيع", "url": "/ops/#/pos", "icons": [{ "src": "/ops/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "المخزون", "short_name": "مخزون", "url": "/ops/#/inventory", "icons": [{ "src": "/ops/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "المبيعات", "short_name": "مبيعات", "url": "/ops/#/sales", "icons": [{ "src": "/ops/icons/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

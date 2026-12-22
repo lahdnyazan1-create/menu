@@ -10,7 +10,7 @@ import { mkdirSync, existsSync, readdirSync, statSync, copyFileSync, rmSync } fr
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 const APPEND_ONLY_STORES = new Set(['sales', 'journals', 'stockMoves', 'payments', 'refunds', 'auditLog', 'deliveries', 'purchaseOrders']);
 const SAFE_ID = /^[a-zA-Z0-9:_\-.]{1,120}$/;
 
@@ -92,13 +92,43 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
             meta TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at DESC);
+        CREATE TABLE IF NOT EXISTS devices (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            key_hash TEXT NOT NULL UNIQUE,
+            key_hint TEXT,
+            key_epoch INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'active',
+            app_version TEXT,
+            platform TEXT,
+            last_seen_at TEXT,
+            last_ip TEXT,
+            created_at TEXT NOT NULL,
+            revoked_at TEXT,
+            revoked_by TEXT,
+            revoked_reason TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_devices_status ON devices(status);
     `);
+
+    // ترقية مخطط آمنة: عمود إصدار الجلسة (لإبطال الجلسات عند تغيير كلمة المرور)
+    const userColumns = db.prepare('PRAGMA table_info(users)').all().map(column => column.name);
+    if (!userColumns.includes('session_epoch')) {
+        db.exec('ALTER TABLE users ADD COLUMN session_epoch INTEGER NOT NULL DEFAULT 1');
+    }
+    const deviceColumns = db.prepare('PRAGMA table_info(devices)').all().map(column => column.name);
+    if (!deviceColumns.includes('key_epoch')) {
+        db.exec('ALTER TABLE devices ADD COLUMN key_epoch INTEGER NOT NULL DEFAULT 1');
+    }
 
     const metaGet = db.prepare('SELECT value FROM meta WHERE key = ?');
     const metaSet = db.prepare('INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
     const has = key => !!metaGet.get(key);
 
-    if (!has('schema_version')) metaSet.run('schema_version', String(SCHEMA_VERSION));
+    const storedSchema = Number(metaGet.get('schema_version')?.value || 0);
+    if (!has('schema_version') || storedSchema < SCHEMA_VERSION) {
+        metaSet.run('schema_version', String(SCHEMA_VERSION));
+    }
     if (!has('tenant_id')) metaSet.run('tenant_id', tenant);
     if (!has('seq')) metaSet.run('seq', '0');
     if (!has('device_key_hash') && deviceKey) metaSet.run('device_key_hash', hashKey(deviceKey));
@@ -113,18 +143,135 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
 
     const getMeta = key => metaGet.get(key)?.value ?? null;
     const setMeta = (key, value) => metaSet.run(key, String(value));
+
+    // ترحيل الجهاز الأساسي القديم (مفتاح واحد في meta) إلى جدول الأجهزة
+    const legacyHash = getMeta('device_key_hash');
+    if (legacyHash && !db.prepare('SELECT 1 FROM devices WHERE key_hash = ?').get(legacyHash)) {
+        const primaryId = `dev-${String(legacyHash).slice(0, 12)}`;
+        db.prepare(`INSERT OR IGNORE INTO devices(id, name, key_hash, key_hint, status, created_at)
+            VALUES(?, ?, ?, ?, 'active', ?)`).run(
+            primaryId, 'الجهاز الأساسي', legacyHash,
+            deviceKey ? String(deviceKey).slice(-4) : null,
+            new Date().toISOString()
+        );
+    }
     const nextSeq = () => {
         const current = Number(getMeta('seq') || 0) + 1;
         setMeta('seq', current);
         return current;
     };
 
-    function verifyDeviceKey(key) {
-        const stored = getMeta('device_key_hash');
-        if (!stored) return false;
+    // ---------------- الأجهزة ----------------
+    // المفاتيح تُخزَّن كبصمة SHA-256 فقط، ولا تُعاد أبداً بعد الإنشاء.
+    function deviceByKey(key) {
+        if (!key || typeof key !== 'string') return null;
+        const row = db.prepare('SELECT * FROM devices WHERE key_hash = ?').get(hashKey(key));
+        if (!row) return null;
+        // مقارنة ثابتة الزمن كطبقة إضافية (الاستعلام نفسه مطابق تماماً)
         const incoming = Buffer.from(hashKey(key), 'hex');
-        const expected = Buffer.from(stored, 'hex');
-        return incoming.length === expected.length && crypto.timingSafeEqual(incoming, expected);
+        const expected = Buffer.from(row.key_hash, 'hex');
+        if (incoming.length !== expected.length || !crypto.timingSafeEqual(incoming, expected)) return null;
+        return row;
+    }
+
+    function verifyDeviceKey(key) {
+        const row = deviceByKey(key);
+        return Boolean(row && row.status === 'active');
+    }
+
+    function deviceId() {
+        return `dev-${crypto.randomBytes(8).toString('hex')}`;
+    }
+
+    function serializeDevice(row, { includeHash = false } = {}) {
+        if (!row) return null;
+        const device = {
+            id: row.id,
+            name: row.name,
+            status: row.status,
+            appVersion: row.app_version || null,
+            platform: row.platform || null,
+            lastSeenAt: row.last_seen_at || null,
+            lastIp: row.last_ip || null,
+            keyHint: row.key_hint || null,
+            keyEpoch: Number(row.key_epoch || 1),
+            createdAt: row.created_at,
+            revokedAt: row.revoked_at || null,
+            revokedBy: row.revoked_by || null,
+            revokedReason: row.revoked_reason || null
+        };
+        if (includeHash) device.keyHash = row.key_hash;
+        return device;
+    }
+
+    function createDevice({ name = 'جهاز جديد', key = null, appVersion = null, platform = null, actor = 'system' } = {}) {
+        const plain = key || crypto.randomBytes(32).toString('base64url');
+        const id = deviceId();
+        const now = new Date().toISOString();
+        db.prepare(`INSERT INTO devices(id, name, key_hash, key_hint, status, app_version, platform, created_at)
+            VALUES(?, ?, ?, ?, 'active', ?, ?, ?)`).run(
+            id, String(name).slice(0, 80), hashKey(plain),
+            plain.slice(-4), appVersion ? String(appVersion).slice(0, 40) : null,
+            platform ? String(platform).slice(0, 40) : null, now
+        );
+        audit({ actor, action: 'device.create', detail: id, meta: { name, appVersion } });
+        return { device: getDevice(id), key: plain, plainKey: plain };
+    }
+
+    function getDevice(id) {
+        return serializeDevice(db.prepare('SELECT * FROM devices WHERE id = ?').get(id));
+    }
+
+    function listDevices({ includeRevoked = true } = {}) {
+        const rows = includeRevoked
+            ? db.prepare('SELECT * FROM devices ORDER BY created_at ASC').all()
+            : db.prepare("SELECT * FROM devices WHERE status = 'active' ORDER BY created_at ASC").all();
+        return rows.map(row => serializeDevice(row));
+    }
+
+    function countDevices({ status = 'active' } = {}) {
+        const row = status
+            ? db.prepare('SELECT COUNT(*) AS total FROM devices WHERE status = ?').get(status)
+            : db.prepare('SELECT COUNT(*) AS total FROM devices').get();
+        return Number(row?.total || 0);
+    }
+
+    function touchDevice(id, { appVersion = null, ip = null, platform = null } = {}) {
+        const row = db.prepare('SELECT * FROM devices WHERE id = ?').get(id);
+        if (!row) return null;
+        const now = new Date().toISOString();
+        db.prepare('UPDATE devices SET last_seen_at = ?, last_ip = ?, app_version = COALESCE(?, app_version), platform = COALESCE(?, platform) WHERE id = ?')
+            .run(now, ip ? String(ip).slice(0, 80) : row.last_ip, appVersion ? String(appVersion).slice(0, 40) : null,
+                platform ? String(platform).slice(0, 40) : null, id);
+        return getDevice(id);
+    }
+
+    function revokeDevice(id, { actor = 'system', reason = '' } = {}) {
+        const row = db.prepare('SELECT * FROM devices WHERE id = ?').get(id);
+        if (!row) throw Object.assign(new Error('الجهاز غير موجود'), { status: 404 });
+        db.prepare("UPDATE devices SET status = 'revoked', revoked_at = ?, revoked_by = ?, revoked_reason = ? WHERE id = ?")
+            .run(new Date().toISOString(), String(actor), String(reason).slice(0, 200), id);
+        audit({ actor, action: 'device.revoke', detail: id, meta: { reason } });
+        return getDevice(id);
+    }
+
+    function rotateDeviceKey(id, { actor = 'system' } = {}) {
+        const row = db.prepare('SELECT * FROM devices WHERE id = ?').get(id);
+        if (!row) throw Object.assign(new Error('الجهاز غير موجود'), { status: 404 });
+        if (row.status !== 'active') throw Object.assign(new Error('جهاز ملغى لا يمكن تدوير مفتاحه'), { status: 409 });
+        const plain = crypto.randomBytes(32).toString('base64url');
+        db.prepare('UPDATE devices SET key_hash = ?, key_hint = ?, key_epoch = key_epoch + 1 WHERE id = ?')
+            .run(hashKey(plain), plain.slice(-4), id);
+        audit({ actor, action: 'device.rotate', detail: id });
+        return { device: getDevice(id), key: plain };
+    }
+
+    function renameDevice(id, { name, actor = 'system' } = {}) {
+        const row = db.prepare('SELECT * FROM devices WHERE id = ?').get(id);
+        if (!row) throw Object.assign(new Error('الجهاز غير موجود'), { status: 404 });
+        db.prepare('UPDATE devices SET name = ? WHERE id = ?').run(String(name).slice(0, 80), id);
+        audit({ actor, action: 'device.rename', detail: id, meta: { name } });
+        return getDevice(id);
     }
 
     function audit({ actor = 'system', action, detail = '', meta = null } = {}) {
@@ -307,6 +454,47 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         return db.prepare('SELECT COUNT(*) AS n FROM docs WHERE store = ? AND deleted = 0').get(String(store)).n;
     }
 
+    function databaseBytes() {
+        const sizes = [file, `${file}-wal`, `${file}-shm`]
+            .filter(candidate => existsSync(candidate))
+            .map(candidate => statSync(candidate).size);
+        return sizes.reduce((total, size) => total + size, 0);
+    }
+
+    /** عدد الطلبات (فواتير البيع) في الشهر الحالي — بالتاريخ الميلادي UTC */
+    function countMonthlySales({ month = new Date().toISOString().slice(0, 7) } = {}) {
+        try {
+            const row = db.prepare(`SELECT COUNT(*) AS total FROM docs
+                WHERE store = 'sales' AND deleted = 0
+                  AND substr(COALESCE(
+                        json_extract(data, '$.createdAt'),
+                        json_extract(data, '$.date'),
+                        json_extract(data, '$.issuedAt'),
+                        updated_at), 1, 7) = ?`).get(month);
+            return Number(row?.total || 0);
+        } catch (error) {
+            // احتياطي إن لم تكن JSON1 متاحة
+            const rows = db.prepare("SELECT data, updated_at FROM docs WHERE store = 'sales' AND deleted = 0").all();
+            return rows.filter(row => {
+                let payload = {};
+                try { payload = JSON.parse(row.data || '{}'); } catch { /* تجاهل */ }
+                const at = payload.createdAt || payload.date || payload.issuedAt || row.updated_at;
+                return String(at || '').slice(0, 7) === month;
+            }).length;
+        }
+    }
+
+    /** حدّ تخزين صارم على مستوى SQLite نفسه (حد أعلى للصفحات) */
+    function setMaxBytes(bytes) {
+        const limit = Number(bytes);
+        if (!Number.isFinite(limit) || limit <= 0) return null;
+        const pageSize = Number(db.prepare('PRAGMA page_size').get()?.page_size || 4096);
+        const currentPages = Number(db.prepare('PRAGMA page_count').get()?.page_count || 0);
+        const maxPages = Math.max(currentPages, Math.floor(limit / pageSize));
+        db.exec(`PRAGMA max_page_count = ${maxPages}`);
+        return { pageSize, maxPages };
+    }
+
     function stats() {
         const docs = db.prepare('SELECT COUNT(*) AS n FROM docs WHERE deleted = 0').get().n;
         const ops = db.prepare('SELECT COUNT(*) AS n FROM ops_log').get().n;
@@ -407,8 +595,9 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
             permissions: patch.permissions !== undefined ? JSON.stringify(patch.permissions) : row.permissions,
             active: patch.active !== undefined ? (patch.active ? 1 : 0) : row.active
         };
-        db.prepare('UPDATE users SET name = ?, role = ?, permissions = ?, active = ?, updated_at = ? WHERE id = ?')
-            .run(next.name, next.role, next.permissions, next.active, new Date().toISOString(), id);
+        const epochBump = next.active !== row.active ? 1 : 0;
+        db.prepare('UPDATE users SET name = ?, role = ?, permissions = ?, active = ?, session_epoch = session_epoch + ?, updated_at = ? WHERE id = ?')
+            .run(next.name, next.role, next.permissions, next.active, epochBump, new Date().toISOString(), id);
         audit({ actor: 'system', action: 'user.update', detail: row.email, meta: { role: next.role, active: next.active === 1 } });
         return getUser(id);
     }
@@ -416,7 +605,7 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
     function setUserPassword(id, { passwordHash, salt }) {
         const row = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
         if (!row) throw Object.assign(new Error('المستخدم غير موجود'), { status: 404 });
-        db.prepare('UPDATE users SET password_hash = ?, salt = ?, updated_at = ? WHERE id = ?')
+        db.prepare('UPDATE users SET password_hash = ?, salt = ?, session_epoch = session_epoch + 1, updated_at = ? WHERE id = ?')
             .run(passwordHash, salt, new Date().toISOString(), id);
         audit({ actor: 'system', action: 'user.password', detail: row.email });
         return true;
@@ -426,7 +615,16 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
     function userCredentials(email) {
         const row = findUserByEmail(email);
         if (!row) return null;
-        return { id: row.id, email: row.email, name: row.name, role: row.role, active: row.active === 1, passwordHash: row.password_hash, salt: row.salt };
+        return {
+            id: row.id, email: row.email, name: row.name, role: row.role,
+            active: row.active === 1, passwordHash: row.password_hash, salt: row.salt,
+            sessionEpoch: Number(row.session_epoch || 1)
+        };
+    }
+
+    function sessionEpoch(id) {
+        const row = db.prepare('SELECT session_epoch FROM users WHERE id = ?').get(id);
+        return row ? Number(row.session_epoch || 1) : null;
     }
 
     function serviceSecret() {
@@ -472,6 +670,19 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         created,
         deviceKeyPlain,
         verifyDeviceKey,
+        deviceByKey,
+        createDevice,
+        getDevice,
+        listDevices,
+        countDevices,
+        touchDevice,
+        revokeDevice,
+        rotateDeviceKey,
+        renameDevice,
+        sessionEpoch,
+        databaseBytes,
+        countMonthlySales,
+        setMaxBytes,
         state,
         getDoc,
         applyCommit,

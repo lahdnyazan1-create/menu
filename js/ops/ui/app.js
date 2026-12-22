@@ -436,11 +436,19 @@ export async function boot() {
     }
 
     const params = new URLSearchParams(location.search);
+    const persistent = {
+        get(key) {
+            try { return localStorage.getItem(key) || ''; } catch { return ''; }
+        },
+        set(key, value) {
+            try { localStorage.setItem(key, value); } catch { /* محظور */ }
+        }
+    };
     const prefill = {
-        baseUrl: params.get('service') || session.getItem('lamsa-ops-service') || '',
-        tenantId: params.get('tenant') || session.getItem('lamsa-ops-tenant') || '',
-        deviceKey: params.get('deviceKey') || session.getItem('lamsa-ops-device-key') || '',
-        email: session.getItem('lamsa-ops-email') || ''
+        baseUrl: params.get('service') || persistent.get('lamsa-ops-service') || session.getItem('lamsa-ops-service') || '',
+        tenantId: params.get('tenant') || persistent.get('lamsa-ops-tenant') || session.getItem('lamsa-ops-tenant') || '',
+        deviceKey: params.get('deviceKey') || persistent.get('lamsa-ops-device-key') || session.getItem('lamsa-ops-device-key') || '',
+        email: persistent.get('lamsa-ops-email') || session.getItem('lamsa-ops-email') || ''
     };
 
     // استعادة جلسة سابقة (رمز فقط — لا كلمات مرور)
@@ -464,22 +472,42 @@ export async function boot() {
 
 function renderConnectScreen(prefill = {}, error = null) {
     const root = document.getElementById('app');
+    const defaultService = prefill.baseUrl
+        || (typeof location !== 'undefined' && /^https?:$/.test(location.protocol) && location.pathname.startsWith('/ops') ? location.origin : '');
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
     root.innerHTML = `
     <div class="connect-wrap">
         <form class="connect-card" id="connect-form">
             <div class="brand-logo" style="margin:0 auto 14px;width:64px;height:64px;font-size:1.6rem"><i class="fa-solid fa-utensils"></i></div>
             <h1>الاتصال بخدمة المطعم</h1>
             <p class="notice">تعمل نقطة البيع على بيانات المطعم الحقيقية في خدمة داخل الشبكة (SQLite). لا بيانات تجريبية ولا تخزين في المتصفح.</p>
-            <label>عنوان الخدمة <input id="svc-url" dir="ltr" placeholder="http://192.168.1.20:8787" value="${esc(prefill.baseUrl || '')}" required></label>
+            ${offline ? '<div class="banner warn" style="margin-bottom:12px"><i class="fa-solid fa-wifi"></i><div>لا يوجد إنترنت، لكن التطبيق وواجهته محمّلان محلياً. خدمة المطعم قد تبقى متاحة عبر الشبكة المحلية.</div></div>' : ''}
+            <label>عنوان الخدمة <input id="svc-url" dir="ltr" placeholder="https://192.168.1.20:8787" value="${esc(defaultService)}" required></label>
             <label>معرّف المطعم <input id="svc-tenant" dir="ltr" placeholder="al-sham" value="${esc(prefill.tenantId || '')}" required></label>
             <label>مفتاح الجهاز <input id="svc-key" dir="ltr" type="password" value="${esc(prefill.deviceKey || '')}" required></label>
             <label>البريد الإلكتروني <input id="svc-email" dir="ltr" type="email" value="${esc(prefill.email || '')}" required></label>
             <label>كلمة المرور <input id="svc-password" dir="ltr" type="password" required></label>
             ${error ? `<div class="banner danger" style="margin-top:12px">${esc(error)}</div>` : ''}
             <button class="btn primary" type="submit" style="width:100%;margin-top:16px">دخول</button>
+            <button class="btn ghost" type="button" id="install-app" style="width:100%;margin-top:8px"><i class="fa-solid fa-download"></i> تثبيت التطبيق على هذا الجهاز</button>
             <p class="notice" style="margin-top:12px">لا تملك جهازاً مُصرّحاً؟ يزوّدك مالك المنصة بمفتاح الجهاز أثناء التركيب.</p>
         </form>
     </div>`;
+    document.getElementById('install-app')?.addEventListener('click', async event => {
+        const button = event.currentTarget;
+        const prompt = window.__lamsaInstallPrompt;
+        if (!prompt) {
+            button.disabled = true;
+            button.textContent = 'من قائمة المتصفح: تثبيت / إضافة إلى الشاشة الرئيسية';
+            return;
+        }
+        prompt.prompt();
+        try { await prompt.userChoice; } catch { /* أُلغي */ }
+        window.__lamsaInstallPrompt = null;
+        button.textContent = 'تم طلب التثبيت';
+        button.disabled = true;
+    });
+
     document.getElementById('connect-form').addEventListener('submit', async event => {
         event.preventDefault();
         const button = event.target.querySelector('button');
@@ -493,11 +521,16 @@ function renderConnectScreen(prefill = {}, error = null) {
             password: document.getElementById('svc-password').value
         };
         try {
+            if (location.protocol === 'https:' && /^http:\/\//i.test(values.baseUrl)) {
+                throw new Error('صفحة HTTPS لا يمكنها الاتصال بخدمة HTTP (Mixed Content). افتح اللوحة من خدمة المطعم نفسها عبر HTTPS.');
+            }
             const connection = await connectLocalService(values);
-            session.setItem('lamsa-ops-service', values.baseUrl);
-            session.setItem('lamsa-ops-tenant', values.tenantId);
-            session.setItem('lamsa-ops-device-key', values.deviceKey);
-            session.setItem('lamsa-ops-email', values.email);
+            // بيانات الاتصال تُحفظ محلياً (اعتماد جهاز) لتسهيل الفتح بعد إعادة التشغيل؛
+            // الرمز نفسه يبقى في sessionStorage فقط ولا يُحفظ على القرص.
+            persistent.set('lamsa-ops-service', values.baseUrl);
+            persistent.set('lamsa-ops-tenant', values.tenantId);
+            persistent.set('lamsa-ops-device-key', values.deviceKey);
+            persistent.set('lamsa-ops-email', values.email);
             session.setItem('lamsa-ops-token', connection.token);
             await startServiceApp({
                 transport: connection.transport,
@@ -554,6 +587,9 @@ async function startServiceApp({ transport, tenantId, deviceKey, me, context = n
     });
 
     const app = startApp(store, sessionContext);
+    // الناقل ضروري لإدارة الأجهزة من داخل التطبيق (قائمة/إلغاء/تدوير)
+    app.transport = transport;
+    app.deviceKey = deviceKey;
     applyBranding(sessionContext.branding || {}, { title: sessionContext.name || initialState.tenant?.name });
     if (initialState.tenant?.name) {
         app.context.name = initialState.tenant.name;

@@ -92,3 +92,18 @@ test('views: المبالغ المعروضة تطابق أرقام الدفات�
     assert.ok(html.length > 1000 && html2.length > 1000);
     assert.equal(typeof fromMinor(total), 'number');
 });
+
+test('view settings: تبويب الأجهزة يعرض الحالة الصحيحة حسب وجود الخدمة', () => {
+    const offlineCtx = makeCtx();
+    offlineCtx.vs = { tab: 'devices' };
+    const noService = settings.default.render(offlineCtx);
+    assert.match(noService, /إدارة الأجهزة تعمل مع خدمة المطعم/);
+
+    const serviceCtx = makeCtx();
+    serviceCtx.vs = { tab: 'devices' };
+    serviceCtx.app.transport = { devices: async () => ({ devices: [], currentId: null }) };
+    const withService = settings.default.render(serviceCtx);
+    assert.match(withService, /id="devicesPanel"/);
+    assert.match(withService, /جارٍ تحميل الأجهزة/);
+    assert.match(withService, /الحد الأقصى للأجهزة يأتي من اشتراكك/);
+});

@@ -123,10 +123,24 @@ node functions/scripts/set-platform-admin.mjs --email owner@example.com --role p
 3. للوضع المحلي: ثبّت الخدمة على جهاز المطعم ثم:
    ```bash
    node platform-service/provision.mjs --tenant al-sham --data ./platform-service/data --email owner@example.com
-   node platform-service/server.mjs --tenant al-sham --data ./platform-service/data --public-key ./platform-public.pem
+
+   # شهادة TLS محلية (تشمل localhost وعناوين LAN) — تُثبَّت كجذر موثوق على الأجهزة مرة واحدة
+   node platform-service/make-cert.mjs --dir ./platform-service/data/tls --hosts 192.168.1.20
+
+   node platform-service/server.mjs --tenant al-sham --data ./platform-service/data \
+        --public-key ./platform-public.pem --host 0.0.0.0 \
+        --tls-cert ./platform-service/data/tls/cert.pem --tls-key ./platform-service/data/tls/key.pem
    ```
-   (مفتاح الجهاز يُطبع مرة واحدة، والإعداد الموقّع يُطبّق عبر `POST /api/platform/config`.)
-4. المالك يدخل `/ops/` ويُدخل عنوان الخدمة + مفتاح الجهاز + بيانات حسابه، ثم يبني فريقه وصلاحياته.
+   - الخدمة ترفض الاستماع على LAN بدون TLS (`--allow-insecure-network` للتطوير فقط).
+   - CORS افتراضياً مغلق (same-origin فقط)؛ أضف `--origins https://ops.example.com` عند الحاجة الصريحة.
+   - كل طلب تغيير يتطلب `x-lamsa-client` + JSON (حماية CSRF)، و`Host` غير المعروف يُرفض.
+   - مفتاح الجهاز يُطبع مرة واحدة، والإعداد الموقّع يُطبّق عبر `POST /api/platform/config`.
+4. المالك يفتح **`https://<عنوان-الخدمة>:8787/ops/`** من المتصفح (نفس أصل الخدمة، بلا Mixed Content)،
+   ويُدخل معرّف المطعم + مفتاح الجهاز + بيانات حسابه، ثم يبني فريقه وصلاحياته.
+5. من **الإعدادات → الأجهزة**: أضف أجهزة الكاشير (حد الباقة يُفرض على السيرفر)، راقب آخر اتصال وإصدار
+   التطبيق، وألغِ أي جهاز فوراً أو دوّر مفتاحه. المفتاح يُعرض مرة واحدة فقط.
+6. ثبّت التطبيق من زر «تثبيت التطبيق» أو قائمة المتصفح. بعد التثبيت يعمل الهيكل والواجهة دون إنترنت
+   بعد إعادة تشغيل الجهاز، والبيانات تُقرأ من خدمة المطعم عبر الشبكة المحلية.
 5. انسخ رابط `/r/slug` أو حمّل رمز QR من لوحة المنيو.
 
 > المنيو والأقسام والأصناف تُدار من `/admin` (أو استيراد JSON). دوال المنصة تُدير الترخيص والميزات والتخزين فقط، ولا تُدخل بيانات تجريبية.
@@ -405,11 +419,13 @@ node js/manager/self-check.mjs    # 28 ناجح، 0 فاشل (12 بنداً قب
 الوثائق الكاملة (الفحص، المعمارية، الفجوات، خطة المراحل): `docs/OPS_ROADMAP.md`
 
 ```bash
-npm test        # منطق الأعمال + المنصة + المزامنة + SQLite (140+ اختباراً)
+npm test        # منطق الأعمال + المنصة + المزامنة + SQLite + الأمان + الأجهزة + الحدود + PWA (186 اختباراً)
 npm run check   # فحص ذاتي شامل + رسم كل الشاشات
 npm run smoke   # 18 فحص DOM لشاشات /ops
 npm --prefix functions run build
-npm run serve   # ثم افتح http://localhost:4173/ops/
+npm run serve   # ثم افتح http://localhost:4173/ops/ (بدون Service Worker على منفذ ثابت؟ استخدم خدمة المطعم)
+node tools/build-pwa.mjs   # إعادة توليد ops/sw.js بعد أي تعديل على القشرة/JS
+node tools/build-pwa.mjs --check
 ```
 
 > `/ops/` لم يعد يفتح ببيانات تجريبية: يعرض شاشة اتصال بخدمة المطعم (عنوان الخدمة + معرّف المطعم + مفتاح الجهاز + حساب المستخدم).
@@ -423,9 +439,10 @@ npm run serve   # ثم افتح http://localhost:4173/ops/
 |---|---|
 | `/platform/` | لوحة مالك المنصة: مطاعم، تراخيص، ميزات، حدود، تخزين، باقات، تدقيق، تجهيز ودعوة المالك |
 | `/setup` | شرح حالة التجهيز (لا إنشاء حسابات) |
-| `platform-service/` | خدمة المطعم المحلية: SQLite + جلسات + RBAC + إنفاذ ترخيص + مزامنة + نسخ/استعادة |
+| `platform-service/` | خدمة المطعم المحلية: SQLite + جلسات + RBAC + إنفاذ ترخيص وحدود + أجهزة + TLS/CORS/CSRF + تقديم `/ops` + مزامنة + نسخ/استعادة |
 
 **المعمارية الكاملة وخريطة الملفات والاختبارات:** `docs/PLATFORM_ARCHITECTURE.md`.
+**المراجعة الأمنية وبروتوكول تحقق Chrome/Safari وPWA:** `docs/SECURITY_REVIEW.md`.
 
 **قبل النشر:**
 ```bash

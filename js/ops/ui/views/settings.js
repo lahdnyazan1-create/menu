@@ -49,6 +49,7 @@ export default {
                     { id: 'subscription', label: 'الاشتراك والخطة', icon: 'crown' },
                     { id: 'domains', label: 'النطاقات', count: state.domains.length, icon: 'globe' },
                     { id: 'staff', label: 'الفريق والصلاحيات', count: state.members.length, icon: 'users-gear' },
+                    { id: 'devices', label: 'الأجهزة', icon: 'mobile-screen' },
                     { id: 'data', label: 'البيانات والتدقيق', icon: 'database' }
                 ],
                 active: tab,
@@ -137,6 +138,11 @@ export default {
                     }
                 });
             },
+            'devices-refresh': () => loadDevices(ctx, root),
+            'add-device': () => openAddDevice(ctx, () => loadDevices(ctx, root)),
+            'revoke-device': el => openRevokeDevice(ctx, el.dataset.id, el.dataset.name, () => loadDevices(ctx, root)),
+            'rotate-device': () => openRotateDevice(ctx, () => loadDevices(ctx, root)),
+            'copy-device-key': el => copyDeviceKey(el),
             'add-member': () => openMemberForm(ctx),
             'edit-member': el => openMemberForm(ctx, el.dataset.id),
             'toggle-member': el => ctx.actions.toggleMember(el.dataset.id),
@@ -146,6 +152,8 @@ export default {
                 input?.click();
             },
         });
+
+        if ((ctx.vs.tab || 'business') === 'devices') loadDevices(ctx, root);
 
         const importFile = root.querySelector('#importFile');
         if (importFile) {
@@ -318,6 +326,24 @@ function renderTab(ctx, { tab, state, sub, plan }) {
             </div>`;
     }
 
+    if (tab === 'devices') {
+        if (!ctx.app.transport) {
+            return infoBanner({
+                icon: 'mobile-screen',
+                title: 'إدارة الأجهزة تعمل مع خدمة المطعم',
+                text: 'هذه الصفحة تحتاج اتصالاً مباشراً بخدمة المطعم (وضع «محلي متصل»). بعد الاتصال تظهر هنا كل الأجهزة، آخر اتصال لكل جهاز، إصدار التطبيق، وإمكانية الإلغاء الفوري.'
+            });
+        }
+        return `<div class="stack">
+            ${infoBanner({
+                icon: 'shield-halved',
+                title: 'كل جهاز يملك مفتاحاً خاصاً وقابلاً للإلغاء',
+                text: 'الحد الأقصى للأجهزة يأتي من اشتراكك ويُفرض على السيرفر. إلغاء جهاز يوقف اتصاله فوراً حتى لو بقي مفتاحه محفوظاً على الجهاز.'
+            })}
+            <div id="devicesPanel"><div class="notice">جارٍ تحميل الأجهزة…</div></div>
+        </div>`;
+    }
+
     if (tab === 'data') {
         const audit = (state.auditLog || []).slice(0, 40);
         return `<div class="stack">
@@ -423,4 +449,250 @@ function roleScope(role) {
         driver: 'توصيلاته وعهدته فقط عبر تطبيق السائق.',
         waiter: 'الطاولات وإنشاء الطلبات بدون صلاحية الدفع.'
     }[role] || '';
+}
+
+// ------------------------------------------------------------
+//  إدارة الأجهزة (خدمة المطعم المحلية)
+// ------------------------------------------------------------
+
+function lastSeenLabel(iso) {
+    if (!iso) return 'لم يتصل بعد';
+    const time = new Date(iso).getTime();
+    if (!Number.isFinite(time)) return '—';
+    const minutes = Math.max(0, Math.round((Date.now() - time) / 60000));
+    if (minutes < 1) return 'الآن';
+    if (minutes < 60) return `قبل ${minutes} دقيقة`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return `قبل ${hours} ساعة`;
+    return formatDate(iso);
+}
+
+async function loadDevices(ctx, root) {
+    const panelEl = root?.querySelector?.('#devicesPanel');
+    if (!panelEl) return;
+    const transport = ctx.app.transport;
+    if (!transport) return;
+    panelEl.innerHTML = '<div class="notice">جارٍ تحميل الأجهزة…</div>';
+    try {
+        const data = await transport.devices();
+        if (!panelEl.isConnected) return;
+        const canManage = ctx.app.can('devices.manage');
+        const devices = data.devices || [];
+        const active = devices.filter(device => device.status === 'active');
+        const columns = [
+            {
+                label: 'الجهاز',
+                render: device => `<div class="row" style="gap:8px"><b>${esc(device.name)}</b>
+                    ${device.id === data.currentId ? badge('هذا الجهاز', 'accent', 'circle-dot') : ''}
+                    ${device.platform ? `<span class="small muted">${esc(device.platform)}</span>` : ''}</div>
+                    <div class="small muted mono">${esc(device.id)}</div>`
+            },
+            {
+                label: 'الحالة', width: '110px',
+                render: device => device.status === 'active'
+                    ? badge('فعّال', 'ok', 'circle-check')
+                    : badge('ملغى', 'danger', 'ban')
+            },
+            {
+                label: 'إصدار التطبيق', width: '120px',
+                render: device => device.appVersion ? `<span class="mono">${esc(device.appVersion)}</span>` : '—'
+            },
+            {
+                label: 'آخر اتصال', width: '150px',
+                render: device => `<span title="${esc(device.lastSeenAt || '')}">${esc(lastSeenLabel(device.lastSeenAt))}</span>
+                    ${device.lastIp ? `<div class="small muted mono">${esc(device.lastIp)}</div>` : ''}`
+            },
+            {
+                label: 'المفتاح', width: '90px',
+                render: device => device.keyHint ? `<span class="mono">••••${esc(device.keyHint)}</span>` : '—'
+            },
+            {
+                label: 'إجراء', width: '110px',
+                render: device => {
+                    if (!canManage) return '';
+                    if (device.status !== 'active') return badge('موقوف', 'default');
+                    if (device.id === data.currentId) return `<span class="small muted">الحالي</span>`;
+                    return `<button class="btn danger sm" data-act="revoke-device" data-id="${esc(device.id)}" data-name="${esc(device.name)}">
+                        <i class="fa-solid fa-ban"></i><span>إلغاء</span></button>`;
+                }
+            }
+        ];
+        const limitText = data.limit === null || data.limit === undefined
+            ? 'بلا حد للأجهزة'
+            : `${num(active.length)} / ${num(data.limit)} جهاز فعّال`;
+        panelEl.innerHTML = `
+            <div class="row between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
+                <div>
+                    <b>${esc(limitText)}</b>
+                    <div class="small muted">${num(devices.length - active.length)} جهاز ملغى • يُسجَّل آخر اتصال تلقائياً</div>
+                </div>
+                <div class="row" style="gap:6px">
+                    ${button({ label: 'تحديث', act: 'devices-refresh', tone: 'ghost', icon: 'rotate' })}
+                    ${canManage ? button({ label: 'تدوير مفتاح هذا الجهاز', act: 'rotate-device', tone: 'ghost', icon: 'key' }) : ''}
+                    ${canManage ? button({ label: 'إضافة جهاز', act: 'add-device', tone: 'primary', icon: 'plus' }) : ''}
+                </div>
+            </div>
+            ${table({ columns, rows: devices, emptyText: 'لا توجد أجهزة مسجّلة' })}
+            <div class="notice mt-16">مفتاح الجهاز يُعرض مرة واحدة فقط عند الإنشاء أو التدوير. لا تُرسل المفاتيح عبر البريد أو الدردشة — أدخلها على الجهاز مباشرة.</div>`;
+    } catch (err) {
+        if (!panelEl.isConnected) return;
+        panelEl.innerHTML = `<div class="banner danger">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+            <div><b>تعذّر تحميل الأجهزة</b><div class="small">${esc(err?.message || String(err))}</div></div>
+        </div>
+        <div class="row mt-16"><button class="btn ghost" data-act="devices-refresh"><i class="fa-solid fa-rotate"></i> إعادة المحاولة</button></div>`;
+    }
+}
+
+function showDeviceKey(ctx, { title, key, notice, onDone }) {
+    ctx.app.openModal({
+        title,
+        size: 'narrow',
+        body: `<div class="stack">
+            <div class="banner warn"><i class="fa-solid fa-key"></i><div>${esc(notice)}</div></div>
+            <label class="field"><span class="field-label">مفتاح الجهاز</span>
+                <input id="newDeviceKey" class="mono" dir="ltr" readonly value="${esc(key)}">
+            </label>
+            <div class="notice">انسخه الآن — لن يُعرض مرة أخرى. يُدخل في شاشة الاتصال على الجهاز الجديد.</div>
+        </div>`,
+        footer: `<button class="btn ghost" data-act="copy-device-key" data-target="newDeviceKey"><i class="fa-solid fa-copy"></i> نسخ</button>
+            <button class="btn primary" data-act="finish-device-key">تم</button>`,
+        onMount(modalRoot) {
+            bindActs(modalRoot, {
+                'copy-device-key': el => copyDeviceKey(el),
+                'finish-device-key': () => {
+                    ctx.app.closeModal();
+                    onDone?.();
+                }
+            });
+        }
+    });
+}
+
+function openAddDevice(ctx, done) {
+    if (!ctx.app.can('devices.manage')) return ctx.app.toast('لا تملك صلاحية إدارة الأجهزة', 'danger');
+    ctx.app.openModal({
+        title: 'إضافة جهاز جديد',
+        size: 'narrow',
+        body: `<div class="stack">
+            <label class="field"><span class="field-label">اسم الجهاز</span>
+                <input name="deviceName" maxlength="80" placeholder="مثال: كاشير الصالة">
+            </label>
+            <label class="field"><span class="field-label">النظام (اختياري)</span>
+                <input name="devicePlatform" maxlength="40" placeholder="Android / iPad / Windows">
+            </label>
+            <div class="notice">سيُحتسب الجهاز من حد باقتك فوراً، ويُولّد السيرفر مفتاحاً عشوائياً يُعرض مرة واحدة.</div>
+        </div>`,
+        footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button>
+            <button class="btn primary" data-act="confirm-add-device"><i class="fa-solid fa-plus"></i> إنشاء الجهاز</button>`,
+        onMount(modalRoot) {
+            bindActs(modalRoot, {
+                'confirm-add-device': async () => {
+                    const name = modalRoot.querySelector('[name=deviceName]')?.value.trim() || 'جهاز جديد';
+                    const platform = modalRoot.querySelector('[name=devicePlatform]')?.value.trim() || null;
+                    const button = modalRoot.querySelector('[data-act="confirm-add-device"]');
+                    if (button) button.disabled = true;
+                    try {
+                        const result = await ctx.app.transport.createDevice({ name, platform });
+                        ctx.app.closeModal();
+                        showDeviceKey(ctx, {
+                            title: 'الجهاز أُنشئ بنجاح',
+                            key: result.deviceKey,
+                            notice: 'احفظ المفتاح وأدخله على الجهاز الجديد. بعد الإدخال سيظهر الجهاز هنا مع إصدار التطبيق وآخر اتصال.',
+                            onDone: done
+                        });
+                    } catch (err) {
+                        if (button) button.disabled = false;
+                        ctx.app.toast(err?.message || 'تعذّر إنشاء الجهاز', 'danger');
+                    }
+                }
+            });
+        }
+    });
+}
+
+function openRevokeDevice(ctx, id, name, done) {
+    if (!ctx.app.can('devices.manage')) return ctx.app.toast('لا تملك صلاحية إدارة الأجهزة', 'danger');
+    ctx.app.openModal({
+        title: 'إلغاء جهاز',
+        size: 'narrow',
+        body: `<p class="notice">سيتوقف اتصال <b>${esc(name || id)}</b> فوراً، وتُرفض كل طلباته حتى لو بقي مفتاحه محفوظاً. لا يمكن التراجع إلا بإضافة جهاز جديد.</p>`,
+        footer: `<button class="btn ghost" data-act="close-modal">تراجع</button>
+            <button class="btn danger" data-act="confirm-revoke-device"><i class="fa-solid fa-ban"></i> إلغاء الجهاز</button>`,
+        onMount(modalRoot) {
+            bindActs(modalRoot, {
+                'confirm-revoke-device': async () => {
+                    const button = modalRoot.querySelector('[data-act="confirm-revoke-device"]');
+                    if (button) button.disabled = true;
+                    try {
+                        await ctx.app.transport.revokeDevice(id, 'إلغاء من لوحة التشغيل');
+                        ctx.app.closeModal();
+                        ctx.app.toast('أُلغي الجهاز وتوقف اتصاله', 'ok');
+                        done?.();
+                    } catch (err) {
+                        if (button) button.disabled = false;
+                        ctx.app.toast(err?.message || 'تعذّر إلغاء الجهاز', 'danger');
+                    }
+                }
+            });
+        }
+    });
+}
+
+function openRotateDevice(ctx, done) {
+    if (!ctx.app.can('devices.manage')) return ctx.app.toast('لا تملك صلاحية إدارة الأجهزة', 'danger');
+    ctx.app.openModal({
+        title: 'تدوير مفتاح هذا الجهاز',
+        size: 'narrow',
+        body: `<p class="notice">سيُبطَل المفتاح الحالي فوراً ويُولّد السيرفر مفتاحاً جديداً لهذا الجهاز فقط. استخدمه إذا شككت في تسريب المفتاح.</p>`,
+        footer: `<button class="btn ghost" data-act="close-modal">تراجع</button>
+            <button class="btn primary" data-act="confirm-rotate-device"><i class="fa-solid fa-key"></i> توليد مفتاح جديد</button>`,
+        onMount(modalRoot) {
+            bindActs(modalRoot, {
+                'confirm-rotate-device': async () => {
+                    const button = modalRoot.querySelector('[data-act="confirm-rotate-device"]');
+                    if (button) button.disabled = true;
+                    try {
+                        const result = await ctx.app.transport.rotateDeviceKey();
+                        // حدّث الناقل والجلسة فوراً حتى لا ينقطع الجهاز الحالي
+                        if (typeof ctx.app.transport.setDeviceKey === 'function') {
+                            ctx.app.transport.setDeviceKey(result.deviceKey);
+                        }
+                        ctx.app.deviceKey = result.deviceKey;
+                        if (result.token && typeof ctx.app.transport.setToken === 'function') {
+                            ctx.app.transport.setToken(result.token);
+                            try { sessionStorage.setItem('lamsa-ops-token', result.token); } catch { /* محظور */ }
+                        }
+                        try {
+                            localStorage.setItem('lamsa-ops-device-key', result.deviceKey);
+                            sessionStorage.setItem('lamsa-ops-device-key', result.deviceKey);
+                        } catch { /* محظور */ }
+                        ctx.app.closeModal();
+                        showDeviceKey(ctx, {
+                            title: 'تم تدوير المفتاح',
+                            key: result.deviceKey,
+                            notice: 'المفتاح القديم أُبطل. هذا الجهاز محدّث تلقائياً بالمفتاح الجديد، لكن أي نسخة أخرى من المفتاح القديم لن تعمل.',
+                            onDone: done
+                        });
+                    } catch (err) {
+                        if (button) button.disabled = false;
+                        ctx.app.toast(err?.message || 'تعذّر تدوير المفتاح', 'danger');
+                    }
+                }
+            });
+        }
+    });
+}
+
+async function copyDeviceKey(el) {
+    const targetId = el?.dataset?.target || 'newDeviceKey';
+    const input = document.getElementById(targetId);
+    if (!input) return;
+    try {
+        input.select();
+        await navigator.clipboard.writeText(input.value);
+    } catch {
+        try { document.execCommand('copy'); } catch { /* ignore */ }
+    }
+    input.select();
 }
