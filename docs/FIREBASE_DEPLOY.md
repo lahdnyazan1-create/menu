@@ -82,20 +82,25 @@ node functions/scripts/set-platform-admin.mjs --email owner@example.com --role p
 
 الملف `.github/workflows/firebase-deploy.yml` جاهز، ويعمل يدوياً فقط (`workflow_dispatch`).
 
-1. أنشئ Service Account في Google Cloud للمشروع `lamsa-menu` بصلاحيات:
-   - Firebase Hosting Admin
-   - Cloud Functions Admin
-   - Service Account User
-   - Cloud Datastore/Firestore Rules Admin (أو Firebase Rules Admin)
-   - Secret Manager Admin (إذا ستستخدم Functions/الأسرار)
-2. نزّل مفتاح JSON.
+1. أنشئ Service Account في Google Cloud للمشروع `lamsa-menu`.
+   للنطاق الحالي (**Hosting + Firestore Rules/Indexes فقط**) امنحه أقل صلاحيات:
+   - `Firebase Hosting Admin` — `roles/firebasehosting.admin`
+   - `Firebase Rules Admin` — `roles/firebaserules.admin`
+   - `Cloud Datastore Index Admin` — `roles/datastore.indexAdmin`
+   - (اختياري) `Service Usage Consumer` — `roles/serviceusage.serviceUsageConsumer`
+
+   لا تمنح `Owner` أو `Editor` لهذا الغرض. إذا أضفت `functions` لاحقاً أضف
+   `Cloud Functions Admin` و`Service Account User` و`Secret Manager Admin`.
+2. نزّل مفتاح JSON (Keys → Add key → JSON).
 3. في GitHub: **Settings → Secrets and variables → Actions → New repository secret**
    - الاسم: `FIREBASE_SERVICE_ACCOUNT`
    - القيمة: محتوى JSON كاملاً.
 4. **Actions → Firebase deploy → Run workflow**:
-   - `targets`: `hosting,firestore:rules,firestore:indexes` للواجهات،
-     أو أضف `functions` بعد إنشاء الأسرار.
+   - `targets`: `hosting,firestore:rules,firestore:indexes` (الافتراضي — النطاق الحالي).
+     أضف `functions` لاحقاً بعد إنشاء الأسرار وخطة Blaze.
    - `project`: `lamsa-menu`.
+5. راقب الـrun. عند النجاح يصبح الموقع على:
+   `https://lamsa-menu.web.app/` و`https://lamsa-menu.web.app/ops/`.
 
 > لا تضع JSON حساب الخدمة في المستودع أو في ملفات المشروع. الملف يُكتب مؤقتاً في
 > ذاكرة عامل GitHub ويُحذف في نهاية التشغيل.
@@ -119,3 +124,18 @@ node functions/scripts/set-platform-admin.mjs --email owner@example.com --role p
   `customDomain` للمطعم من لوحة المنصة فقط بعد ربط DNS.
 - بعد أي تغيير في `ops/` أو `js/ops/` شغّل `node tools/build-pwa.mjs` قبل النشر،
   وإلا سيفشل فحص `--check` في الـworkflow.
+
+
+---
+
+## استكشاف أخطاء النشر
+
+| الرسالة | السبب | الحل |
+|---|---|---|
+| `Failed to authenticate` | لا يوجد `FIREBASE_SERVICE_ACCOUNT` أو JSON غير صالح | أضف السر كاملاً (بما فيه `private_key`) وأعد التشغيل |
+| `The caller does not have permission` | صلاحية ناقصة في Service Account | أضف `Firebase Hosting Admin` / `Firebase Rules Admin` / `Cloud Datastore Index Admin` |
+| `is not a Firebase project` | المشروع غير موجود أو غير مرتبط بـFirebase | أنشئ مشروع `lamsa-menu` في Firebase Console أو غيّر `project` |
+| `Could not find a valid Firebase app` | نشر Functions بدون تهيئة | النطاق الحالي لا يشمل Functions |
+| `HTTP Error: 403, The project ... has been deleted` | مشروع محذوف/موقوف | تحقق من المشروع في Google Cloud Console |
+
+> لا تضع مفتاح حساب الخدمة في `.env` أو في ملف داخل المستودع. السر في GitHub فقط.
