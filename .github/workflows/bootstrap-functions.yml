@@ -115,6 +115,15 @@ jobs:
           fi
           echo "::notice title=Functions deploy::$(tail -n 3 "$RUNNER_TEMP/functions-deploy.log" | tr '\n' ' ')"
 
+      - name: List deployed functions
+        if: always()
+        run: |
+          npx -y firebase-tools@16.0.1 functions:list \
+            --project "${{ inputs.project }}" > "$RUNNER_TEMP/functions-after.log" 2>&1 || true
+          while IFS= read -r line; do
+            [ -n "$line" ] && echo "::notice title=FN::$line"
+          done < "$RUNNER_TEMP/functions-after.log"
+
       - name: Verify opsHealth
         run: |
           code=$(curl -sS -o "$RUNNER_TEMP/health.json" -w '%{http_code}' \
