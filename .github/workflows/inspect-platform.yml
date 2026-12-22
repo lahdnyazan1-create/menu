@@ -1,0 +1,50 @@
+name: Inspect platform
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install functions dependencies
+        run: npm --prefix functions install --no-audit --no-fund
+      - name: Write service account
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/firebase-sa.json"
+          chmod 600 "$RUNNER_TEMP/firebase-sa.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-sa.json" >> "$GITHUB_ENV"
+      - name: Read platform records
+        run: |
+          cat > functions/scripts/_inspect.mjs <<'NODE'
+          import { initializeApp, applicationDefault } from 'firebase-admin/app';
+          import { getFirestore } from 'firebase-admin/firestore';
+          initializeApp({ credential: applicationDefault() });
+          const db = getFirestore();
+          const tenants = await db.collection('platformTenants').get();
+          const users = await db.collection('users').get();
+          const members = await db.collectionGroup('members').limit(100).get();
+          const out = {
+            tenants: tenants.docs.map(d => ({ id: d.id, name: d.data().name, status: d.data().status, planId: d.data().planId })),
+            users: users.docs.map(d => ({ uid: d.id, email: d.data().email, role: d.data().role || null, tenantId: d.data().tenantId || null, platformAdmin: d.data().platformAdmin === true, active: d.data().active !== false })),
+            members: members.docs.map(d => ({ path: d.ref.path, email: d.data().email, role: d.data().role, active: d.data().active !== false }))
+          };
+          console.log(JSON.stringify(out));
+          NODE
+          out=$(node functions/scripts/_inspect.mjs 2>&1)
+          echo "$out" | while IFS= read -r line; do
+            [ -n "$line" ] && echo "::notice title=Platform::$line"
+          done
+      - name: Cleanup credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/firebase-sa.json" functions/scripts/_inspect.mjs
