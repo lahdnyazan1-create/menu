@@ -93,11 +93,15 @@ jobs:
             echo "::notice title=${path}::HTTP ${code}"
             if [ "$code" != "200" ]; then failed=1; fi
           done
-          headers=$(curl -sSI -L --max-time 30 "https://${{ inputs.project }}.web.app/ops/")
+          headers=$(curl -sS -L -D - -o /dev/null --max-time 30 "https://${{ inputs.project }}.web.app/ops/")
+          headers=$(echo "$headers" | tr -d '\r')
           if echo "$headers" | grep -qi '^content-security-policy:'; then
             echo "::notice title=CSP::موجود على /ops/"
           else
             echo "::warning title=CSP::غير موجود على /ops/"
+            echo "$headers" | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::notice title=HDR::$line"
+            done
             failed=1
           fi
           exit "$failed"
