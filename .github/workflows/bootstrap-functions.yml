@@ -113,7 +113,11 @@ jobs:
             echo "::error title=Functions deploy failed::$message"
             exit "$status"
           fi
-          echo "::notice title=Functions deploy::$(tail -n 3 "$RUNNER_TEMP/functions-deploy.log" | tr '\n' ' ')"
+          clean=$(sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/functions-deploy.log")
+          echo "::notice title=Functions deploy tail::$(echo "$clean" | tail -n 15 | tr '\n' ' ' | tail -c 1500)"
+          echo "$clean" | grep -iE 'error|denied|permission|failed|cannot|unable' | while IFS= read -r line; do
+            [ -n "$line" ] && echo "::warning title=Deploy::$line"
+          done
 
       - name: List deployed functions
         if: always()
