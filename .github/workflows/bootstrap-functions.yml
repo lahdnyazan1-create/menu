@@ -105,7 +105,7 @@ jobs:
           npx -y firebase-tools@16.0.1 deploy \
             --project "${{ inputs.project }}" \
             --only functions \
-            --non-interactive 2>&1 | tee "$RUNNER_TEMP/functions-deploy.log" || status=$?
+            --non-interactive --force 2>&1 | tee "$RUNNER_TEMP/functions-deploy.log" || status=$?
           if [ "$status" -eq 0 ] && grep -qE 'Failed to authenticate|^Error:|HTTP Error:|Error: ' "$RUNNER_TEMP/functions-deploy.log"; then
             status=1
           fi
@@ -130,6 +130,8 @@ jobs:
           while IFS= read -r line; do
             [ -n "$line" ] && echo "::notice title=FN::$line"
           done < "$RUNNER_TEMP/functions-after.log"
+          names=$(tr -d '\r' < "$RUNNER_TEMP/functions-after.log" | awk -F'│' '$2 ~ /[A-Za-z]/ {gsub(/^ +| +$/,"",$2); if ($2 != "Function") printf "%s ", $2}')
+          echo "::notice title=Functions deployed::${names}"
 
       - name: Verify opsHealth
         run: |
