@@ -1,8 +1,12 @@
 // ============================================================
 //  Lamsa Ops — الهيكل الرئيسي (Shell + Router + Modals + Toasts)
 // ============================================================
-import { createLocalStore } from '../data/local-store.js';
-import { createActions } from './actions.js';
+import { createActions, guardActions } from './actions.js';
+import { createServiceStore, stateFromDocs } from '../connect/service-store.js';
+import { createLocalTransport } from '../connect/local-transport.js';
+import { connectLocalService, applyBranding, can, hasFeature } from '../connect/tenant-context.js';
+import { createSyncEngine, createMemorySyncStorage } from '../../platform/sync.js';
+import { createIndexedDbSyncStorage } from '../connect/local-transport.js';
 import * as ops from '../domain/operations.js';
 import { money, num, esc } from './components.js';
 import { periodRange } from '../core/dates.js';
@@ -43,7 +47,21 @@ export function routeFromHash() {
     return VIEWS[raw] ? raw : 'dashboard';
 }
 
-export function createApp(store) {
+const VIEW_FEATURE = {
+    pos: 'pos',
+    sales: 'sales',
+    drivers: 'delivery',
+    inventory: 'inventory',
+    recipes: 'recipes',
+    accounting: 'accounting',
+    payments: 'payments',
+    loyalty: 'loyalty',
+    ai: 'aiAssistant',
+    branches: 'branches'
+};
+
+export function createApp(store, session = {}) {
+    const context = session.context || {};
     const app = {
         store,
         state: store.getState(),
@@ -52,8 +70,14 @@ export function createApp(store) {
         period: 'last30',
         viewState: {},
         modal: null,
-        user: { name: 'مدير التشغيل', role: 'owner', email: 'owner@lamsa.app' },
-        theme: localStorage.getItem('lamsa-ops-theme') || 'light'
+        context,
+        permissions: context.permissions || [],
+        features: context.features || [],
+        writable: context.writable !== false,
+        user: context.user || { name: '', role: null, email: null },
+        theme: localStorage.getItem('lamsa-ops-theme') || 'light',
+        can: (permission) => can(context, permission),
+        hasFeature: (feature) => hasFeature(context, feature)
     };
     app.toast = (message, type = 'ok') => {
         const root = document.getElementById('toast-root');
@@ -71,7 +95,7 @@ export function createApp(store) {
         }, 3600);
     };
 
-    app.actions = createActions(app);
+    app.actions = guardActions(createActions(app), app);
     app.ctxFor = (route) => {
         const state = app.store.getState();
         const settings = ops.settingsOf(state);
@@ -124,6 +148,8 @@ export function createApp(store) {
         window.print();
     };
 
+    app.canWrite = (permission) => app.writable && app.can(permission);
+
     store.subscribe(() => {
         app.state = store.getState();
         app.rerender();
@@ -142,8 +168,13 @@ function paintSidebar(app) {
     const plan = subscriptionState(state.subscription, new Date());
     const limits = state.subscription?.planId === 'pro' ? '3/10 فروع' : '—';
 
+    const visible = Object.entries(VIEWS).filter(([id]) => {
+        const feature = VIEW_FEATURE[id];
+        return !feature || app.hasFeature(feature);
+    });
     const groups = GROUPS.map(group => {
-        const items = Object.entries(VIEWS).filter(([, v]) => v.group === group);
+        const items = visible.filter(([, v]) => v.group === group);
+        if (!items.length) return '';
         return `<div class="nav-group"><span>${group}</span>
             ${items.map(([id, v]) => {
                 const badge = id === 'inventory' && lowStock ? lowStock : id === 'drivers' && openDeliveries ? openDeliveries : null;
@@ -200,12 +231,12 @@ function paintTopbar(app) {
             ${view.needsPeriod ? `<select class="branch-select" data-act-change="period" aria-label="الفترة">
                 ${periods.map(([id, label]) => `<option value="${id}" ${app.period === id ? 'selected' : ''}>${label}</option>`).join('')}
             </select>` : ''}
-            <span class="mode-pill"><i class="fa-solid fa-circle"></i>${app.store.mode === 'cloud' ? 'سحابي' : 'بيانات تجريبية'}</span>
+            <span class="mode-pill"><i class="fa-solid fa-circle"></i>${app.store.mode === 'cloud' ? 'سحابي' : app.store.mode === 'service' ? 'محلي متصل' : 'محلي'}</span>
             <button class="icon-btn" data-act="theme" title="الوضع الليلي"><i class="fa-solid fa-${app.theme === 'dark' ? 'sun' : 'moon'}"></i></button>
             <button class="icon-btn" data-act="help" title="دليل الاستخدام"><i class="fa-solid fa-circle-question"></i></button>
             <div class="user-chip">
-                <span class="avatar" style="width:32px;height:32px;background:#b08d4f;font-size:0.8rem">${esc((app.user.name || 'م').slice(0, 2))}</span>
-                <div><b>${esc(app.user.name)}</b><small>${esc(state.tenant?.name || '')}</small></div>
+                <span class="avatar" style="width:32px;height:32px;background:#b08d4f;font-size:0.8rem">${esc((app.user?.name || '؟').slice(0, 2))}</span>
+                <div><b>${esc(app.user?.name || 'غير مسجّل')}</b><small>${esc(state.tenant?.name || app.context.name || '')}</small></div>
             </div>
         </div>
     </header>`;
@@ -386,9 +417,170 @@ function paintSidebarRefresh(app) {
     sidebar.replaceWith(fresh.firstElementChild);
 }
 
+const sessionFallback = new Map();
+const session = (() => {
+    try {
+        if (typeof sessionStorage !== 'undefined' && sessionStorage) return sessionStorage;
+    } catch { /* محظور */ }
+    return {
+        getItem: key => (sessionFallback.has(key) ? sessionFallback.get(key) : null),
+        setItem: (key, value) => sessionFallback.set(key, value),
+        removeItem: key => sessionFallback.delete(key)
+    };
+})();
+
 export async function boot() {
-    const store = createLocalStore();
-    const app = createApp(store);
+    // حقن مخزن جاهز (اختبارات/تضمين)
+    if (window.__LAMSA_OPS_STORE__) {
+        return startApp(window.__LAMSA_OPS_STORE__, window.__LAMSA_OPS_CONTEXT__ || {});
+    }
+
+    const params = new URLSearchParams(location.search);
+    const prefill = {
+        baseUrl: params.get('service') || session.getItem('lamsa-ops-service') || '',
+        tenantId: params.get('tenant') || session.getItem('lamsa-ops-tenant') || '',
+        deviceKey: params.get('deviceKey') || session.getItem('lamsa-ops-device-key') || '',
+        email: session.getItem('lamsa-ops-email') || ''
+    };
+
+    // استعادة جلسة سابقة (رمز فقط — لا كلمات مرور)
+    const savedToken = session.getItem('lamsa-ops-token');
+    if (prefill.baseUrl && prefill.tenantId && prefill.deviceKey && savedToken) {
+        try {
+            const transport = createLocalTransport({
+                baseUrl: prefill.baseUrl, deviceKey: prefill.deviceKey,
+                tenantId: prefill.tenantId, token: savedToken
+            });
+            const me = await transport.request('GET', '/api/me');
+            return await startServiceApp({ transport, tenantId: prefill.tenantId, deviceKey: prefill.deviceKey, me, prefill });
+        } catch {
+            session.removeItem('lamsa-ops-token');
+        }
+    }
+
+    renderConnectScreen(prefill);
+    return null;
+}
+
+function renderConnectScreen(prefill = {}, error = null) {
+    const root = document.getElementById('app');
+    root.innerHTML = `
+    <div class="connect-wrap">
+        <form class="connect-card" id="connect-form">
+            <div class="brand-logo" style="margin:0 auto 14px;width:64px;height:64px;font-size:1.6rem"><i class="fa-solid fa-utensils"></i></div>
+            <h1>الاتصال بخدمة المطعم</h1>
+            <p class="notice">تعمل نقطة البيع على بيانات المطعم الحقيقية في خدمة داخل الشبكة (SQLite). لا بيانات تجريبية ولا تخزين في المتصفح.</p>
+            <label>عنوان الخدمة <input id="svc-url" dir="ltr" placeholder="http://192.168.1.20:8787" value="${esc(prefill.baseUrl || '')}" required></label>
+            <label>معرّف المطعم <input id="svc-tenant" dir="ltr" placeholder="al-sham" value="${esc(prefill.tenantId || '')}" required></label>
+            <label>مفتاح الجهاز <input id="svc-key" dir="ltr" type="password" value="${esc(prefill.deviceKey || '')}" required></label>
+            <label>البريد الإلكتروني <input id="svc-email" dir="ltr" type="email" value="${esc(prefill.email || '')}" required></label>
+            <label>كلمة المرور <input id="svc-password" dir="ltr" type="password" required></label>
+            ${error ? `<div class="banner danger" style="margin-top:12px">${esc(error)}</div>` : ''}
+            <button class="btn primary" type="submit" style="width:100%;margin-top:16px">دخول</button>
+            <p class="notice" style="margin-top:12px">لا تملك جهازاً مُصرّحاً؟ يزوّدك مالك المنصة بمفتاح الجهاز أثناء التركيب.</p>
+        </form>
+    </div>`;
+    document.getElementById('connect-form').addEventListener('submit', async event => {
+        event.preventDefault();
+        const button = event.target.querySelector('button');
+        button.disabled = true;
+        button.textContent = 'جارٍ الاتصال…';
+        const values = {
+            baseUrl: document.getElementById('svc-url').value.trim(),
+            tenantId: document.getElementById('svc-tenant').value.trim(),
+            deviceKey: document.getElementById('svc-key').value.trim(),
+            email: document.getElementById('svc-email').value.trim(),
+            password: document.getElementById('svc-password').value
+        };
+        try {
+            const connection = await connectLocalService(values);
+            session.setItem('lamsa-ops-service', values.baseUrl);
+            session.setItem('lamsa-ops-tenant', values.tenantId);
+            session.setItem('lamsa-ops-device-key', values.deviceKey);
+            session.setItem('lamsa-ops-email', values.email);
+            session.setItem('lamsa-ops-token', connection.token);
+            await startServiceApp({
+                transport: connection.transport,
+                tenantId: values.tenantId,
+                deviceKey: values.deviceKey,
+                me: { user: connection.user, entitlements: connection.context },
+                context: connection.context,
+                prefill: values
+            });
+        } catch (err) {
+            renderConnectScreen(values, err.message || String(err));
+        }
+    });
+}
+
+async function startServiceApp({ transport, tenantId, deviceKey, me, context = null, prefill = {} }) {
+    const initial = await transport.pull({ cursor: 0 });
+    const initialState = stateFromDocs(initial.changes.map(change => ({
+        store: change.store, id: change.id, data: change.data
+    })));
+
+    const deviceId = `dev_${(prefill.email || 'device').replace(/[^a-z0-9]/gi, '').slice(0, 24)}`;
+    let storage;
+    try { storage = createIndexedDbSyncStorage({ dbName: `lamsa-sync-${tenantId}`, key: deviceId }); }
+    catch { storage = createMemorySyncStorage(); }
+
+    const engine = createSyncEngine({
+        storage,
+        transport,
+        tenantId,
+        deviceId,
+        maxRetries: 8,
+        onStatus: status => window.dispatchEvent(new CustomEvent('lamsa-sync-status', { detail: status }))
+    });
+    // نضبط مؤشر البداية على ما قرأناه حتى لا نعيد سحب كل شيء
+    const snapshot = engine.snapshot();
+    if (initial.cursor) {
+        await storage.save({ ...snapshot, cursor: initial.cursor });
+        await engine.load();
+    }
+
+    const store = createServiceStore({ engine, initialState, tenantId, deviceId });
+    const sessionContext = context || {
+        tenantId,
+        features: me?.entitlements?.features || [],
+        permissions: me?.user?.permissions || [],
+        writable: me?.entitlements?.writable !== false,
+        license: me?.entitlements?.license || null,
+        branding: {},
+        user: { name: me?.user?.name, role: me?.user?.role, email: me?.user?.email }
+    };
+    store.subscribe(state => {
+        if (state.tenant?.name) sessionContext.name = state.tenant.name;
+    });
+
+    const app = startApp(store, sessionContext);
+    applyBranding(sessionContext.branding || {}, { title: sessionContext.name || initialState.tenant?.name });
+    if (initialState.tenant?.name) {
+        app.context.name = initialState.tenant.name;
+        paintShell(app);
+    }
+
+    const sync = async () => {
+        try {
+            const result = await store.syncNow();
+            if (store.conflicts().length) {
+                app.toast(`تعارض بيانات: ${store.conflicts().length} عملية تحتاج مراجعة`, 'warn');
+            }
+            if (result && result.ok === false) {
+                app.toast('تعذّر الوصول للخدمة — العمليات محفوظة في طابور آمن', 'warn');
+            }
+        } catch (err) {
+            console.warn('[ops] sync', err?.message);
+        }
+    };
+    setInterval(sync, 20000);
+    window.addEventListener('online', sync);
+    window.addEventListener('beforeunload', () => { store.flush().catch(() => {}); });
+    return app;
+}
+
+function startApp(store, context) {
+    const app = createApp(store, { context });
     window.__lamsaOps = app;
     paintShell(app);
     bindGlobal(app);

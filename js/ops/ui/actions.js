@@ -468,7 +468,7 @@ export function createActions(app) {
                 };
                 set(state => ({ ...state, payments: [...(state.payments || []), intent] }));
                 return intent;
-            }, 'تم إنشاء عملية دفع تجريبية');
+            }, 'تم تسجيل عملية الدفع');
         },
 
         setPaymentStatus(paymentId, status) {
@@ -583,11 +583,6 @@ export function createActions(app) {
         },
 
         // ---------------- البيانات ----------------
-        resetDemo() {
-            app.store.resetDemo();
-            ok('تمت إعادة تعيين البيانات التجريبية');
-            app.rerender();
-        },
 
         exportData() {
             const json = app.store.exportJson ? app.store.exportJson() : JSON.stringify(get(), null, 2);
@@ -631,6 +626,74 @@ export function createActions(app) {
             return computeRecipeCost(recipe, state.items, state.levels, app.branchId === 'all' ? null : app.branchId);
         }
     };
+}
+
+// ---------------- بوابة الصلاحيات في الواجهة ----------------
+// تحسين تجربة فقط: السيرفر (خدمة المطعم/Cloud Functions) يعيد التحقق دائماً
+const ACTION_PERMISSIONS = {
+    commitSale: 'sales.create',
+    refundSale: 'sales.refund',
+    addItem: 'inventory.items.manage',
+    quickReceive: 'inventory.receive',
+    recordWaste: 'inventory.waste',
+    stockCount: 'inventory.count',
+    transferStock: 'inventory.transfer',
+    updateItem: 'inventory.items.manage',
+    createPO: 'purchasing.manage',
+    sendPO: 'purchasing.manage',
+    receivePO: 'purchasing.manage',
+    addSupplier: 'purchasing.manage',
+    saveRecipe: 'recipes.manage',
+    applyPrice: 'menu.manage',
+    addJournal: 'accounting.journal',
+    settleVat: 'accounting.vat',
+    openShift: 'shift.manage',
+    closeShift: 'shift.manage',
+    assignDelivery: 'delivery.assign',
+    updateDeliveryStatus: 'delivery.status',
+    settleDriverCash: 'driver.settle',
+    payDriverCommission: 'driver.pay',
+    saveDriver: 'delivery.assign',
+    adjustPoints: 'loyalty.manage',
+    saveCoupon: 'loyalty.manage',
+    toggleCoupon: 'loyalty.manage',
+    saveLoyaltySettings: 'loyalty.manage',
+    saveBranch: 'branches.manage',
+    saveGateway: 'settings.manage',
+    createPaymentIntent: 'sales.create',
+    setPaymentStatus: 'sales.create',
+    addDomain: 'domains.manage',
+    verifyDomain: 'domains.manage',
+    removeDomain: 'domains.manage',
+    saveSettings: 'settings.manage',
+    saveTenantInfo: 'settings.manage',
+    changePlan: 'settings.manage',
+    saveMember: 'staff.manage',
+    toggleMember: 'staff.manage',
+    importData: 'settings.manage',
+    exportData: 'reports.export'
+};
+
+export function guardActions(actions, app) {
+    const wrapped = {};
+    for (const [name, fn] of Object.entries(actions)) {
+        const permission = ACTION_PERMISSIONS[name];
+        if (!permission || typeof fn !== 'function') {
+            wrapped[name] = fn;
+            continue;
+        }
+        wrapped[name] = (...args) => {
+            if (!app.canWrite(permission)) {
+                const reason = app.writable === false
+                    ? 'الترخيص غير فعّال — العمليات الكتابية متوقفة'
+                    : 'لا تملك صلاحية لهذه العملية';
+                app.toast(reason, 'danger');
+                return null;
+            }
+            return fn(...args);
+        };
+    }
+    return wrapped;
 }
 
 export { PLAN_IDS, PLANS, pct };

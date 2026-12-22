@@ -8,7 +8,12 @@
         "check": "node js/ops/self-check.mjs",
         "serve": "python3 -m http.server 4173",
         "functions:build": "npm --prefix functions run build",
-        "smoke": "node tests/browser-smoke.mjs"
+        "smoke": "node tests/browser-smoke.mjs",
+        "test:platform": "node --test tests/platform-core.test.mjs tests/platform-api.test.mjs tests/local-service.test.mjs tests/sync-e2e.test.mjs tests/service-store.test.mjs tests/platform-console.test.mjs tests/sync.test.mjs",
+        "platform:serve": "node platform-service/server.mjs",
+        "platform:provision": "node platform-service/provision.mjs",
+        "platform:issue-config": "node platform-service/issue-config.mjs",
+        "platform:admin": "node functions/scripts/set-platform-admin.mjs"
     },
     "devDependencies": {
         "jsdom": "^25.0.1"

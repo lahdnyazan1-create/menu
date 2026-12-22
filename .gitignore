@@ -30,3 +30,11 @@ node_modules/
 functions/node_modules/
 functions/ops/
 npm-debug.log*
+
+# خدمة المطعم المحلية — بيانات وأسرار التشغيل لا تُحفظ في المستودع
+platform-service/data/
+platform-service/**/backups/
+*.pem
+service-account*.json
+functions/.env*
+functions/platform/

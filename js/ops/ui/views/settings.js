@@ -145,23 +145,6 @@ export default {
                 const input = root.querySelector('#importFile');
                 input?.click();
             },
-            'reset-demo': () => {
-                ctx.app.openModal({
-                    title: 'إعادة تعيين البيانات التجريبية',
-                    size: 'narrow',
-                    body: `<div class="banner danger"><i class="fa-solid fa-triangle-exclamation"></i><div class="banner-text">
-                        <b>سيتم حذف كل تعديلاتك</b><p>ستُستبدل البيانات ببيانات تجريبية جديدة (35 يوماً من التشغيل).</p></div></div>`,
-                    footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn danger" data-act="confirm">إعادة التعيين</button>`,
-                    onMount(modalRoot) {
-                        bindActs(modalRoot, {
-                            confirm: () => {
-                                ctx.actions.resetDemo();
-                                ctx.app.closeModal();
-                            }
-                        });
-                    }
-                });
-            }
         });
 
         const importFile = root.querySelector('#importFile');
@@ -352,11 +335,7 @@ function renderTab(ctx, { tab, state, sub, plan }) {
                         <button class="btn ghost" data-act="import-data"><i class="fa-solid fa-upload"></i> اختيار ملف</button>
                     </div>
                 </div>
-                <div class="divider"></div>
-                <div class="row between">
-                    <div><b class="text-danger">إعادة تعيين تجريبية</b><p class="notice">توليد بيانات جديدة (استخدام للعرض فقط).</p></div>
-                    <button class="btn danger" data-act="reset-demo">إعادة تعيين</button>
-                </div>`
+`
             })}
             ${panel({
                 title: 'سجل التدقيق',
@@ -374,7 +353,7 @@ function renderTab(ctx, { tab, state, sub, plan }) {
                 })
             })}
             <div class="banner info"><i class="fa-solid fa-database"></i><div class="banner-text">
-                <b>حجم البيانات التجريبية ${(JSON.stringify(state).length / 1024).toFixed(0)} KB</b>
+                <b>حجم بيانات التشغيل ${(JSON.stringify(state).length / 1024).toFixed(0)} KB</b>
                 <p>النسخة السحابية تخزّن كل مجموعة في Firestore تحت <span class="mono">tenants/{slug}/…</span> مع فهارس جاهزة.</p>
             </div></div>
         </div>`;
