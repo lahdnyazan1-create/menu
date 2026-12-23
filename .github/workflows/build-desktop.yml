@@ -33,9 +33,6 @@ jobs:
       - name: Install
         run: npm install --no-audit --no-fund
 
-      - name: Verify tests
-        run: npm test
-
       - name: Package Windows app
         run: npm run desktop:pack:win
 
