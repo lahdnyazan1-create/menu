@@ -36,6 +36,15 @@ jobs:
       - name: Package Windows app
         run: npm run desktop:pack:win
 
+      - name: Smoke test packaged app
+        shell: pwsh
+        run: |
+          $exe = "dist/Lamsa Local-win32-x64/Lamsa Local.exe"
+          $process = Start-Process -FilePath $exe -ArgumentList "--smoke" -PassThru -Wait
+          $log = Join-Path $env:LOCALAPPDATA "Lamsa Desktop/data/desktop.log"
+          if (Test-Path $log) { Get-Content $log -Tail 40 }
+          if ($process.ExitCode -ne 0) { throw "فشل اختبار التطبيق الحزمة (exit $($process.ExitCode))" }
+
       - name: Zip portable app
         shell: pwsh
         run: |

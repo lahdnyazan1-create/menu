@@ -21,8 +21,11 @@ const dataDir = process.env.LAMSA_DATA_DIR || path.join(APP_DATA_ROOT, 'Lamsa De
 const deviceKeyFile = path.join(dataDir, 'desktop-device-key.txt');
 const logFile = path.join(dataDir, 'desktop.log');
 
+const SMOKE = process.argv.includes('--smoke');
 let service = null;
 let mainWindow = null;
+
+if (SMOKE) app.disableHardwareAcceleration();
 
 function log(...args) {
     const line = `[${new Date().toISOString()}] ${args.map(value => typeof value === 'string' ? value : JSON.stringify(value)).join(' ')}`;
@@ -123,6 +126,27 @@ function buildMenu() {
     ]));
 }
 
+async function runSmoke(port) {
+    const base = `http://127.0.0.1:${port}`;
+    const health = await (await fetch(`${base}/health`)).json();
+    if (health.edition !== 'desktop' || health.license !== 'active') {
+        throw new Error(`health غير متوقع: ${JSON.stringify(health)}`);
+    }
+    const sessionResponse = await fetch(`${base}/api/local/session`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-lamsa-client': 'ops' },
+        body: '{}'
+    });
+    const session = await sessionResponse.json();
+    if (!sessionResponse.ok || !session.token) throw new Error('تعذّر إنشاء جلسة سطح المكتب');
+    const meResponse = await fetch(`${base}/api/me`, {
+        headers: { authorization: `Bearer ${session.token}`, 'x-device-key': session.deviceKey, 'x-lamsa-client': 'ops' }
+    });
+    const me = await meResponse.json();
+    if (!meResponse.ok || me.entitlements?.writable !== true) throw new Error('جلسة سطح المكتب غير قابلة للكتابة');
+    log(`SMOKE_OK edition=${health.edition} features=${me.entitlements.features.length} tenant=${me.user?.name || ''}`);
+}
+
 async function createWindow(port) {
     mainWindow = new BrowserWindow({
         width: 1440,
@@ -169,10 +193,20 @@ if (!app.requestSingleInstanceLock()) {
         app.setAppUserModelId('com.lamsa.desktop');
         try {
             const port = await startService();
+            if (SMOKE) {
+                await runSmoke(port);
+                await service.close();
+                app.exit(0);
+                return;
+            }
             buildMenu();
             await createWindow(port);
         } catch (error) {
             log('فشل التشغيل', error?.stack || String(error));
+            if (SMOKE) {
+                app.exit(1);
+                return;
+            }
             dialog.showErrorBox('تعذّر تشغيل Lamsa Desktop', String(error?.message || error));
             app.quit();
         }
