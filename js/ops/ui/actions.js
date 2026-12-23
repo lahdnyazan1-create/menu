@@ -518,6 +518,87 @@ export function createActions(app) {
         },
 
         // ---------------- الإعدادات ----------------
+        saveCategory(draft = {}) {
+            return perform(() => {
+                const name = String(draft.name || '').trim();
+                if (!name) throw new Error('اسم التصنيف مطلوب');
+                set(state => {
+                    const categories = [...(state.categories || [])];
+                    if (draft.id) {
+                        const index = categories.findIndex(c => c.id === draft.id);
+                        if (index < 0) throw new Error('التصنيف غير موجود');
+                        categories[index] = { ...categories[index], name, order: Number(draft.order) || categories[index].order || 1 };
+                    } else {
+                        const order = Math.max(0, ...categories.map(c => Number(c.order) || 0)) + 1;
+                        categories.push({ id: newId('cat'), name, order });
+                    }
+                    return { ...state, categories };
+                });
+            }, 'تم حفظ التصنيف');
+        },
+
+        deleteCategory(categoryId) {
+            return perform(() => {
+                const state = get();
+                if ((state.products || []).some(p => p.cat === categoryId)) {
+                    throw new Error('لا يمكن حذف تصنيف يحتوي أصنافاً — انقل الأصناف أولاً');
+                }
+                set(current => ({ ...current, categories: (current.categories || []).filter(c => c.id !== categoryId) }));
+            }, 'تم حذف التصنيف');
+        },
+
+        saveProduct(draft = {}) {
+            return perform(() => {
+                const name = String(draft.name || '').trim();
+                if (!name) throw new Error('اسم الصنف مطلوب');
+                const price = Number(draft.price);
+                if (!Number.isFinite(price) || price < 0) throw new Error('سعر الصنف غير صالح');
+                const category = String(draft.cat || '').trim();
+                if (!category) throw new Error('التصنيف مطلوب');
+                set(state => {
+                    const products = [...(state.products || [])];
+                    const index = draft.id ? products.findIndex(p => p.id === draft.id) : -1;
+                    const existing = index >= 0 ? products[index] : null;
+                    const product = {
+                        ...(existing || {}),
+                        id: existing?.id || newId('prod'),
+                        name,
+                        cat: category,
+                        prices: { ...(existing?.prices || {}), 'عادي': Math.round(price * 100) / 100 },
+                        hasSizes: Boolean(existing?.hasSizes),
+                        hasExtras: Boolean(existing?.hasExtras),
+                        desc: String(draft.desc || '').trim(),
+                        img: String(draft.img || '').trim(),
+                        popularity: Number(existing?.popularity) || 5,
+                        active: draft.active !== false,
+                        createdAt: existing?.createdAt || new Date().toISOString()
+                    };
+                    if (index >= 0) products[index] = product;
+                    else products.push(product);
+                    return { ...state, products };
+                });
+            }, draft.id ? 'تم تحديث الصنف' : 'تمت إضافة الصنف');
+        },
+
+        toggleProduct(productId) {
+            return perform(() => {
+                set(state => ({
+                    ...state,
+                    products: (state.products || []).map(p => p.id === productId ? { ...p, active: p.active === false } : p)
+                }));
+            }, 'تم تحديث حالة الصنف');
+        },
+
+        deleteProduct(productId) {
+            return perform(() => {
+                set(state => ({
+                    ...state,
+                    products: (state.products || []).filter(p => p.id !== productId),
+                    recipes: (state.recipes || []).filter(r => r.productId !== productId)
+                }));
+            }, 'تم حذف الصنف');
+        },
+
         saveSettings(patch) {
             return perform(() => {
                 set(state => ({ ...state, settings: { ...state.settings, ...patch } }));

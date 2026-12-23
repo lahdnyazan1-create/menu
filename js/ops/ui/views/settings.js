@@ -1,7 +1,7 @@
 // ============================================================
 //  الإعدادات — بيانات المنشأة، الاشتراك، النطاقات، الفريق، البيانات
 // ============================================================
-import { PLANS, comparePlans, subscriptionState, checkLimit, LIMIT_LABELS, platformInvoice } from '../../domain/subscription.js';
+import { subscriptionState, checkLimit, LIMIT_LABELS } from '../../domain/subscription.js';
 import { isValidHostname, normalizeHostname } from '../../core/id.js';
 import { kpiCard, panel, table, badge, button, esc, num, tabs, progressBar, infoBanner } from '../components.js';
 import { bindActs } from '../dom.js';
@@ -20,10 +20,11 @@ const ROLE_LABELS = {
 
 export default {
     title: 'الإعدادات',
-    subtitle: 'بيانات المنشأة، الاشتراك والحدود، النطاقات، الفريق، والنسخ الاحتياطي',
+    subtitle: 'بيانات المنشأة، الفريق، الصلاحيات، والنسخ الاحتياطي',
 
     render(ctx) {
         const state = ctx.state;
+        const isLocal = ctx.app?.context?.edition === 'local';
         const tab = ctx.vs.tab || 'business';
         const sub = subscriptionState(state.subscription, new Date());
         const plan = sub.plan;
@@ -32,29 +33,42 @@ export default {
             button({ label: 'تصدير البيانات', act: 'export-data', tone: 'ghost', icon: 'download' })
         ].join('');
 
-        return `
-        <div class="grid grid-4">
-            ${kpiCard({ label: 'الخطة الحالية', value: plan.name, icon: 'crown', tone: 'accent', hint: `${sub.label}${sub.daysLeft != null ? ` • ${sub.daysLeft} يوم` : ''}` })}
+        const cards = isLocal
+            ? `${kpiCard({ label: 'النسخة', value: 'محلية دائمة', icon: 'hard-drive', tone: 'accent', hint: 'بلا اشتراك أو إنترنت' })}
+            ${kpiCard({ label: 'الأصناف', value: num(state.products.length), icon: 'utensils', hint: `${num(state.categories.length)} تصنيف` })}
+            ${kpiCard({ label: 'الفريق', value: num(state.members.length), icon: 'users', tone: 'info', hint: 'حسابات محلية' })}
+            ${kpiCard({ label: 'حجم البيانات', value: `${(JSON.stringify(state).length / 1024).toFixed(0)} KB`, icon: 'database', hint: 'على هذا الجهاز فقط' })}`
+            : `${kpiCard({ label: 'الخطة الحالية', value: plan.name, icon: 'crown', tone: 'accent', hint: `${sub.label}${sub.daysLeft != null ? ` • ${sub.daysLeft} يوم` : ''}` })}
             ${kpiCard({ label: 'الفروع المستخدمة', value: `${num(state.branches.length)} / ${num(plan.limits.branches)}`, icon: 'code-branch', tone: state.branches.length >= plan.limits.branches ? 'warn' : 'default', hint: 'حد الفروع في الخطة' })}
             ${kpiCard({ label: 'المستخدمون', value: `${num(state.members.length)} / ${num(plan.limits.users)}`, icon: 'users', tone: 'info', hint: 'حسابات الفريق' })}
-            ${kpiCard({ label: 'النطاقات المخصصة', value: num(state.domains.length), icon: 'globe', hint: `${num(state.domains.filter(d => d.status === 'verified').length)} مفعّل` })}
+            ${kpiCard({ label: 'النطاقات المخصصة', value: num(state.domains.length), icon: 'globe', hint: `${num(state.domains.filter(d => d.status === 'verified').length)} مفعّل` })}`;
+
+        return `
+        <div class="grid grid-4">
+            ${cards}
         </div>
 
         ${panel({
             className: 'mt-16',
-            title: 'إعدادات المنصة',
+            title: isLocal ? 'إعدادات النسخة المحلية' : 'إعدادات المنصة',
             body: tabs({
-                items: [
-                    { id: 'business', label: 'بيانات المنشأة', icon: 'store' },
-                    { id: 'subscription', label: 'الاشتراك والخطة', icon: 'crown' },
-                    { id: 'domains', label: 'النطاقات', count: state.domains.length, icon: 'globe' },
-                    { id: 'staff', label: 'الفريق والصلاحيات', count: state.members.length, icon: 'users-gear' },
-                    { id: 'devices', label: 'الأجهزة', icon: 'mobile-screen' },
-                    { id: 'data', label: 'البيانات والتدقيق', icon: 'database' }
-                ],
+                items: isLocal
+                    ? [
+                        { id: 'business', label: 'بيانات المنشأة', icon: 'store' },
+                        { id: 'staff', label: 'الفريق والصلاحيات', count: state.members.length, icon: 'users-gear' },
+                        { id: 'data', label: 'النسخ الاحتياطي', icon: 'database' }
+                    ]
+                    : [
+                        { id: 'business', label: 'بيانات المنشأة', icon: 'store' },
+                        { id: 'subscription', label: 'الاشتراك والخطة', icon: 'crown' },
+                        { id: 'domains', label: 'النطاقات', count: state.domains.length, icon: 'globe' },
+                        { id: 'staff', label: 'الفريق والصلاحيات', count: state.members.length, icon: 'users-gear' },
+                        { id: 'devices', label: 'الأجهزة', icon: 'mobile-screen' },
+                        { id: 'data', label: 'البيانات والتدقيق', icon: 'database' }
+                    ],
                 active: tab,
                 act: 'tab'
-            }) + renderTab(ctx, { tab, state, sub, plan })
+            }) + renderTab(ctx, { tab, state, sub, plan, isLocal })
         })}`;
     },
 
@@ -85,32 +99,6 @@ export default {
                     serviceChargePct: Number(d.serviceChargePct) || 0,
                     inventory: { ...(ctx.settings.inventory || {}), leadTimeDays: Number(d.leadTimeDays) || 3, safetyDays: Number(d.safetyDays) || 2 },
                     receipt: { header: d.receiptHeader, footer: d.receiptFooter, showVat: true }
-                });
-            },
-            'change-plan': el => {
-                const planId = el.dataset.plan;
-                const target = PLANS[planId];
-                ctx.app.openModal({
-                    title: `تغيير الخطة إلى ${target.name}`,
-                    size: 'narrow',
-                    body: `<div class="stack">
-                        <dl class="kv">
-                            <div><dt>السعر الشهري</dt><dd>${(target.priceMonthly / 100).toFixed(0)} USD</dd></div>
-                            <div><dt>السعر السنوي</dt><dd>${(target.priceYearly / 100).toFixed(0)} USD</dd></div>
-                            <div><dt>الفروع</dt><dd>${target.limits.branches}</dd></div>
-                            <div><dt>المستخدمون</dt><dd>${target.limits.users}</dd></div>
-                        </dl>
-                        <div class="notice">في الإنتاج يتم التحويل لبوابة Stripe Billing ثم تفعيل الخطة عبر Webhook.</div>
-                    </div>`,
-                    footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="confirm">تأكيد التغيير</button>`,
-                    onMount(modalRoot) {
-                        bindActs(modalRoot, {
-                            confirm: () => {
-                                ctx.actions.changePlan(planId);
-                                ctx.app.closeModal();
-                            }
-                        });
-                    }
                 });
             },
             'add-domain': () => {
@@ -202,58 +190,31 @@ function openMemberForm(ctx, memberId = null) {
     });
 }
 
-function renderTab(ctx, { tab, state, sub, plan }) {
+function renderTab(ctx, { tab, state, sub, plan, isLocal = false }) {
     if (tab === 'subscription') {
-        const plans = comparePlans().filter(p => p.id !== 'trial');
-        const invoice = platformInvoice({ planId: plan.id, cycle: 'monthly', extraBranches: Math.max(0, state.branches.length - plan.limits.branches), taxRate: 0 });
+        const limitRows = Object.entries(LIMIT_LABELS).slice(0, 4).map(([key, label]) => {
+            const used = key === 'branches' ? state.branches.length : key === 'users' ? state.members.length : key === 'products' ? state.products.length : state.sales.length;
+            const limit = plan.limits[key];
+            const check = checkLimit(plan.id, key, used);
+            return `<div><div class="row between"><span class="notice">${label}</span><span class="small"><b>${num(used)}</b> / ${num(limit)}</span></div>${progressBar(check.pct, { tone: check.exceeded ? 'danger' : check.nearLimit ? 'warn' : 'ok' })}</div>`;
+        }).join('');
         return `<div class="stack">
-            <div class="grid grid-2">
-                ${panel({
-                    title: 'خطتك الحالية',
-                    subtitle: plan.tagline,
-                    actions: badge(sub.label, sub.active ? 'ok' : 'danger'),
-                    body: `<div class="stack">
-                        <div class="row between"><span class="notice">دورة الفوترة</span><b>${state.subscription?.cycle === 'yearly' ? 'سنوية' : 'شهرية'}</b></div>
-                        <div class="row between"><span class="notice">تاريخ التجديد</span><b>${state.subscription?.currentPeriodEnd ? formatDate(state.subscription.currentPeriodEnd) : '—'}</b></div>
-                        ${Object.entries(LIMIT_LABELS).slice(0, 4).map(([key, label]) => {
-                            const used = key === 'branches' ? state.branches.length : key === 'users' ? state.members.length : key === 'products' ? state.products.length : state.sales.length;
-                            const limit = plan.limits[key];
-                            const check = checkLimit(plan.id, key, used);
-                            return `<div><div class="row between"><span class="notice">${label}</span><span class="small"><b>${num(used)}</b> / ${num(limit)}</span></div>${progressBar(check.pct, { tone: check.exceeded ? 'danger' : check.nearLimit ? 'warn' : 'ok' })}</div>`;
-                        }).join('')}
-                    </div>`
-                })}
-                ${panel({
-                    title: 'فاتورة المنصة',
-                    subtitle: 'تقديرية للدورة القادمة',
-                    body: `<dl class="kv">
-                        <div><dt>الاشتراك</dt><dd>${(invoice.base / 100).toFixed(2)} USD</dd></div>
-                        <div><dt>فروع إضافية</dt><dd>${(invoice.extra / 100).toFixed(2)} USD</dd></div>
-                        <div><dt>الإجمالي</dt><dd>${(invoice.total / 100).toFixed(2)} USD</dd></div>
-                    </dl>
-                    <div class="notice mt-16">تُدار الفوترة عبر Stripe Billing في الإنتاج، مع Webhook لتفعيل/إيقاف الحساب تلقائياً.</div>`
-                })}
-            </div>
-            <h4 style="font-size:0.9rem;margin-top:8px">مقارنة الخطط</h4>
-            <div class="cards-2">
-                ${plans.map(p => `<div class="panel" style="border-color:${p.id === plan.id ? 'var(--accent)' : 'var(--line)'}">
-                    <div class="panel-body">
-                        <div class="row between"><b>${esc(p.name)}</b>${p.id === plan.id ? badge('خطتك', 'accent') : ''}</div>
-                        <p class="notice">${esc(p.tagline)}</p>
-                        <div style="font-size:1.4rem;font-weight:900;margin:8px 0">${p.monthlyLabel}$ <span class="small muted">/شهر</span></div>
-                        <div class="small muted">${p.savingsPct ? `وفّر ${p.savingsPct}% سنوياً` : ''}</div>
-                        <ul style="margin:10px 0;font-size:0.76rem;line-height:2">
-                            <li>${num(p.limits.branches)} فروع • ${num(p.limits.users)} مستخدم</li>
-                            <li>${num(p.limits.products)} صنف • ${num(p.limits.monthlyOrders)} طلب/شهر</li>
-                            <li>${p.features.includes('aiAssistant') ? 'ذكاء اصطناعي ✓' : 'بدون ذكاء اصطناعي'}</li>
-                            <li>${p.features.includes('customDomain') ? 'نطاق مخصص ✓' : 'نطاق فرعي فقط'}</li>
-                        </ul>
-                        <button class="btn block ${p.id === plan.id ? 'ghost' : 'primary'}" data-act="change-plan" data-plan="${p.id}" ${p.id === plan.id ? 'disabled' : ''}>
-                            ${p.id === plan.id ? 'الخطة الحالية' : 'الترقية إلى ' + p.name}
-                        </button>
-                    </div>
-                </div>`).join('')}
-            </div>
+            ${panel({
+                title: 'خطتك الحالية',
+                subtitle: plan.tagline,
+                actions: badge(sub.label, sub.active ? 'ok' : 'danger'),
+                body: `<div class="stack">
+                    <div class="row between"><span class="notice">الباقة</span><b>${esc(plan.name)}</b></div>
+                    <div class="row between"><span class="notice">حالة الترخيص</span><b>${esc(sub.label)}</b></div>
+                    ${limitRows}
+                </div>`
+            })}
+            ${infoBanner({
+                icon: 'hand-holding-dollar',
+                title: 'الاشتراكات تُدار يدوياً',
+                text: 'يتواصل مالك المنصة مع المطعم لتجديد الاشتراك أو تعديل الباقة. لا توجد بوابة دفع إلكترونية داخل النظام، والتحصيل نقدي أو خارجي.',
+                tone: 'info'
+            })}
         </div>`;
     }
 
@@ -380,7 +341,9 @@ function renderTab(ctx, { tab, state, sub, plan }) {
             })}
             <div class="banner info"><i class="fa-solid fa-database"></i><div class="banner-text">
                 <b>حجم بيانات التشغيل ${(JSON.stringify(state).length / 1024).toFixed(0)} KB</b>
-                <p>النسخة السحابية تخزّن كل مجموعة في Firestore تحت <span class="mono">tenants/{slug}/…</span> مع فهارس جاهزة.</p>
+                <p>${isLocal
+                    ? 'النسخة المحلية تحفظ كل شيء داخل هذا المتصفح (IndexedDB). صدّر نسخة احتياطية بانتظام واحفظها خارج الجهاز.'
+                    : `النسخة السحابية تخزّن كل مجموعة في Firestore تحت <span class="mono">tenants/${esc(state.tenant?.slug || '')}/…</span> مع فهارس جاهزة.`}</p>
             </div></div>
         </div>`;
     }

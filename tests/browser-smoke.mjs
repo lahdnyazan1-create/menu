@@ -61,7 +61,7 @@ if (app.textContent.length > 1000) pass('إقلاع القشرة', `${app.textCo
 else fail('إقلاع القشرة', 'مخرجات فارغة');
 
 const routes = ['dashboard', 'pos', 'sales', 'inventory', 'recipes', 'accounting',
-    'drivers', 'loyalty', 'branches', 'payments', 'ai', 'settings'];
+    'drivers', 'loyalty', 'branches', 'ai', 'settings', 'menu'];
 for (const route of routes) {
     nav(route);
     await wait(120);

@@ -13,6 +13,7 @@ import { periodRange } from '../core/dates.js';
 import { subscriptionState } from '../domain/subscription.js';
 
 import dashboard from './views/dashboard.js';
+import menu from './views/menu.js';
 import pos from './views/pos.js';
 import sales from './views/sales.js';
 import inventory from './views/inventory.js';
@@ -21,19 +22,18 @@ import accounting from './views/accounting.js';
 import drivers from './views/drivers.js';
 import loyalty from './views/loyalty.js';
 import branches from './views/branches.js';
-import payments from './views/payments.js';
 import ai from './views/ai.js';
 import settings from './views/settings.js';
 
 export const VIEWS = {
     dashboard: { ...dashboard, group: 'التشغيل', icon: 'gauge-high' },
+    menu: { ...menu, group: 'التشغيل', icon: 'book-open' },
     pos: { ...pos, group: 'التشغيل', icon: 'cash-register' },
     sales: { ...sales, group: 'التشغيل', icon: 'receipt' },
     drivers: { ...drivers, group: 'التشغيل', icon: 'truck-fast' },
     inventory: { ...inventory, group: 'المخزون والتكلفة', icon: 'boxes-stacked' },
     recipes: { ...recipes, group: 'المخزون والتكلفة', icon: 'utensils' },
     accounting: { ...accounting, group: 'المال', icon: 'scale-balanced' },
-    payments: { ...payments, group: 'المال', icon: 'credit-card' },
     loyalty: { ...loyalty, group: 'النمو', icon: 'gift' },
     ai: { ...ai, group: 'النمو', icon: 'wand-magic-sparkles' },
     branches: { ...branches, group: 'الإدارة', icon: 'code-branch' },
@@ -48,13 +48,13 @@ export function routeFromHash() {
 }
 
 const VIEW_FEATURE = {
+    menu: 'pos',
     pos: 'pos',
     sales: 'sales',
     drivers: 'delivery',
     inventory: 'inventory',
     recipes: 'recipes',
     accounting: 'accounting',
-    payments: 'payments',
     loyalty: 'loyalty',
     ai: 'aiAssistant',
     branches: 'branches'
