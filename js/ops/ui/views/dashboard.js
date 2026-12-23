@@ -57,6 +57,8 @@ export default {
         const recentSales = [...(state.sales || [])].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 6);
         const insights = buildInsights({ ...state, sales: state.sales.filter(s => scope ? s.branchId === scope : true) }, { now: new Date() }).slice(0, 3);
 
+        const isLocal = ctx.app?.context?.edition === 'local';
+        const needsMenu = isLocal && !(state.products || []).length;
         const openSession = (state.sessions || []).find(s => s.status === 'open' && (!scope || s.branchId === scope));
         const sessionTotals = openSession ? shiftTotals((state.sales || []).filter(s => s.sessionId === openSession.id), { openingFloat: openSession.openingFloat }) : null;
 
@@ -67,6 +69,14 @@ export default {
         ].join('');
 
         return `
+        ${needsMenu ? `<div class="banner info" style="margin-bottom:16px"><i class="fa-solid fa-circle-play"></i><div class="banner-text">
+            <b>ابدأ من المنيو</b>
+            <p>أضف تصنيفاً ثم أول صنف وسعره، وبعدها ستجد الأصناف جاهزة في نقطة البيع. كل شيء محفوظ على هذا الجهاز فقط.</p>
+            <div class="row" style="margin-top:10px">
+                <button class="btn sm primary" data-act="goto-menu"><i class="fa-solid fa-plus"></i> إضافة أول صنف</button>
+                <button class="btn sm ghost" data-act="goto-settings"><i class="fa-solid fa-gear"></i> إعدادات المطعم</button>
+            </div>
+        </div></div>` : ''}
         <div class="grid grid-4">
             ${kpiCard({
                 label: `إيراد ${period.label}`,
@@ -192,6 +202,8 @@ export default {
 
     mount(ctx, root) {
         bindActs(root, {
+            'goto-menu': () => { location.hash = '#/menu'; },
+            'goto-settings': () => { location.hash = '#/settings'; },
             'goto-pos': () => { location.hash = '#/pos'; },
             'goto-sales': () => { location.hash = '#/sales'; },
             'goto-inventory': () => { location.hash = '#/inventory'; },
