@@ -137,7 +137,7 @@ check('رسوم بوابات الدفع', () => {
 });
 
 const viewsDir = new URL('./ui/views/', import.meta.url);
-const viewNames = ['dashboard', 'pos', 'sales', 'inventory', 'recipes', 'accounting', 'drivers', 'loyalty', 'branches', 'payments', 'ai', 'settings'];
+const viewNames = ['dashboard', 'menu', 'pos', 'sales', 'inventory', 'recipes', 'accounting', 'drivers', 'loyalty', 'branches', 'payments', 'ai', 'settings'];
 let rendered = 0;
 for (const name of viewNames) {
     try {
