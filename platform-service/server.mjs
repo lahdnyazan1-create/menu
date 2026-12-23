@@ -27,6 +27,7 @@ import { verifyTenantConfig, resolveLocalEntitlements, canWriteStore } from './c
 import { accessForOperation } from '../js/platform/access-map.js';
 import { resolveRolePermissions, isTenantRole, PLATFORM_ROLES } from '../js/platform/roles.js';
 import { TENANT_ROLES } from '../js/platform/roles.js';
+import { SYSTEM_IDS } from '../js/platform/catalog.js';
 
 const MAX_BODY = 2 * 1024 * 1024;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -190,9 +191,13 @@ export function createLocalService({
     tls = null,
     serveOps = true,
     staticDir = STATIC_ROOT,
-    allowInsecureNetwork = false
+    allowInsecureNetwork = false,
+    desktopMode = false,
+    desktopDeviceKey = null
 } = {}) {
     const insecureNetworkAllowed = allowInsecureNetwork === true;
+    const desktopEdition = desktopMode === true;
+    const configRequired = requireConfig && !desktopEdition;
     if (!tenantId) throw new Error('tenantId مطلوب');
     if (!dataDir) throw new Error('dataDir مطلوب');
     const allowedOriginsList = parseOrigins(allowedOrigins);
@@ -306,7 +311,23 @@ export function createLocalService({
 
     function entitlements() {
         const config = db.getConfig();
-        if (!config) return null;
+        if (!config) {
+            if (!desktopEdition) return null;
+            // نسخة سطح المكتب: كل الأنظمة مفعّلة دائماً، بلا اشتراك أو إعداد موقّع.
+            const features = Object.fromEntries(SYSTEM_IDS.map(id => [id, true]));
+            return {
+                config: null,
+                ent: {
+                    tenantId,
+                    status: 'active',
+                    license: { state: 'active', active: true, writable: true, label: 'نسخة سطح المكتب', planId: 'desktop' },
+                    features,
+                    enabled: SYSTEM_IDS,
+                    limits: {},
+                    writable: true
+                }
+            };
+        }
         return { config, ent: resolveLocalEntitlements(config) };
     }
 
@@ -359,7 +380,7 @@ export function createLocalService({
     /** التحقق من الترخيص والميزة على السيرفر قبل الكتابة */
     function authorizeOps(res, user, ops) {
         const state = entitlements();
-        if (!state && requireConfig) {
+        if (!state && configRequired) {
             forbidden(res, 'CONFIG_REQUIRED', 'الخدمة لم تُجهّز بعد — يجب تطبيق إعداد موقّع من المنصة');
             return false;
         }
@@ -540,9 +561,44 @@ export function createLocalService({
                     schema: SCHEMA_VERSION,
                     provisioned: Boolean(state),
                     license: state?.ent?.license?.state || null,
+                    edition: desktopEdition ? 'desktop' : 'network',
                     cursor: db.stats().cursor,
                     time: new Date().toISOString()
                 });
+                return;
+            }
+
+            // جلسة سطح المكتب: تُصدر تلقائياً لطلبات loopback فقط.
+            // لا تُتاح هذه النقطة في وضع الشبكة العادي إطلاقاً.
+            if (desktopEdition && route === 'POST /api/local/session') {
+                const address = String(req.socket.remoteAddress || '');
+                const isLoopback = address === '::1' || address === '127.0.0.1' || address.endsWith('127.0.0.1');
+                const originHost = (() => {
+                    try { return req.headers.origin ? new URL(req.headers.origin).hostname : null; }
+                    catch { return 'invalid'; }
+                })();
+                const originAllowed = !originHost || originHost === '127.0.0.1' || originHost === '::1' || originHost === 'localhost';
+                if (!isLoopback || !originAllowed) {
+                    json(res, 403, { ok: false, error: 'LOOPBACK_ONLY', message: 'جلسة سطح المكتب متاحة على هذا الجهاز فقط' });
+                    return;
+                }
+                const key = desktopDeviceKey;
+                const row = key ? db.deviceByKey(key) : null;
+                const owner = db.listUsers().find(u => u.role === 'owner' && u.active !== false);
+                if (!row || row.status !== 'active' || !owner) {
+                    json(res, 503, { ok: false, error: 'DESKTOP_NOT_READY', message: 'نسخة سطح المكتب لم تُجهّز بعد' });
+                    return;
+                }
+                const device = db.getDevice(row.id);
+                const { token, expiresAt } = issueToken({
+                    uid: owner.id,
+                    secret: db.serviceSecret(),
+                    deviceId: device.id,
+                    epoch: owner.sessionEpoch,
+                    deviceEpoch: device.keyEpoch
+                });
+                db.audit({ actor: owner.email, action: 'login', detail: 'جلسة سطح مكتب تلقائية' });
+                json(res, 200, { ok: true, token, expiresAt, user: owner, tenantId: tenantSlug, deviceKey: key, edition: 'desktop' });
                 return;
             }
 
@@ -655,7 +711,7 @@ export function createLocalService({
                         features: state.ent.enabled,
                         limits: state.ent.limits,
                         writable: state.ent.writable,
-                        storage: state.config.tenant?.storage || null
+                        storage: state.config?.tenant?.storage || null
                     } : null
                 });
                 return;

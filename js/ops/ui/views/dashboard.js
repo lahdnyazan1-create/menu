@@ -57,7 +57,7 @@ export default {
         const recentSales = [...(state.sales || [])].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 6);
         const insights = buildInsights({ ...state, sales: state.sales.filter(s => scope ? s.branchId === scope : true) }, { now: new Date() }).slice(0, 3);
 
-        const isLocal = ctx.app?.context?.edition === 'local';
+        const isLocal = ['local', 'desktop'].includes(ctx.app?.context?.edition);
         const needsMenu = isLocal && !(state.products || []).length;
         const openSession = (state.sessions || []).find(s => s.status === 'open' && (!scope || s.branchId === scope));
         const sessionTotals = openSession ? shiftTotals((state.sales || []).filter(s => s.sessionId === openSession.id), { openingFloat: openSession.openingFloat }) : null;

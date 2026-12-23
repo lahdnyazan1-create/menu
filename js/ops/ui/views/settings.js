@@ -24,7 +24,8 @@ export default {
 
     render(ctx) {
         const state = ctx.state;
-        const isLocal = ctx.app?.context?.edition === 'local';
+        const isLocal = ['local', 'desktop'].includes(ctx.app?.context?.edition);
+        const isDesktop = ctx.app?.context?.edition === 'desktop';
         const tab = ctx.vs.tab || 'business';
         const sub = subscriptionState(state.subscription, new Date());
         const plan = sub.plan;
@@ -341,9 +342,11 @@ function renderTab(ctx, { tab, state, sub, plan, isLocal = false }) {
             })}
             <div class="banner info"><i class="fa-solid fa-database"></i><div class="banner-text">
                 <b>حجم بيانات التشغيل ${(JSON.stringify(state).length / 1024).toFixed(0)} KB</b>
-                <p>${isLocal
-                    ? 'النسخة المحلية تحفظ كل شيء داخل هذا المتصفح (IndexedDB). صدّر نسخة احتياطية بانتظام واحفظها خارج الجهاز.'
-                    : `النسخة السحابية تخزّن كل مجموعة في Firestore تحت <span class="mono">tenants/${esc(state.tenant?.slug || '')}/…</span> مع فهارس جاهزة.`}</p>
+                <p>${isDesktop
+                    ? 'النسخة المكتبية تحفظ كل شيء في قاعدة SQLite داخل مجلد بيانات التطبيق على هذا الجهاز. صدّر نسخة احتياطية بانتظام واحفظها خارج الجهاز.'
+                    : isLocal
+                        ? 'النسخة المحلية تحفظ كل شيء داخل هذا المتصفح (IndexedDB). صدّر نسخة احتياطية بانتظام واحفظها خارج الجهاز.'
+                        : `النسخة السحابية تخزّن كل مجموعة في Firestore تحت <span class="mono">tenants/${esc(state.tenant?.slug || '')}/…</span> مع فهارس جاهزة.`}</p>
             </div></div>
         </div>`;
     }

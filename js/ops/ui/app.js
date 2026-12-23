@@ -445,6 +445,37 @@ export async function boot() {
     }
 
     const params = new URLSearchParams(location.search);
+
+    // نسخة سطح المكتب: جلسة تلقائية من loopback — بلا شاشة دخول.
+    if (params.get('desktop') === '1') {
+        try {
+            const response = await fetch('/api/local/session', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', 'x-lamsa-client': 'ops' },
+                body: '{}'
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (response.ok && payload.token) {
+                const transport = createLocalTransport({
+                    baseUrl: location.origin,
+                    deviceKey: payload.deviceKey,
+                    tenantId: payload.tenantId,
+                    token: payload.token
+                });
+                const me = await transport.request('GET', '/api/me');
+                return await startServiceApp({
+                    transport,
+                    tenantId: payload.tenantId,
+                    deviceKey: payload.deviceKey,
+                    me,
+                    prefill: { email: payload.user?.email || 'desktop' }
+                });
+            }
+        } catch (error) {
+            console.warn('[ops] desktop session failed', error?.message);
+        }
+    }
+
     const prefill = {
         baseUrl: params.get('service') || persistent.get('lamsa-ops-service') || session.getItem('lamsa-ops-service') || '',
         tenantId: params.get('tenant') || persistent.get('lamsa-ops-tenant') || session.getItem('lamsa-ops-tenant') || '',
@@ -555,8 +586,12 @@ async function startServiceApp({ transport, tenantId, deviceKey, me, context = n
 
     const deviceId = `dev_${(prefill.email || 'device').replace(/[^a-z0-9]/gi, '').slice(0, 24)}`;
     let storage;
-    try { storage = createIndexedDbSyncStorage({ dbName: `lamsa-sync-${tenantId}`, key: deviceId }); }
-    catch { storage = createMemorySyncStorage(); }
+    if (globalThis.indexedDB) {
+        try { storage = createIndexedDbSyncStorage({ dbName: `lamsa-sync-${tenantId}`, key: deviceId }); }
+        catch { storage = createMemorySyncStorage(); }
+    } else {
+        storage = createMemorySyncStorage();
+    }
 
     const engine = createSyncEngine({
         storage,
@@ -583,6 +618,7 @@ async function startServiceApp({ transport, tenantId, deviceKey, me, context = n
         branding: {},
         user: { name: me?.user?.name, role: me?.user?.role, email: me?.user?.email }
     };
+    if (!sessionContext.edition && me?.entitlements?.license?.planId === 'desktop') sessionContext.edition = 'desktop';
     store.subscribe(state => {
         if (state.tenant?.name) sessionContext.name = state.tenant.name;
     });

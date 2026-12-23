@@ -9,6 +9,8 @@
 // ============================================================
 
 const STATE_STORES = {
+    branches: 'branches',
+    members: 'members',
     products: 'products',
     categories: 'categories',
     items: 'items',
@@ -41,6 +43,7 @@ export function stateFromDocs(docs = []) {
     for (const key of Object.keys(STATE_STORES)) state[key] = [];
     for (const doc of docs) {
         if (doc.store === 'settings' && doc.id === 'ops') { state.settings = doc.data || {}; continue; }
+        if (doc.store === 'tenant' && doc.id === 'ops') { state.tenant = doc.data || {}; continue; }
         if (doc.store === 'auditLog') { state.auditLog.push({ id: doc.id, ...(doc.data || {}) }); continue; }
         const key = Object.keys(STATE_STORES).find(k => STATE_STORES[k] === doc.store);
         if (!key) continue;
@@ -64,6 +67,8 @@ function docMap(state) {
     }
     const { id: _settingsId, ...settingsPayload } = state.settings || {};
     map.set('settings|ops', { store: 'settings', id: 'ops', payload: settingsPayload });
+    const { id: _tenantId, ...tenantPayload } = state.tenant || {};
+    map.set('tenant|ops', { store: 'tenant', id: 'ops', payload: tenantPayload });
     return map;
 }
 
@@ -80,7 +85,7 @@ export function diffState(previous, next) {
     }
     for (const [key, doc] of before) {
         if (after.has(key)) continue;
-        if (doc.store === 'settings') continue;
+        if (doc.store === 'settings' || doc.store === 'tenant') continue;
         ops.push({ type: 'delete', store: doc.store, id: doc.id });
     }
     return ops;
@@ -97,6 +102,10 @@ export function applyChanges(state, changes = []) {
     for (const change of changes) {
         if (change.store === 'settings' && change.id === 'ops') {
             next.settings = change.data || {};
+            continue;
+        }
+        if (change.store === 'tenant' && change.id === 'ops') {
+            next.tenant = change.data || {};
             continue;
         }
         if (change.store === 'auditLog') {
