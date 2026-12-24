@@ -1,0 +1,128 @@
+name: Purge other tenants
+
+# حذف كل المطاعم ما عدا مطعم واحد (افتراضياً al-arabi).
+# التشغيل الافتراضي «inspect» للقراءة فقط. وضع «delete» يتطلب:
+#   - confirm = DELETE-OTHER-TENANTS
+#   - نسخة احتياطية JSON تُرفع كـ artifact قبل الحذف
+# لا يطبع أي بريد أو هاتف أو سر.
+on:
+  workflow_dispatch:
+    inputs:
+      keep:
+        description: 'المطعم الوحيد الذي يبقى (slug)'
+        required: true
+        default: 'al-arabi'
+      mode:
+        description: 'inspect = عرض ما سيُحذف، delete = تنفيذ الحذف'
+        required: true
+        type: choice
+        options:
+          - inspect
+          - delete
+        default: inspect
+      confirm:
+        description: 'في وضع delete اكتب DELETE-OTHER-TENANTS'
+        required: false
+        default: ''
+      delete_auth:
+        description: 'حذف حسابات Firebase Auth المرتبطة بالمطاعم المحذوفة'
+        required: false
+        type: boolean
+        default: false
+      delete_storage:
+        description: 'حذف ملفات Storage تحت tenants/{other}/'
+        required: false
+        type: boolean
+        default: false
+      include_legacy:
+        description: 'حذف مجموعات categories/products القديمة العامة'
+        required: false
+        type: boolean
+        default: false
+      bucket:
+        description: 'اسم Storage bucket (عند delete_storage)'
+        required: false
+        default: 'lamsa-menu.firebasestorage.app'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: purge-tenants
+  cancel-in-progress: false
+
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BACKUP_FILE: ${{ runner.temp }}/tenants-backup-${{ github.run_id }}.json
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install functions dependencies
+        run: npm --prefix functions install --no-audit --no-fund
+
+      - name: Write service account
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "::error title=Missing secret::FIREBASE_SERVICE_ACCOUNT غير موجود"
+            exit 1
+          fi
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/firebase-sa.json"
+          chmod 600 "$RUNNER_TEMP/firebase-sa.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-sa.json" >> "$GITHUB_ENV"
+
+      - name: Inspect tenants (read-only)
+        if: inputs.mode == 'inspect'
+        run: |
+          set -euo pipefail
+          node functions/scripts/purge-tenants.mjs --keep "${{ inputs.keep }}" --mode inspect > "$RUNNER_TEMP/purge.out" 2>&1
+          report=$(grep '^PURGE_REPORT=' "$RUNNER_TEMP/purge.out" | tail -n 1 | sed 's/^PURGE_REPORT=//')
+          grep -v '^PURGE_REPORT=' "$RUNNER_TEMP/purge.out" || true
+          echo "::notice title=Purge plan::$report"
+          {
+            echo "### خطة حذف المطاعم (فحص فقط)"
+            echo '```json'
+            echo "$report" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.stringify(JSON.parse(s),null,2))}catch{console.log(s)}})"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Delete other tenants
+        if: inputs.mode == 'delete'
+        run: |
+          set -euo pipefail
+          args=(--keep "${{ inputs.keep }}" --mode delete --confirm "${{ inputs.confirm }}" --backup-file "$BACKUP_FILE")
+          if [ "${{ inputs.delete_auth }}" = "true" ]; then args+=(--delete-auth); fi
+          if [ "${{ inputs.delete_storage }}" = "true" ]; then args+=(--delete-storage --bucket "${{ inputs.bucket }}"); fi
+          if [ "${{ inputs.include_legacy }}" = "true" ]; then args+=(--include-legacy); fi
+          node functions/scripts/purge-tenants.mjs "${args[@]}" > "$RUNNER_TEMP/purge.out" 2>&1
+          report=$(grep '^PURGE_REPORT=' "$RUNNER_TEMP/purge.out" | tail -n 1 | sed 's/^PURGE_REPORT=//')
+          grep -v '^PURGE_REPORT=' "$RUNNER_TEMP/purge.out" || true
+          echo "::notice title=Purge result::$report"
+          {
+            echo "### نتيجة حذف المطاعم"
+            echo '```json'
+            echo "$report" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.stringify(JSON.parse(s),null,2))}catch{console.log(s)}})"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload backup
+        if: always() && inputs.mode == 'delete'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tenants-backup-${{ github.run_id }}
+          path: ${{ env.BACKUP_FILE }}
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Cleanup credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/firebase-sa.json" "$RUNNER_TEMP/purge.out" "$BACKUP_FILE"
