@@ -164,11 +164,11 @@ export default {
                     footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn danger" data-act="confirm">تنفيذ الاسترداد</button>`,
                     onMount(modalRoot) {
                         bindActs(modalRoot, {
-                            confirm: () => {
+                            confirm: async () => {
                                 const amount = Math.round((Number(modalRoot.querySelector('[name=amount]').value) || 0) * 100);
                                 const reason = modalRoot.querySelector('[name=reason]').value;
                                 if (amount <= 0) return ctx.app.toast('أدخل مبلغاً صحيحاً', 'warn');
-                                const result = ctx.actions.refundSale(sale.id, amount, reason);
+                                const result = await ctx.actions.refundSale(sale.id, amount, reason);
                                 if (result) ctx.app.closeModal();
                             }
                         });

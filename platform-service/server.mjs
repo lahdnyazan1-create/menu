@@ -25,6 +25,8 @@ import { openTenantDatabase, SCHEMA_VERSION } from './db.mjs';
 import { hashPassword, verifyPassword, issueToken, verifyToken } from './auth.mjs';
 import { verifyTenantConfig, resolveLocalEntitlements, canWriteStore } from './config.mjs';
 import { accessForOperation } from '../js/platform/access-map.js';
+import { commitSale, refundSaleCompletely } from '../js/ops/domain/operations.js';
+import { stateFromDocs, diffState } from '../js/ops/connect/service-store.js';
 import { resolveRolePermissions, isTenantRole, PLATFORM_ROLES } from '../js/platform/roles.js';
 import { TENANT_ROLES } from '../js/platform/roles.js';
 import { SYSTEM_IDS } from '../js/platform/catalog.js';
@@ -166,6 +168,161 @@ function permissionsForRole(role, explicit = null) {
     return Array.isArray(resolved) ? resolved : [];
 }
 
+function saleError(code, message, status = 400) {
+    return Object.assign(new Error(message), { status, code });
+}
+
+function moneyMinor(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number) || number < 0) return null;
+    return Math.round(number * 100);
+}
+
+const PAYMENT_METHODS = new Set(['cash', 'card', 'transfer', 'wallet', 'loyalty', 'gift_card']);
+
+/**
+ * بناء مسودة بيع من نية العميل فقط: الأسعار والإضافات والتعديلات تأتي من
+ * المنيو المحلي، لا من الحقول المالية المرسلة من المتصفح.
+ */
+export function buildServerSaleDraft(state, body = {}, { allowCredit = false } = {}) {
+    const rawLines = Array.isArray(body.lines) ? body.lines : [];
+    if (!rawLines.length) throw saleError('EMPTY_CART', 'السلة فارغة');
+    if (rawLines.length > 80) throw saleError('TOO_MANY_LINES', 'عدد أسطر الفاتورة كبير');
+
+    const products = new Map((state.products || []).map(p => [String(p.id), p]));
+    const lines = rawLines.map(raw => {
+        const product = products.get(String(raw?.productId || ''));
+        if (!product) throw saleError('UNKNOWN_PRODUCT', 'صنف غير معروف في المنيو');
+        if (product.active === false || product.soldOut === true) {
+            throw saleError('PRODUCT_UNAVAILABLE', `الصنف «${product.name || raw.productId}» غير متاح`);
+        }
+        const qty = Number(raw.qty);
+        if (!Number.isInteger(qty) || qty < 1 || qty > 100) {
+            throw saleError('INVALID_QTY', 'الكمية يجب أن تكون عدداً صحيحاً بين 1 و100');
+        }
+
+        const prices = product.prices && typeof product.prices === 'object' ? product.prices : {};
+        let size = raw.size == null ? null : String(raw.size).slice(0, 40);
+        let baseMajor;
+        if (product.hasSizes) {
+            // نقطة البيع لا تختار حجماً افتراضياً: نأخذ M ثم أول حجم معرّف.
+            if (!size) size = 'M' in prices ? 'M' : Object.keys(prices)[0];
+            if (!size || !(size in prices)) throw saleError('INVALID_SIZE', `حجم غير صالح للصنف «${product.name}»`);
+            baseMajor = Number(prices[size]);
+        } else {
+            size = null;
+            baseMajor = Number(prices['عادي'] ?? prices[Object.keys(prices)[0]] ?? product.price ?? 0);
+        }
+        const unitPrice = moneyMinor(baseMajor);
+        if (unitPrice == null) throw saleError('INVALID_PRICE', `سعر الصنف «${product.name}» غير صالح`);
+
+        const availableExtras = Array.isArray(product.extras)
+            ? product.extras
+            : (product.extraData && product.extraData.name ? [product.extraData] : []);
+        const requestedExtras = Array.isArray(raw.extras)
+            ? raw.extras
+            : (Array.isArray(raw.modifiers) ? raw.modifiers.map(m => m?.name) : []);
+        const wantedExtras = [...new Set(requestedExtras.filter(Boolean).map(String))];
+        if (wantedExtras.length > 12) throw saleError('TOO_MANY_EXTRAS', 'عدد الإضافات كبير');
+        const modifiers = wantedExtras.map(name => {
+            const extra = availableExtras.find(item => String(item?.name || '').trim() === name);
+            if (!extra) throw saleError('INVALID_EXTRA', `إضافة غير معروفة للصنف «${product.name}»`);
+            const price = moneyMinor(extra.price ?? 0);
+            if (price == null) throw saleError('INVALID_PRICE', 'سعر إضافة غير صالح');
+            return { name, price };
+        });
+
+        return {
+            productId: product.id,
+            name: product.name || 'صنف',
+            qty,
+            unitPrice,
+            size,
+            modifiers
+        };
+    });
+
+    const branchId = body.branchId ? String(body.branchId) : (state.branches?.[0]?.id || null);
+    if (!branchId || !(state.branches || []).some(branch => branch.id === branchId)) {
+        throw saleError('UNKNOWN_BRANCH', 'الفرع غير معروف');
+    }
+
+    const payments = Array.isArray(body.payments)
+        ? body.payments.slice(0, 8).map(p => {
+            const method = String(p?.method || '');
+            if (!PAYMENT_METHODS.has(method) && !(allowCredit && method === 'credit')) {
+                throw saleError('INVALID_PAYMENT_METHOD', 'طريقة دفع غير مدعومة');
+            }
+            const amount = Number(p.amount);
+            if (!Number.isInteger(amount) || amount < 0 || amount > 100_000_000) {
+                throw saleError('INVALID_PAYMENT', 'مبلغ دفع غير صالح');
+            }
+            return { method, amount };
+        })
+        : undefined;
+
+    const orderDiscountMinor = body.orderDiscountMinor == null ? 0 : Number(body.orderDiscountMinor);
+    if (!Number.isInteger(orderDiscountMinor) || orderDiscountMinor < 0) {
+        throw saleError('INVALID_DISCOUNT', 'قيمة خصم غير صالحة');
+    }
+    const orderDiscountPct = body.orderDiscountPct == null ? 0 : Number(body.orderDiscountPct);
+    if (!Number.isFinite(orderDiscountPct) || orderDiscountPct < 0 || orderDiscountPct > 100) {
+        throw saleError('INVALID_DISCOUNT', 'نسبة خصم غير صالحة');
+    }
+
+    const channel = ['dine_in', 'takeaway', 'delivery'].includes(body.channel) ? body.channel : 'dine_in';
+    const draft = {
+        branchId,
+        lines,
+        channel,
+        payments,
+        orderDiscountMinor,
+        orderDiscountPct,
+        couponCode: body.couponCode ? String(body.couponCode).slice(0, 40) : null,
+        customerPhone: body.customerPhone ? String(body.customerPhone).slice(0, 40) : null,
+        customerName: body.customerName ? String(body.customerName).slice(0, 120) : null,
+        notes: body.notes ? String(body.notes).slice(0, 500) : '',
+        table: body.table ? String(body.table).slice(0, 40) : null,
+        allowCredit
+    };
+    if (draft.couponCode && !(state.coupons || []).some(c => c.code === draft.couponCode && c.active !== false)) {
+        throw saleError('INVALID_COUPON', 'كوبون غير صالح');
+    }
+    return draft;
+}
+
+/** حالة خادمية كاملة من وثائق SQLite — نفس محرك المجال المستخدم في العميل */
+export function stateForServerSale(docs, tenantId) {
+    const state = stateFromDocs((docs || []).filter(doc => !doc.deleted));
+    state.tenant = { ...(state.tenant || {}), slug: tenantId };
+    state.meta = { version: 1, service: true };
+    const sequences = (state.sales || [])
+        .map(sale => Number(String(sale.number || '').split('-').pop()))
+        .filter(Number.isFinite);
+    state.counters = { ...(state.counters || {}), sales: sequences.length ? Math.max(...sequences) : 0 };
+    return state;
+}
+
+/** أي قيد يُكتب عبر /api/commit يجب أن يكون متوازناً ومكوّناته صالحة */
+function invalidJournal(op) {
+    if (op.type === 'delete' || op.store !== 'journals') return null;
+    const lines = op.payload?.lines;
+    if (!Array.isArray(lines) || !lines.length || lines.length > 100) return 'قيد بلا سطور صالحة';
+    let debit = 0;
+    let credit = 0;
+    for (const line of lines) {
+        const d = Number(line?.debit || 0);
+        const c = Number(line?.credit || 0);
+        if (!String(line?.account || '').trim()) return 'قيد بلا حساب';
+        if (!Number.isInteger(d) || !Number.isInteger(c) || d < 0 || c < 0) return 'مبالغ قيد غير صالحة';
+        if (d > 0 && c > 0) return 'سطر قيد مدين ودائن معاً';
+        debit += d;
+        credit += c;
+    }
+    if (debit !== credit) return 'قيد غير متوازن';
+    return null;
+}
+
 /**
  * opts: { tenantId, dataDir, deviceKey?, allowedOrigins?, logger?,
  *         platformPublicKey?, requireConfig?, allowedHosts?, tls?,
@@ -194,7 +351,10 @@ export function createLocalService({
     allowInsecureNetwork = false,
     desktopMode = false,
     desktopDeviceKey = null,
-    allowUnsignedConfig = false
+    allowUnsignedConfig = false,
+    // اختبارات التخزين فقط: تسمح بكتابة المبيعات عبر /api/commit.
+    // الخدمة الحقيقية ترفضها وتُلزم الجميع بـ /api/v1/sales.
+    allowLegacyFinancialWrites = false
 } = {}) {
     const insecureNetworkAllowed = allowInsecureNetwork === true;
     const desktopEdition = desktopMode === true;
@@ -782,11 +942,198 @@ export function createLocalService({
                 return;
             }
 
+            // ---- بيع خادمي: العميل يرسل النية فقط، والسيرفر يسعّر ويكتب ----
+            if (route === 'POST /api/v1/sales') {
+                if (!requirePermission(res, user, 'sales.create')) return;
+                const body = await readBody(req);
+                const draftInput = body.draft || body;
+                const token = String(body.idempotencyKey || body.saleToken || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب (8 أحرف على الأقل)' });
+                    return;
+                }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const existing = (current.sales || []).find(sale => sale.saleToken === token);
+                if (existing) {
+                    json(res, 200, { ok: true, duplicate: true, sale: existing, totals: { total: existing.total } });
+                    return;
+                }
+
+                // البيع الآجل صلاحية إدارية صريحة، لا يختارها الكاشير وحده
+                const allowCredit = Boolean(body.allowCredit)
+                    && (['owner', 'manager'].includes(String(user.role || ''))
+                        || (user.permissions || []).includes('*')
+                        || (user.permissions || []).includes('sales.credit'));
+                let draft;
+                try {
+                    draft = buildServerSaleDraft(current, draftInput, { allowCredit });
+                } catch (error) {
+                    json(res, error.status || 400, { ok: false, error: error.code || 'INVALID_SALE', message: error.message });
+                    return;
+                }
+
+                let result;
+                try {
+                    result = commitSale(current, draft, { by: user.email });
+                } catch (error) {
+                    json(res, 400, { ok: false, error: 'SALE_REJECTED', message: error.message || 'تعذر تنفيذ الفاتورة' });
+                    return;
+                }
+
+                if (!allowCredit && Number(result.sale.due) > 0) {
+                    json(res, 400, { ok: false, error: 'UNDERPAYMENT', message: 'المبلغ المدفوع أقل من إجمالي الفاتورة' });
+                    return;
+                }
+
+                const sale = { ...result.sale, saleToken: token, source: body.source ? String(body.source).slice(0, 40) : 'pos' };
+                result.state.sales = result.state.sales.map(item => (item.id === sale.id ? sale : item));
+                const operations = diffState(current, result.state);
+                let committed;
+                try {
+                    committed = db.applyCommit({
+                        idempotencyKey: `sale:${token}`,
+                        actor: user.email,
+                        ops: operations,
+                        atomic: true
+                    });
+                } catch (error) {
+                    const status = error?.status || 500;
+                    json(res, status, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت الفاتورة' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تعارض في البيانات — أعد المحاولة', conflicts: committed.conflicts });
+                    return;
+                }
+                const stored = db.getDoc('sales', sale.id);
+                const saved = stored ? { id: stored.id, ...(stored.data || {}) } : sale;
+                db.audit({ actor: user.email, action: 'sale.v1', detail: `${saved.number || saved.id} • ${((saved.total || 0) / 100).toFixed(2)}` });
+                json(res, 200, {
+                    ok: true,
+                    duplicate: false,
+                    sale: saved,
+                    totals: {
+                        subtotal: saved.subtotal,
+                        discount: saved.discountTotal,
+                        tax: saved.taxTotal,
+                        total: saved.total,
+                        paid: saved.paid
+                    },
+                    warnings: result.warnings || [],
+                    cursor: committed.cursor
+                });
+                return;
+            }
+
+            if (route === 'POST /api/v1/refunds') {
+                if (!requirePermission(res, user, 'sales.refund')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || body.refundToken || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب (8 أحرف على الأقل)' });
+                    return;
+                }
+                const saleId = String(body.saleId || '').trim();
+                if (!saleId) {
+                    json(res, 400, { ok: false, error: 'SALE_ID_REQUIRED', message: 'معرّف الفاتورة مطلوب' });
+                    return;
+                }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const sale = (current.sales || []).find(item => item.id === saleId);
+                if (!sale) {
+                    json(res, 404, { ok: false, error: 'SALE_NOT_FOUND', message: 'الفاتورة غير موجودة' });
+                    return;
+                }
+                if (sale.refundToken === token) {
+                    json(res, 200, { ok: true, duplicate: true, sale });
+                    return;
+                }
+                if (sale.status === 'void') {
+                    json(res, 409, { ok: false, error: 'SALE_VOID', message: 'فاتورة ملغاة لا تُسترد' });
+                    return;
+                }
+                if (sale.refund) {
+                    json(res, 409, { ok: false, error: 'ALREADY_REFUNDED', message: 'الفاتورة مستردة مسبقاً' });
+                    return;
+                }
+                const requested = body.amount == null ? sale.total : Math.round(Number(body.amount));
+                if (!Number.isFinite(requested) || requested <= 0 || requested > Number(sale.total || 0)) {
+                    json(res, 400, { ok: false, error: 'INVALID_REFUND_AMOUNT', message: 'قيمة الاسترداد غير صالحة' });
+                    return;
+                }
+
+                let result;
+                try {
+                    result = refundSaleCompletely(current, saleId, {
+                        amount: requested,
+                        reason: String(body.reason || '').slice(0, 200),
+                        by: user.email
+                    });
+                } catch (error) {
+                    json(res, 400, { ok: false, error: 'REFUND_REJECTED', message: error.message || 'تعذر الاسترداد' });
+                    return;
+                }
+
+                const idx = result.state.sales.findIndex(item => item.id === saleId);
+                result.state.sales[idx] = { ...result.state.sales[idx], refundToken: token };
+                const operations = diffState(current, result.state);
+                let committed;
+                try {
+                    committed = db.applyCommit({
+                        idempotencyKey: `refund:${token}`,
+                        actor: user.email,
+                        ops: operations,
+                        atomic: true,
+                        // الاسترداد يحدّث الفاتورة الأصلية (حالة/مبلغ/قيد)
+                        overwriteStores: ['sales']
+                    });
+                } catch (error) {
+                    const status = error?.status || 500;
+                    json(res, status, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت الاسترداد' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تعارض في البيانات — أعد المحاولة', conflicts: committed.conflicts });
+                    return;
+                }
+                const stored = db.getDoc('sales', saleId);
+                const saved = stored ? { id: stored.id, ...(stored.data || {}) } : result.state.sales[idx];
+                db.audit({ actor: user.email, action: 'refund.v1', detail: `${saved.number || saved.id} • ${(requested / 100).toFixed(2)}` });
+                json(res, 200, {
+                    ok: true,
+                    duplicate: false,
+                    sale: saved,
+                    journal: result.journal,
+                    totals: { refunded: requested, total: saved.total },
+                    cursor: committed.cursor
+                });
+                return;
+            }
+
             if (route === 'POST /api/commit') {
                 const body = await readBody(req);
                 const ops = Array.isArray(body.ops) ? body.ops : [];
                 if (!ops.length) { json(res, 400, { ok: false, error: 'INVALID_INPUT', message: 'لا توجد عمليات' }); return; }
                 if (!authorizeOps(res, user, ops)) return;
+                // لا كتابة مالية مباشرة: الفواتير والمدفوعات والاستردادات
+                // تُنشأ فقط عبر نقاط الخدمة الخادمية التي تسعّر وتقيّد.
+                if (!allowLegacyFinancialWrites) {
+                    const blocked = ops.find(op => op.type !== 'delete'
+                        && ['sales', 'payments', 'refunds'].includes(String(op.store)));
+                    if (blocked) {
+                        json(res, 403, {
+                            ok: false,
+                            error: 'SERVER_AUTHORITY_REQUIRED',
+                            message: 'العمليات المالية تُسجَّل عبر /api/v1/sales أو /api/v1/refunds فقط'
+                        });
+                        return;
+                    }
+                }
+                const badJournal = ops.map(invalidJournal).find(Boolean);
+                if (badJournal) {
+                    json(res, 400, { ok: false, error: 'UNBALANCED_JOURNAL', message: badJournal });
+                    return;
+                }
                 // كل الحدود (أصناف/فروع/طلبات شهرية/تخزين) قبل الكتابة
                 if (!assertCommitLimits(res, ops)) return;
                 let result;

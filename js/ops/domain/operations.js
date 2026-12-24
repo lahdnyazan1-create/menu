@@ -261,9 +261,10 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
         name: draft.customerName
     });
 
+    // البيع الآجل بلا دفعات لا يُحوَّل تلقائياً إلى نقد — وإلا صار مدفوعاً زوراً
     const payments = draft.payments && draft.payments.length
         ? draft.payments
-        : [{ method: draft.paymentMethod || 'cash', amount: totals.total }];
+        : (draft.allowCredit ? [] : [{ method: draft.paymentMethod || 'cash', amount: totals.total }]);
     const pay = validatePayments(payments, totals.total);
     if (pay.due > 0 && !draft.allowCredit) warnings.push(`المتبقي ${(pay.due / 100).toFixed(2)} غير مدفوع`);
     const status = pay.due === 0 ? 'paid' : (draft.allowCredit ? 'open' : 'paid');

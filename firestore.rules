@@ -115,10 +115,9 @@ service cloud.firestore {
 
     // ============ المطاعم ============
     match /tenants/{tenantId} {
-      // بطاقة المطعم عامة القراءة إن كان مفعّلاً (المنيو العام يحتاجها)
-      allow get: if !exists(/databases/$(database)/documents/tenants/$(tenantId))
-        || tenantActive(tenantId)
-        || canReadTenant(tenantId);
+      // وثيقة المطعم الأم لم تعد عامة: تُقرأ من أعضاء المطعم/المنصة فقط.
+      // المنيو العام يقرأ public/profile (حقول مسموحة) أدناه.
+      allow get: if canReadTenant(tenantId);
       allow list: if platformAdmin();
       allow create, delete: if false; // من المنصة فقط
 
@@ -141,30 +140,16 @@ service cloud.firestore {
         allow write: if !platformAdmin() && hasPerm(tenantId, 'menu.manage');
       }
 
-      // ---- الطلبات القادمة من المنيو الرقمي ----
+      // ---- الملف العام: حقول مسموحة فقط، يُكتب من Cloud Function ----
+      match /public/{docId} {
+        allow read: if docId == 'profile';
+        allow write: if false;
+      }
+
+      // ---- الطلبات: الكتابة من Cloud Function فقط (Admin SDK) ----
       match /orders/{orderId} {
         allow read: if canReadTenant(tenantId);
-        allow create: if tenantActive(tenantId)
-          && request.resource.data.keys().hasOnly(['customerName', 'location', 'orderType', 'items', 'total', 'status', 'createdAt', 'source'])
-          && request.resource.data.customerName is string
-          && request.resource.data.customerName.size() > 0
-          && request.resource.data.customerName.size() <= 80
-          && request.resource.data.location is string
-          && request.resource.data.location.size() > 0
-          && request.resource.data.location.size() <= 200
-          && request.resource.data.orderType is string
-          && request.resource.data.orderType.size() <= 40
-          && request.resource.data.items is list
-          && request.resource.data.items.size() > 0
-          && request.resource.data.items.size() <= 40
-          && request.resource.data.total is number
-          && request.resource.data.total >= 0
-          && request.resource.data.total <= 1000000
-          && request.resource.data.status == 'new'
-          && request.resource.data.source == 'whatsapp';
-        allow update: if hasPerm(tenantId, 'sales.view')
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
-        allow delete: if false;
+        allow create, update, delete: if false;
       }
 
       // ---- العضوية: تُدار من السيرفر فقط ----

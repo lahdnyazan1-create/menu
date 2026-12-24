@@ -50,6 +50,21 @@ export function createActions(app) {
         // ---------------- البيع ----------------
         async commitSale(draft) {
             try {
+                // خدمة محلية: السيرفر هو من يسعّر ويكتب. لا سقوط لحفظ محلي
+                // بعد فشل الطلب حتى لا تُنشأ فاتورة مزدوجة.
+                if (app.store.mode === 'service' && app.store.commitSale) {
+                    try {
+                        const result = await app.store.commitSale(draft);
+                        await app.store.reload();
+                        ok(`تم تسجيل الفاتورة ${result?.sale?.number || ''}`.trim());
+                        app.rerender();
+                        return result?.sale || null;
+                    } catch (err) {
+                        console.error('[ops] server sale failed', err);
+                        app.toast(err.message || 'تعذر تسجيل الفاتورة على السيرفر — لم تُحفظ', 'error');
+                        return null;
+                    }
+                }
                 if (app.store.mode === 'cloud' && app.store.commitSale) {
                     try {
                         const result = await app.store.commitSale(draft, { by: app.user?.name || 'cashier' });
@@ -73,7 +88,20 @@ export function createActions(app) {
             }
         },
 
-        refundSale(saleId, amount, reason) {
+        async refundSale(saleId, amount, reason) {
+            if (app.store.mode === 'service' && app.store.refundSale) {
+                try {
+                    const result = await app.store.refundSale(saleId, amount, reason);
+                    await app.store.reload();
+                    ok('تم تنفيذ الاسترداد وعكس القيد');
+                    app.rerender();
+                    return result?.sale || null;
+                } catch (err) {
+                    console.error('[ops] server refund failed', err);
+                    app.toast(err.message || 'تعذر تنفيذ الاسترداد — لم يُحفظ', 'error');
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.refundSaleCompletely(get(), saleId, { amount, reason, by: app.user?.name || 'manager' });

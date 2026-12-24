@@ -317,7 +317,7 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
      * تطبيق دفعة عمليات في معاملة واحدة.
      * السلوك: ذرّي — أي تعارض/خطأ يلغي الدفعة كاملة (لا أنصاف فواتير).
      */
-    function applyCommit({ idempotencyKey, actor = 'device', ops = [], atomic = true } = {}) {
+    function applyCommit({ idempotencyKey, actor = 'device', ops = [], atomic = true, overwriteStores = [] } = {}) {
         if (!idempotencyKey) throw badRequest('مفتاح idempotency مطلوب');
         if (!Array.isArray(ops) || !ops.length) throw badRequest('لا توجد عمليات');
         if (ops.length > 2000) throw badRequest('حجم الدفعة كبير');
@@ -350,8 +350,10 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
 
         db.exec('BEGIN IMMEDIATE');
         try {
+            const overwrite = new Set(overwriteStores);
             for (const op of ops) {
-                const appendOnly = op.appendOnly === true || APPEND_ONLY_STORES.has(op.store);
+                const appendOnly = !overwrite.has(op.store)
+                    && (op.appendOnly === true || APPEND_ONLY_STORES.has(op.store));
                 const current = db.prepare('SELECT version, deleted, data FROM docs WHERE store = ? AND id = ?').get(op.store, op.id);
 
                 if (appendOnly && current && !current.deleted) {

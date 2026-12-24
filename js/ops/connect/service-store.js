@@ -245,6 +245,52 @@ export function createServiceStore({
         retryDead: () => engine.retryDead(),
         syncNow: () => flush(),
 
+        /** بيع خادمي: يرسل نية العميل فقط ثم يعيد تحميل الحالة المثبتة */
+        async commitSale(draft = {}) {
+            if (!transport?.request) throw new Error('البيع الخادمي يتطلب خدمة مطعم محلية');
+            const idempotencyKey = draft.idempotencyKey
+                || globalThis.crypto?.randomUUID?.()
+                || `sale-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const payload = {
+                idempotencyKey,
+                branchId: draft.branchId,
+                channel: draft.channel,
+                lines: (draft.lines || []).map(line => ({
+                    productId: line.productId,
+                    qty: line.qty,
+                    size: line.size || null,
+                    extras: (line.modifiers || []).map(modifier => modifier.name).filter(Boolean)
+                })),
+                payments: (draft.payments || []).map(payment => ({ method: payment.method, amount: payment.amount })),
+                orderDiscountMinor: draft.orderDiscountMinor || 0,
+                orderDiscountPct: draft.orderDiscountPct || 0,
+                couponCode: draft.couponCode || null,
+                customerPhone: draft.customerPhone || null,
+                customerName: draft.customerName || null,
+                notes: draft.notes || '',
+                table: draft.table || null,
+                allowCredit: draft.allowCredit === true
+            };
+            const result = await transport.request('POST', '/api/v1/sales', payload);
+            await reloadState();
+            return result;
+        },
+
+        /** استرداد خادمي: المبلغ والقيود وعكس المخزون كلها على السيرفر */
+        async refundSale(saleId, amount, reason) {
+            if (!transport?.request) throw new Error('الاسترداد الخادمي يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `refund-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/refunds', {
+                idempotencyKey,
+                saleId,
+                amount: amount == null ? null : Number(amount),
+                reason: String(reason || '').slice(0, 200)
+            });
+            await reloadState();
+            return result;
+        },
+
         /** نسخة SQLite حقيقية من الخدمة المحلية (لا تُستبدل بتصدير JSON) */
         async backup() {
             if (!transport?.backup) throw new Error('النسخ الاحتياطي يتطلب خدمة مطعم محلية');

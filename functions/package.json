@@ -12,6 +12,7 @@
         "build": "node scripts/sync-domain.mjs",
         "serve": "npm run build && firebase emulators:start --only functions,firestore",
         "deploy": "firebase deploy --only functions",
+        "backfill:profiles": "node scripts/backfill-public-profiles.mjs",
         "logs": "firebase functions:log"
     },
     "dependencies": {

@@ -1,39 +1,78 @@
 rules_version = '2';
 
+// ============================================================
+//  Lamsa — Storage Rules (عضوية المطعم، لا بطاقة مستخدم قديمة)
+//  ------------------------------------------------------------
+//  * وسائط المنيو/الهوية المنشورة: قراءة عامة (المنيو العام يحتاجها).
+//  * أي ملف آخر: أعضاء المطعم فقط.
+//  * الكتابة مرتبطة بعضوية tenants/{tenantId}/members/{uid} وصلاحية
+//    صريحة — لا يكفي دور عام في users/{uid}.
+//  * لا كتابة عبر مستأجر آخر.
+//  * الصور فقط، وبحد 6MB.
+// ============================================================
+
 service firebase.storage {
   match /b/{bucket}/o {
+
     function signedIn() {
       return request.auth != null;
     }
 
-    function userDoc() {
-      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    function memberPath(tenantId) {
+      return /databases/(default)/documents/tenants/$(tenantId)/members/$(request.auth.uid);
     }
 
-    function isOwner() {
+    function isMember(tenantId) {
       return signedIn()
-        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
-        && userDoc().role == 'owner'
-        && userDoc().active != false;
+        && firestore.exists(memberPath(tenantId))
+        && firestore.get(memberPath(tenantId)).data.active != false;
     }
 
-    function isManagerOf(tenantId) {
-      return signedIn()
-        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
-        && userDoc().role == 'manager'
-        && userDoc().active != false
-        && userDoc().tenantId == tenantId;
+    function hasPerm(tenantId, permission) {
+      return isMember(tenantId)
+        && (
+          firestore.get(memberPath(tenantId)).data.role == 'owner'
+          || (
+            firestore.get(memberPath(tenantId)).data.permissions is list
+            && (
+              permission in firestore.get(memberPath(tenantId)).data.permissions
+              || '*' in firestore.get(memberPath(tenantId)).data.permissions
+            )
+          )
+        );
     }
 
-    function canManageTenant(tenantId) {
-      return isOwner() || isManagerOf(tenantId);
+    function isPlatformAdmin() {
+      return signedIn() && request.auth.token.platformAdmin == true;
     }
 
-    match /tenants/{tenantId}/{allPaths=**} {
+    function isImage() {
+      return request.resource.contentType.matches('image/.*');
+    }
+
+    function withinLimit() {
+      return request.resource.size < 6 * 1024 * 1024;
+    }
+
+    // وسائط المنيو العامة (شعارات/صور أصناف) — قراءة عامة، كتابة بصلاحية المنيو
+    match /tenants/{tenantId}/products/{fileName} {
       allow read: if true;
-      allow write: if canManageTenant(tenantId)
-        && request.resource.size < 6 * 1024 * 1024
-        && request.resource.contentType.matches('image/.*');
+      allow write: if (hasPerm(tenantId, 'menu.manage') || isPlatformAdmin())
+        && isImage() && withinLimit();
+    }
+
+    // وسائط الهوية المنشورة
+    match /tenants/{tenantId}/branding/{fileName} {
+      allow read: if true;
+      allow write: if (hasPerm(tenantId, 'menu.manage') || isPlatformAdmin())
+        && isImage() && withinLimit();
+    }
+
+    // أي مسار آخر داخل المطعم خاص فلا يُقرأ علناً
+    match /tenants/{tenantId}/{allPaths=**} {
+      allow read: if isMember(tenantId) || isPlatformAdmin();
+      allow write: if (hasPerm(tenantId, 'settings.manage') || isPlatformAdmin())
+        && isImage() && withinLimit();
     }
   }
 }

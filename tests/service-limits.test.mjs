@@ -61,7 +61,7 @@ test('حدود: الأصناف تُفرض مع حساب الدفعة كاملة 
 
 test('حدود: الطلبات الشهرية تُحسب من بيانات البيع الفعلية', async () => {
     const config = tenantConfig({ tenantId: 'test-restaurant', limits: { monthlyOrders: 2, products: 100 } });
-    const t = await bootTenant({ config });
+    const t = await bootTenant({ config, serviceOptions: { allowLegacyFinancialWrites: true } });
     try {
         const month = new Date().toISOString().slice(0, 7);
         const now = new Date().toISOString();
