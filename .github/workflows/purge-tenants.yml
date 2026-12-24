@@ -56,7 +56,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      BACKUP_FILE: ${{ runner.temp }}/tenants-backup-${{ github.run_id }}.json
+      BACKUP_FILE: ${{ github.workspace }}/tenants-backup-${{ github.run_id }}.json
     steps:
       - uses: actions/checkout@v4
 
