@@ -1,0 +1,91 @@
+name: Repair public menu
+
+# إصلاح بيانات المنيو العام لمطعم قائم (لا يمسح بيانات):
+#   1) يبني tenants/{slug}/public/profile من وثيقة المطعم.
+#   2) يبني tenants/{slug}/menu_versions/published من الأقسام/الأصناف القديمة.
+#   3) يؤرشف النسخة المنشورة السابقة إن وُجدت.
+# التشغيل الافتراضي «فحص فقط» ولا يكتب شيئاً.
+on:
+  workflow_dispatch:
+    inputs:
+      slug:
+        description: 'معرّف المطعم (مثال: al-arabi)'
+        required: true
+        default: 'al-arabi'
+      mode:
+        description: 'inspect = فحص فقط، repair = كتابة الملف العام/النسخة المنشورة'
+        required: true
+        type: choice
+        options:
+          - inspect
+          - repair
+        default: inspect
+      publish:
+        description: 'نشر كتالوج جديد إذا كانت هناك نسخة منشورة سابقة (repair فقط)'
+        required: false
+        type: boolean
+        default: false
+      force:
+        description: 'إعادة الكتابة حتى لو كانت البصمة مطابقة (repair فقط)'
+        required: false
+        type: boolean
+        default: false
+      allow_unowned_global:
+        description: 'استخدام categories/products القديمة بلا معرّف مطعم (للترحيل القديم فقط)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install functions dependencies
+        run: npm --prefix functions install --no-audit --no-fund
+
+      - name: Write service account
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "::error title=Missing secret::FIREBASE_SERVICE_ACCOUNT غير موجود"
+            exit 1
+          fi
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/firebase-sa.json"
+          chmod 600 "$RUNNER_TEMP/firebase-sa.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-sa.json" >> "$GITHUB_ENV"
+
+      - name: Run menu repair
+        run: |
+          set -euo pipefail
+          args=(--slug "${{ inputs.slug }}" --mode "${{ inputs.mode }}")
+          if [ "${{ inputs.publish }}" = "true" ]; then args+=(--publish); fi
+          if [ "${{ inputs.force }}" = "true" ]; then args+=(--force); fi
+          if [ "${{ inputs.allow_unowned_global }}" = "true" ]; then args+=(--allow-unowned-global); fi
+          node functions/scripts/repair-menu.mjs "${args[@]}" > "$RUNNER_TEMP/repair.out" 2>&1
+          report=$(grep '^REPAIR_REPORT=' "$RUNNER_TEMP/repair.out" | tail -n 1 | sed 's/^REPAIR_REPORT=//')
+          grep -v '^REPAIR_REPORT=' "$RUNNER_TEMP/repair.out" || true
+          if [ -n "$report" ]; then
+            echo "::notice title=Menu repair::$report"
+            {
+              echo "### نتيجة إصلاح المنيو"
+              echo '```json'
+              echo "$report" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.stringify(JSON.parse(s),null,2))}catch{console.log(s)}})"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Cleanup credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/firebase-sa.json" "$RUNNER_TEMP/repair.out"
