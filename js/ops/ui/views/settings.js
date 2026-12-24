@@ -140,9 +140,24 @@ export default {
                 const input = root.querySelector('#importFile');
                 input?.click();
             },
+            'create-backup': async () => {
+                const backup = await ctx.actions.createBackup();
+                if (backup) await loadBackups(ctx, root);
+            },
+            'refresh-backups': () => loadBackups(ctx, root),
+            'verify-backup': el => ctx.actions.verifyBackup(el.dataset.name),
+            'restore-backup': el => {
+                const name = el.dataset.name;
+                const confirmed = typeof globalThis.confirm === 'function'
+                    ? globalThis.confirm(`استعادة النسخة ${name}؟ ستُنشأ نسخة أمان من الحالة الحالية أولاً.`)
+                    : false;
+                if (confirmed) ctx.actions.restoreBackup(name);
+            },
         });
 
         if ((ctx.vs.tab || 'business') === 'devices') loadDevices(ctx, root);
+        const localEdition = ['local', 'desktop'].includes(ctx.app?.context?.edition);
+        if ((ctx.vs.tab || 'business') === 'data' && ctx.app.transport && localEdition) loadBackups(ctx, root);
 
         const importFile = root.querySelector('#importFile');
         if (importFile) {
@@ -155,6 +170,49 @@ export default {
         }
     }
 };
+
+function backupListMarkup(backups) {
+    if (!Array.isArray(backups)) return '<div class="notice">جارٍ تحميل النسخ…</div>';
+    if (!backups.length) return '<div class="notice">لا توجد نسخ بعد. أنشئ أول نسخة قبل أي تحديث أو ترحيل.</div>';
+    return table({
+        columns: [
+            { label: 'النسخة', render: b => `<span class="mono small">${esc(b.name)}</span>${b.integrity === 'ok' ? ' ' + badge('سليمة', 'ok') : ''}` },
+            { label: 'التاريخ', render: b => `<span class="small">${formatDate(b.at, { withTime: true })}</span>` },
+            { label: 'الحجم', render: b => `<span class="small">${Math.max(1, Math.round((b.size || 0) / 1024)).toLocaleString('en-US')} KB</span>` },
+            { label: 'SHA-256', render: b => `<span class="mono small">${esc(String(b.checksum || '—').slice(0, 12))}</span>` },
+            {
+                label: 'إجراءات',
+                render: b => `<div class="row">
+                    <button class="btn ghost" data-act="verify-backup" data-name="${esc(b.name)}"><i class="fa-solid fa-shield-halved"></i> تحقق</button>
+                    <button class="btn ghost" data-act="restore-backup" data-name="${esc(b.name)}"><i class="fa-solid fa-clock-rotate-left"></i> استعادة</button>
+                </div>`
+            }
+        ],
+        rows: backups,
+        emptyText: 'لا نسخ'
+    });
+}
+
+async function loadBackups(ctx, root) {
+    const container = root?.querySelector?.('#backupPanel');
+    if (container) container.innerHTML = '<div class="notice">جارٍ تحميل النسخ…</div>';
+    const backups = await ctx.actions.loadBackups();
+    ctx.vs.backups = backups;
+    if (container) {
+        container.innerHTML = backupListMarkup(backups);
+        bindActs(container, {
+            'verify-backup': el => ctx.actions.verifyBackup(el.dataset.name),
+            'restore-backup': el => {
+                const name = el.dataset.name;
+                const confirmed = typeof globalThis.confirm === 'function'
+                    ? globalThis.confirm(`استعادة النسخة ${name}؟ ستُنشأ نسخة أمان من الحالة الحالية أولاً.`)
+                    : false;
+                if (confirmed) ctx.actions.restoreBackup(name);
+            }
+        });
+    }
+    return backups;
+}
 
 function openMemberForm(ctx, memberId = null) {
     const state = ctx.app.store.getState();
@@ -308,16 +366,36 @@ function renderTab(ctx, { tab, state, sub, plan, isLocal = false }) {
 
     if (tab === 'data') {
         const audit = (state.auditLog || []).slice(0, 40);
+        const canServiceBackup = Boolean(ctx.app.transport) && isLocal;
+        const isDesktop = ctx.app?.context?.edition === 'desktop';
         return `<div class="stack">
-            ${panel({
-                title: 'النسخ الاحتياطي والاستيراد',
+            ${canServiceBackup ? panel({
+                title: 'نسخ SQLite الاحتياطية',
+                subtitle: 'نسخة قاعدة البيانات الكاملة مع بصمة SHA-256 وفحص سلامة',
                 body: `<div class="row between">
-                    <div><b>تصدير كامل</b><p class="notice">ملف JSON يضم المبيعات، المخزون، القيود، العملاء، والإعدادات.</p></div>
-                    <button class="btn primary" data-act="export-data"><i class="fa-solid fa-download"></i> تصدير</button>
+                    <div><b>إنشاء نسخة الآن</b><p class="notice">تُنشئ الخدمة المحلية نسخة متسقة من قاعدة SQLite، تتحقق منها، وتسجّلها في سجل التدقيق.</p></div>
+                    <div class="row">
+                        <button class="btn ghost" data-act="refresh-backups"><i class="fa-solid fa-rotate"></i> تحديث</button>
+                        <button class="btn primary" data-act="create-backup"><i class="fa-solid fa-database"></i> إنشاء نسخة</button>
+                    </div>
+                </div>
+                <div class="divider"></div>
+                <div id="backupPanel">${backupListMarkup(ctx.vs.backups)}</div>`
+            }) : infoBanner({
+                icon: 'database',
+                title: 'النسخ الاحتياطي الكامل يعمل مع الخدمة المحلية',
+                text: 'نسخة SQLite الكاملة تُنشأ من خدمة المطعم المحلية. في الوضع السحابي استخدم تصدير JSON أدناه، وهو ليس نسخة قاعدة بيانات كاملة.'
+            })}
+            ${panel({
+                title: 'تصدير واستيراد JSON',
+                subtitle: 'نقل بيانات تشغيلية — ليس نسخة SQLite كاملة',
+                body: `<div class="row between">
+                    <div><b>تصدير JSON</b><p class="notice">ملف يضم الحالة التشغيلية المعروضة فقط. لا يحتوي سجل الأجهزة أو العمليات أو إعدادات الخدمة، ولا يصلح بديلاً عن نسخة SQLite.</p></div>
+                    <button class="btn ghost" data-act="export-data"><i class="fa-solid fa-download"></i> تصدير JSON</button>
                 </div>
                 <div class="divider"></div>
                 <div class="row between">
-                    <div><b>استيراد</b><p class="notice">استعادة نسخة سابقة (سيستبدل الحالة الحالية).</p></div>
+                    <div><b>استيراد JSON</b><p class="notice">يمر كعمليات مدقّقة على السيرفر. لا يستبدل قاعدة البيانات ولا يعيد الأجهزة أو الجلسات.</p></div>
                     <div>
                         <input type="file" id="importFile" accept="application/json" class="hidden">
                         <button class="btn ghost" data-act="import-data"><i class="fa-solid fa-upload"></i> اختيار ملف</button>

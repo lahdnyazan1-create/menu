@@ -132,3 +132,44 @@ test('service-store: الاستيراد يمر كعمليات مدقّقة لا 
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.ok(engine.queue.some(op => op.store === 'products' && op.id === 'pX'));
 });
+
+test('service-store: الاستعادة تعيد بناء الحالة كاملة وتصفّر مؤشر المزامنة', async () => {
+    const engine = fakeEngine();
+    let resetTo = null;
+    engine.resetCursor = async value => { resetTo = value; return value; };
+    const transport = {
+        async restore(name) { return { ok: true, restored: name, cursor: 7 }; },
+        async pull({ cursor }) {
+            assert.equal(cursor, 0, 'الاستعادة تسحب من الصفر لا من مؤشر قديم');
+            return {
+                changes: [
+                    { store: 'products', id: 'p9', data: { name: 'بعد الاستعادة' }, version: 1 },
+                    { store: 'settings', id: 'ops', data: { currency: 'ILS' }, version: 1 }
+                ],
+                cursor: 7
+            };
+        }
+    };
+    const store = createServiceStore({
+        engine,
+        transport,
+        initialState: stateFromDocs(docs),
+        tenantId: 'rest-a',
+        debounceMs: 1
+    });
+
+    const result = await store.restoreBackup('backup-1.db');
+    assert.equal(result.restored, 'backup-1.db');
+    assert.equal(resetTo, 7);
+    assert.equal(store.getState().products.length, 1);
+    assert.equal(store.getState().products[0].id, 'p9');
+    assert.equal(store.getState().products[0].name, 'بعد الاستعادة');
+});
+
+test('service-store: الاستعادة تُرفض عند وجود عمليات غير مثبتة', async () => {
+    const engine = fakeEngine();
+    engine.queue.push({ key: 'pending-op' });
+    const transport = { async restore() { throw new Error('must not run'); } };
+    const store = createServiceStore({ engine, transport, initialState: stateFromDocs(docs), tenantId: 'rest-a', debounceMs: 1 });
+    await assert.rejects(() => store.restoreBackup('backup-1.db'), /عملية غير مثبتة/);
+});

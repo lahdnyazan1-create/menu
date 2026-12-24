@@ -124,6 +124,7 @@ export function applyChanges(state, changes = []) {
 
 export function createServiceStore({
     engine,
+    transport = null,
     initialState,
     tenantId,
     deviceId = 'device',
@@ -175,6 +176,28 @@ export function createServiceStore({
         return Promise.all(queued);
     }
 
+    /** إعادة تحميل كاملة أو تدريجية من السيرفر */
+    async function reloadState({ full = false } = {}) {
+        if (full) {
+            if (!transport?.pull) throw new Error('إعادة التحميل الكامل تتطلب خدمة مطعم محلية');
+            const result = await transport.pull({ cursor: 0 });
+            state = stateFromDocs((result.changes || []).map(change => ({
+                store: change.store,
+                id: change.id,
+                data: change.data
+            })));
+            await engine.resetCursor?.(result.cursor || 0);
+            emit();
+            return state;
+        }
+        const result = await engine.pullOnce();
+        if (result.ok && result.changes?.length) {
+            state = applyChanges(state, result.changes);
+        }
+        emit();
+        return state;
+    }
+
     const store = {
         mode: 'service',
         tenantId,
@@ -212,14 +235,7 @@ export function createServiceStore({
         },
 
         /** إعادة تحميل التغييرات الجديدة من السيرفر (بعد التعارضات أو أجهزة أخرى) */
-        async reload() {
-            const result = await engine.pullOnce();
-            if (result.ok && result.changes?.length) {
-                state = applyChanges(state, result.changes);
-            }
-            emit();
-            return state;
-        },
+        reload: reloadState,
 
         flush,
         pending: () => engine.snapshot().queue.length,
@@ -228,6 +244,31 @@ export function createServiceStore({
         dead: () => engine.snapshot().dead,
         retryDead: () => engine.retryDead(),
         syncNow: () => flush(),
+
+        /** نسخة SQLite حقيقية من الخدمة المحلية (لا تُستبدل بتصدير JSON) */
+        async backup() {
+            if (!transport?.backup) throw new Error('النسخ الاحتياطي يتطلب خدمة مطعم محلية');
+            return transport.backup();
+        },
+
+        async backups() {
+            if (!transport?.backups) throw new Error('قائمة النسخ تتطلب خدمة مطعم محلية');
+            return transport.backups();
+        },
+
+        async verifyBackup(name) {
+            if (!transport?.request) throw new Error('التحقق من النسخ يتطلب خدمة مطعم محلية');
+            return transport.request('POST', '/api/backups/verify', { name });
+        },
+
+        async restoreBackup(name) {
+            if (!transport?.restore) throw new Error('الاستعادة تتطلب خدمة مطعم محلية');
+            const queued = engine.snapshot().queue.length;
+            if (queued > 0) throw new Error(`توجد ${queued} عملية غير مثبتة — انتظر المزامنة قبل الاستعادة`);
+            const result = await transport.restore(name);
+            await reloadState({ full: true });
+            return result;
+        },
 
         exportJson() {
             return JSON.stringify(state, null, 2);

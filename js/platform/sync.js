@@ -285,6 +285,14 @@ export function createSyncEngine({
         return revive.length;
     }
 
+    /** إعادة ضبط مؤشر السحب (بعد استعادة نسخة أو إعادة بناء الحالة) */
+    async function resetCursor(value = 0) {
+        await ensureLoaded();
+        state.cursor = Math.max(0, Number(value) || 0);
+        await persist();
+        return state.cursor;
+    }
+
     function snapshot() {
         return {
             queue: [...state.queue],
@@ -304,6 +312,7 @@ export function createSyncEngine({
         pullOnce,
         syncNow,
         retryDead,
+        resetCursor,
         snapshot,
         stats: () => ({ ...state.stats }),
         /** للاختبارات/الواجهة: تحميل الحالة من التخزين يدوياً */

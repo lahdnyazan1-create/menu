@@ -113,19 +113,31 @@ export function createLocalTransport({
             };
         },
 
-        /** سحب تغييرات منذ المؤشر */
-        async pull({ cursor = null } = {}) {
-            const query = cursor ? `?since=${encodeURIComponent(cursor)}` : '?since=0';
-            const result = await request('GET', `/api/state${query}`);
-            const changes = (result.docs || []).map(doc => ({
-                store: doc.store,
-                id: doc.id,
-                data: doc.data,
-                version: doc.version,
-                seq: doc.seq,
-                updatedAt: doc.updatedAt || null
-            }));
-            return { changes, cursor: result.cursor ?? cursor };
+        /** سحب تغييرات منذ المؤشر — يدعم صفحات محدودة عند تمرير limit */
+        async pull({ cursor = null, limit = null, maxPages = 20 } = {}) {
+            let next = cursor;
+            let page = 0;
+            const changes = [];
+            let last = null;
+            do {
+                const params = new URLSearchParams({ since: String(next ?? 0) });
+                if (limit != null) params.set('limit', String(limit));
+                const result = await request('GET', `/api/state?${params.toString()}`);
+                last = result;
+                for (const doc of result.docs || []) {
+                    changes.push({
+                        store: doc.store,
+                        id: doc.id,
+                        data: doc.data,
+                        version: doc.version,
+                        seq: doc.seq,
+                        updatedAt: doc.updatedAt || null
+                    });
+                }
+                next = result.cursor ?? next;
+                page += 1;
+            } while (last?.hasMore && page < maxPages);
+            return { changes, cursor: next, hasMore: Boolean(last?.hasMore) };
         },
 
         async health() { return request('GET', '/health'); },

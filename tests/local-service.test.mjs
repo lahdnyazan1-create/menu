@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { appendFileSync } from 'node:fs';
 import { bootTenant, tenantConfig, DEVICE_KEY, silent } from './support/tenant-fixture.mjs';
 import { DEFAULT_PLANS } from '../js/platform/plans.js';
 import { hashPassword } from '../platform-service/auth.mjs';
@@ -227,21 +228,48 @@ test('service: حدود المستخدمين والأصناف تُفرض على 
     } finally { await t.stop(); }
 });
 
-test('service: النسخ الاحتياطي والاستعادة + سجل تدقيق', async () => {
+test('service: النسخ الاحتياطي والتحقق والبصمة والاستعادة الآمنة', async () => {
     const t = await bootTenant();
     try {
         await t.call('POST', '/api/commit', { idempotencyKey: 'b1', ops: ops('items', 'i1', { name: 'دجاج', qty: 10 }) });
         const backup = await t.call('POST', '/api/backup');
         assert.equal(backup.status, 200);
+        assert.equal(backup.body.backup.integrity, 'ok');
+        assert.match(backup.body.backup.checksum, /^[a-f0-9]{64}$/);
+        assert.equal(backup.body.backup.schemaVersion, 2);
+
+        const listed = await t.call('GET', '/api/backups');
+        assert.equal(listed.status, 200);
+        assert.equal(listed.body.backups[0].checksum, backup.body.backup.checksum);
+        assert.equal(listed.body.backups[0].integrity, 'ok');
+
+        const verified = await t.call('POST', '/api/backups/verify', { name: backup.body.backup.name });
+        assert.equal(verified.status, 200);
+        assert.equal(verified.body.ok, true);
+        assert.equal(verified.body.checksum, backup.body.backup.checksum);
 
         await t.call('POST', '/api/commit', { idempotencyKey: 'b2', ops: ops('items', 'i1', { name: 'دجاج', qty: 0 }, { baseVersion: 1 }) });
         const restore = await t.call('POST', '/api/restore', { name: backup.body.backup.name });
         assert.equal(restore.status, 200);
+        assert.equal(restore.body.integrity, 'ok');
+        assert.ok(restore.body.safety?.name?.startsWith('safety-'));
         const doc = await t.service.db().getDoc('items', 'i1');
         assert.equal(doc.data.qty, 10);
 
         const audit = await t.call('GET', '/api/audit');
-        assert.ok(audit.body.entries.length >= 3);
+        assert.ok(audit.body.entries.length >= 4);
+    } finally { await t.stop(); }
+});
+
+test('service: نسخة معدّلة تُرفض ولا تُستعاد', async () => {
+    const t = await bootTenant();
+    try {
+        const backup = await t.call('POST', '/api/backup');
+        const file = backup.body.backup.file;
+        appendFileSync(file, Buffer.from('tampered'));
+        const restore = await t.call('POST', '/api/restore', { name: backup.body.backup.name });
+        assert.equal(restore.status, 409);
+        assert.equal(restore.body.error, 'BACKUP_CHECKSUM_MISMATCH');
     } finally { await t.stop(); }
 });
 

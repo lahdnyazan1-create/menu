@@ -193,10 +193,12 @@ export function createLocalService({
     staticDir = STATIC_ROOT,
     allowInsecureNetwork = false,
     desktopMode = false,
-    desktopDeviceKey = null
+    desktopDeviceKey = null,
+    allowUnsignedConfig = false
 } = {}) {
     const insecureNetworkAllowed = allowInsecureNetwork === true;
     const desktopEdition = desktopMode === true;
+    const unsignedConfigAllowed = allowUnsignedConfig === true || desktopEdition;
     const configRequired = requireConfig && !desktopEdition;
     if (!tenantId) throw new Error('tenantId مطلوب');
     if (!dataDir) throw new Error('dataDir مطلوب');
@@ -209,7 +211,11 @@ export function createLocalService({
         logger.warn(`         ${db.deviceKeyPlain}`);
     }
     if (!platformPublicKey) {
-        logger.warn('[lamsa] تحذير: لا مفتاح منصة — لن تُقبل إعدادات موقّعة حتى يُضبط --public-key');
+        if (unsignedConfigAllowed) {
+            logger.warn('[lamsa] وضع تطوير: لا مفتاح منصة — يُسمح بإعداد غير موقّع (لا تستخدمه في الإنتاج)');
+        } else {
+            logger.warn('[lamsa] لا مفتاح منصة — سيُرفض أي إعداد غير موقّع. اضبط --public-key أو استخدم --allow-unsigned-config للتطوير فقط');
+        }
     }
 
     const loginAttempts = new Map();
@@ -677,11 +683,22 @@ export function createLocalService({
                     return;
                 }
                 if (platformPublicKey) {
+                    if (!config.signature) {
+                        json(res, 403, { ok: false, error: 'BAD_SIGNATURE', reason: 'UNSIGNED_CONFIG', message: 'الإعداد غير موقّع — مطلوب توقيع المنصة' });
+                        return;
+                    }
                     const verdict = verifyTenantConfig(config, platformPublicKey);
                     if (!verdict.ok) {
                         json(res, 403, { ok: false, error: 'BAD_SIGNATURE', message: 'توقيع الإعداد غير صالح', reason: verdict.reason });
                         return;
                     }
+                } else if (!unsignedConfigAllowed) {
+                    json(res, 503, {
+                        ok: false,
+                        error: 'SIGNING_KEY_REQUIRED',
+                        message: 'لا يمكن التحقق من الإعداد: مفتاح المنصة العام غير مضبوط. اضبط --public-key قبل تطبيق أي إعداد.'
+                    });
+                    return;
                 }
                 const current = db.getConfig();
                 if (current?.issuedAt && config.issuedAt && new Date(config.issuedAt) < new Date(current.issuedAt)) {
@@ -746,8 +763,10 @@ export function createLocalService({
             }
 
             if (route === 'GET /api/state') {
-                const since = Number(url.searchParams.get('since') || 0);
-                json(res, 200, { ok: true, ...db.state({ since }) });
+                const since = Number(url.searchParams.get('since') || url.searchParams.get('cursor') || 0);
+                const rawLimit = url.searchParams.get('limit');
+                const limit = rawLimit == null ? null : Number(rawLimit);
+                json(res, 200, { ok: true, ...db.state({ since, limit }) });
                 return;
             }
 
@@ -954,14 +973,34 @@ export function createLocalService({
                 return;
             }
 
+            if (route === 'POST /api/backups/verify') {
+                if (!requirePermission(res, user, 'settings.view')) return;
+                const body = await readBody(req);
+                const backups = db.listBackups();
+                const target = backups.find(b => b.name === body.name) || backups.find(b => b.file === body.file);
+                if (!target) { json(res, 404, { ok: false, error: 'BACKUP_NOT_FOUND' }); return; }
+                const verdict = db.verifyBackup(target.file);
+                json(res, 200, { ok: true, ...verdict });
+                return;
+            }
+
             if (route === 'POST /api/restore') {
                 if (!requirePermission(res, user, 'settings.manage')) return;
                 const body = await readBody(req);
                 const backups = db.listBackups();
                 const target = backups.find(b => b.name === body.name) || backups.find(b => b.file === body.file);
                 if (!target) { json(res, 404, { ok: false, error: 'BACKUP_NOT_FOUND' }); return; }
+                // نسخة أمان للحالة الحالية قبل أي استبدال — لا استعادة بلا طريق رجوع
+                const safety = await db.createBackup({ prefix: 'safety-' });
                 db = db.restore(target.file);
-                json(res, 200, { ok: true, restored: target.name, cursor: db.stats().cursor });
+                json(res, 200, {
+                    ok: true,
+                    restored: target.name,
+                    cursor: db.stats().cursor,
+                    integrity: db.restoreInfo?.integrity || 'ok',
+                    checksum: db.restoreInfo?.checksum || null,
+                    safety
+                });
                 return;
             }
 
@@ -970,9 +1009,9 @@ export function createLocalService({
             const status = err?.status || 500;
             logger.error?.('[lamsa] طلب فاشل', route, err?.message);
             if (!res.headersSent) {
-                const code = status === 413 ? 'PAYLOAD_TOO_LARGE'
+                const code = err?.code || (status === 413 ? 'PAYLOAD_TOO_LARGE'
                     : status === 400 ? 'BAD_REQUEST'
-                    : status === 500 ? 'INTERNAL' : 'BAD_REQUEST';
+                    : status === 500 ? 'INTERNAL' : 'BAD_REQUEST');
                 json(res, status, { ok: false, error: code, message: status === 500 ? 'خطأ داخلي' : (err?.message || 'خطأ') });
             } else {
                 try { res.end(); } catch { /* ignore */ }
@@ -1062,6 +1101,7 @@ if (isMain) {
             tenantId, dataDir, deviceKey: process.env.DEVICE_KEY || null,
             allowedOrigins, allowedHosts, platformPublicKey: publicKey,
             tls, allowInsecureNetwork: allowInsecure,
+            allowUnsignedConfig: args.includes('--allow-unsigned-config') || process.env.ALLOW_UNSIGNED_CONFIG === '1',
             requireConfig: process.env.ALLOW_UNPROVISIONED !== '1'
         });
     } catch (error) {
