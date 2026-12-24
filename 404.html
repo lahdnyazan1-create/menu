@@ -3,43 +3,61 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#121a21">
     <title>الصفحة غير موجودة — Lamsa Menu</title>
+    <link rel="icon" type="image/svg+xml" href="/r/icon.svg">
+    <link rel="stylesheet" href="/ops/vendor/cairo/cairo.css">
+    <link rel="stylesheet" href="/ops/vendor/fa/all.min.css">
     <style>
-        body { background:#f5f6fa; color:#1e272e; font-family:'Cairo',system-ui,sans-serif; margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; }
-        .box { background:#fff; max-width:400px; width:100%; border-radius:24px; padding:40px 30px; text-align:center; box-shadow:0 12px 34px rgba(0,0,0,0.06); }
-        .code { font-size:2.6rem; font-weight:900; color:#b38f4f; }
-        h1 { font-size:1.2rem; margin:8px 0 10px; }
-        p { color:#7f8c8d; font-size:0.88rem; font-weight:600; line-height:1.9; margin:0 0 22px; }
-        a { display:block; background:#1e272e; color:#fff; text-decoration:none; font-weight:800; padding:14px; border-radius:14px; font-size:0.92rem; }
-    
-        /* ============ UI Enhancements v2 ============ */
-        body { animation: pageFadeV2 .45s ease-out; }
-        @keyframes pageFadeV2 { from { opacity: 0; } to { opacity: 1; } }
-        .rp-btn { position: relative; overflow: hidden !important; }
-        .rp-btn .rp-ink { position: absolute; border-radius: 50%; transform: scale(0); animation: rp-anim .65s ease-out; pointer-events: none; z-index: 2; }
-        @keyframes rp-anim { to { transform: scale(4); opacity: 0; } }
-        @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
-
-        .box { animation: boxBounceV2 .7s cubic-bezier(.34,1.56,.64,1); }
-        @keyframes boxBounceV2 { 0% { opacity: 0; transform: scale(.85) translateY(20px); } 60% { transform: scale(1.03) translateY(-3px); } 100% { opacity: 1; transform: scale(1) translateY(0); } }
-        .code { animation: codeGlowV2 2.5s ease-in-out infinite; }
-        @keyframes codeGlowV2 { 0%,100% { text-shadow: 0 0 0 rgba(179,143,79,0); } 50% { text-shadow: 0 0 24px rgba(179,143,79,.35); } }
-        a { transition: transform .2s ease, background .2s ease; }
-        a:hover { background: #2d3748 !important; }
-        a:active { transform: scale(.98); }
-        /* ============ End v2 ============ */
-</style>
+        :root { --ink:#121a21; --muted:#6f7b86; --gold:#b38f4f; --gold-deep:#8c6d31; --paper:#f7f4ee; }
+        * { box-sizing:border-box; margin:0; }
+        body {
+            min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px;
+            background:
+                radial-gradient(760px 440px at 84% 0%, rgba(179,143,79,.18), transparent 68%),
+                radial-gradient(620px 380px at 2% 100%, rgba(37,49,59,.10), transparent 70%),
+                var(--paper);
+            color:var(--ink); font-family:'Cairo',system-ui,sans-serif; line-height:1.8;
+        }
+        body::before {
+            content:''; position:fixed; inset:0; pointer-events:none;
+            background-image:linear-gradient(rgba(18,26,33,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(18,26,33,.035) 1px,transparent 1px);
+            background-size:44px 44px;
+            mask-image:radial-gradient(560px 480px at 50% 40%,#000,transparent 82%);
+            -webkit-mask-image:radial-gradient(560px 480px at 50% 40%,#000,transparent 82%);
+        }
+        .box {
+            position:relative; z-index:1; background:#fff; max-width:440px; width:100%;
+            border-radius:28px; padding:38px 30px 30px; text-align:center;
+            border:1px solid rgba(18,26,33,.08); box-shadow:0 32px 80px rgba(18,26,33,.12);
+            overflow:hidden;
+        }
+        .box::before { content:''; position:absolute; inset-inline:0; top:0; height:4px; background:linear-gradient(90deg,var(--gold),#e2c895,var(--gold-deep)); }
+        .mark { width:64px; height:64px; border-radius:20px; margin:0 auto 16px; display:grid; place-items:center; background:linear-gradient(145deg,#202d37,#0f161c); color:#eacb8a; font-size:1.4rem; box-shadow:0 12px 26px rgba(18,26,33,.18); }
+        .code { font-size:3.4rem; font-weight:900; color:var(--gold-deep); line-height:1; letter-spacing:-.05em; }
+        h1 { font-size:1.25rem; margin:10px 0 8px; font-weight:900; }
+        p { color:var(--muted); font-size:.82rem; font-weight:600; line-height:1.95; margin:0 0 22px; }
+        a {
+            display:flex; align-items:center; justify-content:center; gap:8px;
+            background:linear-gradient(135deg,#1d2a33,#111920); color:#fff; text-decoration:none;
+            font-weight:800; padding:13px 16px; border-radius:13px; font-size:.84rem;
+            box-shadow:0 12px 26px rgba(18,26,33,.18); transition:filter .2s, transform .15s;
+        }
+        a:hover { filter:brightness(1.1); }
+        a:active { transform:translateY(1px); }
+        .hint { margin-top:14px; color:#9a968e; font-size:.66rem; font-weight:600; }
+        @media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important; } }
+    </style>
 </head>
 <body>
     <div class="box">
+        <div class="mark"><i class="fa-solid fa-compass"></i></div>
         <div class="code">404</div>
         <h1>الصفحة غير موجودة</h1>
-        <p>الرابط الذي طلبته غير متاح.<br>تأكد من صحة رابط المنيو — روابط المطاعم تبدأ بـ /r/ متبوعة باسم المطعم.</p>
-        <a href="/">العودة للصفحة الرئيسية</a>
+        <p>الرابط الذي طلبته غير متاح.<br>تأكد من صحة رابط المنيو — روابط المطاعم تبدأ بـ <b dir="ltr">/r/</b> متبوعة باسم المطعم.</p>
+        <a href="/"><i class="fa-solid fa-house"></i> العودة للصفحة الرئيسية</a>
+        <div class="hint">Lamsa Menu — منصة المطاعم العربية</div>
     </div>
-
-
-
     <script src="/js/ripple.js" defer></script>
 </body>
 </html>
