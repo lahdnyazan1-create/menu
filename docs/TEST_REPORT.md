@@ -15,9 +15,9 @@
 | `npm run smoke` | ✅ **18/18** | 13 مساراً + بيع + سجل + لا أخطاء JS |
 | `npm run pwa:check` | ✅ 62 أصلاً | آخر تحقق قبل هذه الدورة |
 | `npm run test:rules` | ⚠️ 0 ناجح / 8 تخطٍ محلياً | Java غير مثبت محلياً |
-| PR `emulator` | ✅ pass (56s) | run `51636199694` على GitHub |
+| PR `emulator` | ✅ pass (56s) | run `51638029411` على GitHub |
 | `node --check` | ✅ | كل الملفات المعدلة/الجديدة |
-| Windows packaged smoke | ✅ CI `51636191629` | الحزمة فقط، **ليس** تثبيت Inno فعلي |
+| Windows packaged smoke | ✅ CI `51638016961` | الحزمة فقط، **ليس** تثبيت Inno فعلي |
 
 **الحكم:** لا فشل محلي. لا ادعاء باختبار قواعد Firestore محلياً أو مثبّت ويندوز.
 

@@ -79,8 +79,8 @@ backfill/rules emulator/موافقة المالك.
 | `npm run check` | **14/14** |
 | `npm run smoke` | **18/18** |
 | `node --check` | ناجح |
-| rules emulator | ✅ CI `emulator` (run `51636199694`)؛ متخطى محلياً (لا Java) |
-| Windows packaged smoke | ✅ CI run `51636191629` (commit `50d257f`) |
+| rules emulator | ✅ CI `emulator` (run `51638029411`)؛ متخطى محلياً (لا Java) |
+| Windows packaged smoke | ✅ CI run `51638016961` (commit `efa5536`) |
 | Windows Inno install | **لم يُنفّذ** |
 
 ## 3.1 سجل الدمج على الفرع
@@ -90,6 +90,7 @@ backfill/rules emulator/موافقة المالك.
 | `f08c003` | R3+R6: إغلاق الكتابة السحابية وحذف الكتالوج القديم |
 | `e188b6f` | R4+R5+R7: التوقيع/idempotency/وكيل الترخيص/واجهة الأجهزة |
 | `50d257f` | R9+R10: حزمة ويندوز والتوثيق |
+| `efa5536` | إبقاء معاينة الاستيراد متاحة عند الإلغاء + أدلة CI |
 
 > لا دمج إلى `main`؛ PR #15 ما زال مفتوحاً بانتظار موافقة المالك.
 
