@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { networkInterfaces } from 'node:os';
 import { openTenantDatabase, SCHEMA_VERSION, STATE_MAX_PAGE } from './db.mjs';
 import { hashPassword, verifyPassword, issueToken, verifyToken } from './auth.mjs';
-import { verifyTenantConfig, resolveLocalEntitlements, canWriteStore } from './config.mjs';
+import { verifyTenantConfigWithKeys, resolveLocalEntitlements, canWriteStore } from './config.mjs';
 import { accessForOperation } from '../js/platform/access-map.js';
 import {
     commitSale, refundSaleCompletely, openShift, closeShift,
@@ -40,6 +40,8 @@ import { recipeCostView, normalizeRecipeInput } from './domain/recipes.mjs';
 import { journalList, trialBalance, validateJournalInput } from './domain/accounting.mjs';
 import { vatSummary, fiscalPeriods, periodOverlap, validatePeriod } from './domain/vat.mjs';
 import { createPublishingAgent } from './sync/publishing-agent.mjs';
+import { createBackupAgent } from './sync/backup-agent.mjs';
+import { buildMonitoringPayload, monitoringSignature } from '../functions/monitoring-core.js';
 import { UNITS } from '../js/ops/domain/inventory.js';
 import { stateFromDocs, diffState } from '../js/ops/connect/service-store.js';
 import { resolveRolePermissions, isTenantRole, PLATFORM_ROLES } from '../js/platform/roles.js';
@@ -967,7 +969,7 @@ export function createLocalService({
                         json(res, 403, { ok: false, error: 'BAD_SIGNATURE', reason: 'UNSIGNED_CONFIG', message: 'الإعداد غير موقّع — مطلوب توقيع المنصة' });
                         return;
                     }
-                    const verdict = verifyTenantConfig(config, platformPublicKey);
+                    const verdict = verifyTenantConfigWithKeys(config, Array.isArray(platformPublicKey) ? platformPublicKey : [platformPublicKey]);
                     if (!verdict.ok) {
                         json(res, 403, { ok: false, error: 'BAD_SIGNATURE', message: 'توقيع الإعداد غير صالح', reason: verdict.reason });
                         return;
@@ -998,6 +1000,63 @@ export function createLocalService({
                 return;
             }
             const user = session.user;
+
+            if (route === 'POST /api/v1/monitoring/heartbeat' || route === 'GET /api/v1/monitoring/status') {
+                if (!requirePermission(res, user, 'settings.manage')) return;
+                const lastRaw = db.raw.prepare('SELECT value FROM meta WHERE key = ?').get('monitoring_last');
+                if (route === 'GET /api/v1/monitoring/status') {
+                    let last = null;
+                    try { last = JSON.parse(lastRaw?.value || 'null'); } catch { last = null; }
+                    json(res, 200, { ok: true, configured: Boolean(process.env.LAMSA_MONITORING_URL && process.env.LAMSA_MONITORING_SECRET), last });
+                    return;
+                }
+                const endpoint = process.env.LAMSA_MONITORING_URL || null;
+                const secret = process.env.LAMSA_MONITORING_SECRET || null;
+                if (!endpoint || !secret) {
+                    json(res, 503, { ok: false, error: 'MONITORING_NOT_CONFIGURED', message: 'LAMSA_MONITORING_URL/SECRET غير مهيأين' });
+                    return;
+                }
+                const state = entitlements();
+                const stats = db.stats();
+                const payload = buildMonitoringPayload({
+                    tenantId,
+                    installationId: db.installationId(),
+                    version: String(req.headers['x-app-version'] || ''),
+                    license: { state: state?.ent?.license?.state || 'unknown', writable: state?.ent?.writable !== false },
+                    health: {
+                        databaseBytes: db.databaseBytes(),
+                        pendingOps: stats.pending,
+                        salesToday: db.countMonthlySales ? db.countMonthlySales() : 0,
+                        devicesActive: db.countDevices ? db.countDevices() : 0
+                    },
+                    alerts: state?.ent?.writable === false ? ['license_read_only'] : []
+                });
+                let response;
+                try {
+                    response = await fetch(endpoint, {
+                        method: 'POST',
+                        headers: {
+                            'content-type': 'application/json',
+                            'x-lamsa-signature': monitoringSignature(payload, secret)
+                        },
+                        body: JSON.stringify(payload)
+                    });
+                } catch (error) {
+                    json(res, 502, { ok: false, error: 'MONITORING_FAILED', message: error?.message || 'تعذر الاتصال بالمراقبة' });
+                    return;
+                }
+                const body = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    json(res, 502, { ok: false, error: body.error || 'MONITORING_FAILED', message: body.message || 'رفضت المراقبة الطلب' });
+                    return;
+                }
+                const record = { ok: true, at: payload.at, alerts: payload.alerts };
+                db.raw.prepare('INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+                    .run('monitoring_last', JSON.stringify(record));
+                db.audit({ actor: user.email, action: 'monitoring.heartbeat', detail: payload.license.state });
+                json(res, 200, { ok: true, ...record });
+                return;
+            }
 
             if (route === 'GET /api/v1/events') {
                 res.writeHead(200, {
@@ -2890,7 +2949,38 @@ export function createLocalService({
 
             if (route === 'GET /api/backups') {
                 if (!requirePermission(res, user, 'settings.view')) return;
-                json(res, 200, { ok: true, backups: db.listBackups(), encrypted: db.listEncryptedBackups() });
+                const cloudAgent = createBackupAgent({
+                    db,
+                    endpoint: process.env.LAMSA_CLOUD_BACKUP_URL || null,
+                    secret: process.env.LAMSA_BACKUP_UPLOAD_SECRET || null
+                });
+                json(res, 200, {
+                    ok: true,
+                    backups: db.listBackups(),
+                    encrypted: db.listEncryptedBackups(),
+                    cloud: { configured: cloudAgent.configured, last: cloudAgent.last() }
+                });
+                return;
+            }
+
+            if (route === 'POST /api/backups/upload') {
+                if (!requirePermission(res, user, 'settings.manage')) return;
+                const body = await readBody(req);
+                const agent = createBackupAgent({
+                    db,
+                    endpoint: process.env.LAMSA_CLOUD_BACKUP_URL || null,
+                    secret: process.env.LAMSA_BACKUP_UPLOAD_SECRET || null
+                });
+                if (!agent.configured) {
+                    json(res, 503, { ok: false, error: 'CLOUD_BACKUP_NOT_CONFIGURED', message: 'LAMSA_CLOUD_BACKUP_URL/SECRET غير مهيأين' });
+                    return;
+                }
+                try {
+                    const uploaded = await agent.upload(String(body.name || '').trim());
+                    json(res, 200, { ok: true, uploaded });
+                } catch (error) {
+                    json(res, error?.status || 502, { ok: false, error: error?.code || 'CLOUD_BACKUP_FAILED', message: error?.message || 'فشل الرفع' });
+                }
                 return;
             }
 

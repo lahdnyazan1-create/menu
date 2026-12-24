@@ -160,7 +160,9 @@ Content-Type: application/json  # للطلبات المتغيرة
 | Sync | `GET /api/v1/sync/status`, `POST /api/v1/sync/retry` | — |
 | Backup | `POST /api/backup`, `GET /api/backups`, `POST /api/restore` | `encrypt:true` + `retentionKeep`؛ مفتاح `LAMSA_BACKUP_KEY` |
 | Health/License | `GET /api/health`, `GET /api/v1/licensing/status`, `POST /api/v1/licensing/heartbeat` | Grace ثم Read-only + Clock skew |
-| Migration | `platform-service/migrations/index.mjs` | فهارس `sales/journal/stock` مع Rollback |
+| Migration | `platform-service/migrations/index.mjs` | فهارس `sales/journal/stock` + Inbox مع Rollback |
+| Monitoring | `POST /api/v1/monitoring/heartbeat`, `GET /api/v1/monitoring/status` | حمولة بلا PII + HMAC |
+| Backup Cloud | `POST /api/backups/upload` | يرفع `.enc` فقط ويوقّع البيانات الوصفية |
 
 ### 4.1.1 عقود v1 المنفذة (M1.4–M1.8)
 

@@ -49,3 +49,17 @@ test('config: وضع التطوير الصريح فقط يسمح بإعداد غ
         assert.equal(applied.body.ok, true);
     } finally { await t.stop(); }
 });
+
+test('config signing: تدوير المفاتيح — الإعداد القديم والجديد مقبولان معاً', async () => {
+    const { generatePlatformKeyPair, signTenantConfig, verifyTenantConfigWithKeys } = await import('../platform-service/config.mjs');
+    const oldKeys = generatePlatformKeyPair();
+    const newKeys = generatePlatformKeyPair();
+    const config = { tenantId: 'rest-a', plan: { features: [] }, tenant: { id: 'rest-a', status: 'active' }, issuedAt: new Date().toISOString() };
+    const signedOld = signTenantConfig(config, oldKeys.privateKey);
+    const signedNew = signTenantConfig(config, newKeys.privateKey);
+    assert.equal(verifyTenantConfigWithKeys(signedOld, [oldKeys.publicKey, newKeys.publicKey]).ok, true);
+    assert.equal(verifyTenantConfigWithKeys(signedNew, [oldKeys.publicKey, newKeys.publicKey]).ok, true);
+    assert.equal(verifyTenantConfigWithKeys(signedNew, [oldKeys.publicKey]).ok, false);
+    assert.equal(verifyTenantConfigWithKeys(signedNew, []).reason, 'NO_PLATFORM_KEY');
+    assert.equal(verifyTenantConfigWithKeys({ ...signedNew, tenantId: 'other' }, [newKeys.publicKey]).ok, false);
+});

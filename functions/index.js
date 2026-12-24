@@ -20,6 +20,7 @@ import { logger } from 'firebase-functions';
 import { defineSecret } from 'firebase-functions/params';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { getStorage } from 'firebase-admin/storage';
 
 import {
     commitSale, refundSaleCompletely, recordWaste, stockCount, transferStock,
@@ -35,6 +36,8 @@ import { createPlatformFunctions } from './platform-functions.js';
 import { createPublicOrderService, createPublicOrderHandler } from './public-orders.js';
 import { createPublicProfileSync } from './public-profile.js';
 import { createPublishHandler } from './publishing.js';
+import { createBackupUploadHandler } from './backups.js';
+import { createMonitoringHandler } from './monitoring.js';
 
 initializeApp();
 const db = getFirestore();
@@ -128,6 +131,8 @@ export const syncPublicProfile = createPublicProfileSync({ logger });
 // أسرار الإنتاج: يحقنها Secret Manager في بيئة الدالة فقط عند ربطها
 const platformSigningKeySecret = defineSecret('PLATFORM_SIGNING_KEY');
 const publishSecret = defineSecret('PUBLISH_SECRET');
+const backupUploadSecret = defineSecret('BACKUP_UPLOAD_SECRET');
+const monitoringSecret = defineSecret('MONITORING_SECRET');
 
 function secretValue(secretParam) {
     try {
@@ -430,6 +435,11 @@ export const opsRunOperation = onCall({ region: 'europe-west1', memory: '512MiB'
 //  مزامنة السحابة ووظائف المنصة — نفس طبقة القواعد المختبَرة
 // ------------------------------------------------------------------
 export const publishMenu = createPublishHandler({ db, getSecret: () => secretValue(publishSecret) });
+export const uploadEncryptedBackup = createBackupUploadHandler({
+    bucket: getStorage().bucket(),
+    getSecret: () => secretValue(backupUploadSecret)
+});
+export const monitoringHeartbeat = createMonitoringHandler({ db, getSecret: () => secretValue(monitoringSecret) });
 
 const opsSync = createOpsSync({ db, access: tenantAccess });
 export const opsSyncPush = opsSync.opsSyncPush;

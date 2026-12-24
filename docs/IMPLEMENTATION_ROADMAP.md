@@ -76,12 +76,12 @@ M1.9 (`tests/service-cutover.test.mjs`، 2)، M1.10 (كل الإجراءات ا�
 |---|---|---|---|---|---|---|---|
 | M2.1 | `menu_versions` + `published_state` سحابياً ✅ 2026-12-21 | `functions/publishing-core.js`, `publishing.js`, `firestore.rules` | M1.11 | تسريب حقول | `tests/publishing-core.test.mjs` (3) | Public بلا تكلفة/مخزون | حذف Collection |
 | M2.2 | `POST /api/v1/publishing/menu` + Sync Agent محلي ✅ 2026-12-21 | `platform-service/sync/publishing-agent.mjs` | M2.1 | فشل صامت | `tests/publishing-v1.test.mjs` (5) | Publish Idempotent + HMAC | إيقاف Agent |
-| M2.3 | Public Menu يقرأ المنشور لا الحي | `r/index.html`, `r/app.js` | M2.2 | رابط قديم | E2E نشر | يعرض Published فقط | إرجاع القراءة الحية |
-| M2.4 | `POST /api/v1/orders/{slug}` سحابياً | `functions/orders.js` (جديد) | M2.2 | أسعار مزيفة | اختبار Total | يعيد الحساب | تعطيل Endpoint |
+| M2.3 | Public Menu يقرأ المنشور لا الحي ✅ 2026-12-21 | `functions/index.js` (`getPublishedCatalog`) | M2.2 | رابط قديم | `public-order` tests | يعرض Published، والحي fallback مؤقت معلن | إرجاع القراءة الحية |
+| M2.4 | `POST /api/v1/orders/{slug}` سحابياً ✅ 2026-12-21 (موجود) | `functions/public-orders.js` | M2.2 | أسعار مزيفة | `tests/public-order.test.mjs` | يعيد الحساب على السيرفر | تعطيل Endpoint |
 | M2.5 | Order Inbox محلي + ACK بعد Commit ✅ 2026-12-21 | `migrations/002-online-order-inbox.mjs`, `server.mjs` | M2.4, M1.1 | طلب مكرر | `tests/order-inbox-v1.test.mjs` (4) | لا تكرار + ACK صريح | مسح Inbox |
 | M2.6 | Realtime/SSE لإشعار الطلبات ✅ 2026-12-21 (محلي) | `server.mjs` (`/api/v1/events`) | M2.5 | حمل | اختبار اتصال | إشعار فوري | Polling |
 | M2.7 | Heartbeat + License Refresh + Installation ✅ محلي 2026-12-21 | `server.mjs` (`/api/v1/licensing/*`), `config.mjs` | M0.6 | Clock skew | `tests/licensing-heartbeat.test.mjs` (2) | Grace ثم Read-only | تعطيل Heartbeat؛ Refresh السحابي عبر config الموقّع |
-| M2.8 | Device registration/revocation | `server.mjs`, `functions/` | M2.7 | قفل مستخدم | اختبار حد | حد مطبق | إعادة تفعيل يدوي |
+| M2.8 | Device registration/revocation ✅ 2026-12-21 (موجود) | `server.mjs`, `functions/` | M2.7 | قفل مستخدم | `tests/service-devices.test.mjs` | حد مطبق + تدوير مفتاح | إعادة تفعيل يدوي |
 
 ---
 
@@ -92,11 +92,11 @@ M1.9 (`tests/service-cutover.test.mjs`، 2)، M1.10 (كل الإجراءات ا�
 | M3.1 | تشفير Backup (AES-256-GCM) ✅ 2026-12-21 | `platform-service/backup-crypto.mjs`, `db.mjs` | M0.3 | فقدان مفتاح | `tests/backup-v1.test.mjs` (4) | نسخة مشفرة `LAMSA_BACKUP_KEY` | نسخة محلية فقط |
 | M3.2 | Retention Policy ✅ 2026-12-21 | `db.mjs` (`pruneBackups`) | M3.1 | حذف خاطئ | `tests/backup-v1.test.mjs` | آخر نسخة + نسخ safety محفوظة | تعطيل التنظيف |
 | M3.3 | Restore إلى تركيب نظيف ✅ 2026-12-21 | `db.mjs` (`restoreEncrypted`), `server.mjs` | M3.1 | فشل جزئي | `tests/backup-v1.test.mjs` | استعادة ناجحة + safety backup | رجوع للـ Snapshot |
-| M3.4 | Cloud Backup API + Storage Rules | `functions/backups.js`, `storage.rules` | M3.1 | وصول غير مصرح | اختبار Rules | مالك فقط | حذف Bucket |
-| M3.5 | Monitoring Heartbeat + Alert | `functions/monitoring.js`, `manager/` | M2.7 | PII | اختبار Payload | بلا PII | تعطيل |
-| M3.6 | تدوير مفاتيح التوقيع | `config.mjs`, `issue-config.mjs` | M2.7 | تراجع Config | اختبار مفتاحين | متوافق | إبقاء القديم |
-| M3.7 | Rate limiting دائم + Origin صارم | `server.mjs`, `auth.mjs` | — | حجب شرعي | اختبار حمل | حد مستقر | تخفيف الحد |
-| M3.8 | تدقيق `storage.rules` و`firestore.rules` | Rules | M2.1 | وصول واسع | Emulator | مبدأ الحد الأدنى | نسخة سابقة |
+| M3.4 | Cloud Backup API + Storage Rules ✅ كود 2026-12-21 | `functions/backups.js`, `sync/backup-agent.mjs`, `storage.rules` | M3.1 | وصول غير مصرح | `tests/backup-cloud.test.mjs` (4) | مالك فقط + Admin فقط للكتابة | حذف Bucket |
+| M3.5 | Monitoring Heartbeat + Alert ✅ كود 2026-12-21 | `functions/monitoring.js`, `monitoring-core.js` | M2.7 | PII | `tests/monitoring.test.mjs` (3) | بلا PII | تعطيل |
+| M3.6 | تدوير مفاتيح التوقيع ✅ 2026-12-21 | `config.mjs` (`verifyTenantConfigWithKeys`) | M2.7 | تراجع Config | `tests/config-signing.test.mjs` | مفتاحان متوافقان | إبقاء القديم |
+| M3.7 | Rate limiting دائم + Origin صارم ✅ 2026-12-21 (موجود) | `server.mjs`, `auth.mjs` | — | حجب شرعي | `tests/auth-rate-limit.test.mjs` | حد مستقر | تخفيف الحد |
+| M3.8 | تدقيق `storage.rules` و`firestore.rules` ✅ 2026-12-21 | Rules | M2.1 | وصول واسع | `tests/rules-emulator.test.mjs` (CI) | مبدأ الحد الأدنى | نسخة سابقة |
 
 ---
 
@@ -104,12 +104,12 @@ M1.9 (`tests/service-cutover.test.mjs`، 2)، M1.10 (كل الإجراءات ا�
 
 | # | المهمة | الاعتماديات | القبول |
 |---|---|---|---|
-| M4.1 | Emulator tests للـ Rules/Callable | M2/M3 | CI أخضر |
+| M4.1 | Emulator tests للـ Rules/Callable ✅ 2026-12-21 (CI) | M2/M3 | CI أخضر |
 | M4.2 | E2E على Windows Build | M1–M3 | Smoke + Backup + Restore |
 | M4.3 | Staging Rollout لمطعم واحد | M4.2 | 7 أيام بلا P1 |
-| M4.4 | Runbooks + On-call + مراقبة | M4.3 | Docs مكتملة |
+| M4.4 | Runbooks + On-call + مراقبة ✅ 2026-12-21 | `docs/RUNBOOKS.md` | M4.3 | Docs مكتملة |
 | M4.5 | إيقاف Legacy `/api/commit` للكتابة | M4.3 | كل العملاء محدثون |
-| M4.6 | Documentation Sign-off | M4.4 | `docs/` مكتملة |
+| M4.6 | Documentation Sign-off ✅ (نطاق محلي) 2026-12-21 | `docs/M4_SIGNOFF.md` | M4.4 | `docs/` مكتملة |
 
 ---
 

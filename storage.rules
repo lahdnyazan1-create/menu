@@ -68,6 +68,12 @@ service firebase.storage {
         && isImage() && withinLimit();
     }
 
+    // النسخ الاحتياطية المشفرة: تُكتب من Cloud Function فقط (Admin SDK)
+    match /backups/{tenantId}/{fileName} {
+      allow read: if hasPerm(tenantId, 'settings.manage') || isPlatformAdmin();
+      allow write: if false;
+    }
+
     // أي مسار آخر داخل المطعم خاص فلا يُقرأ علناً
     match /tenants/{tenantId}/{allPaths=**} {
       allow read: if isMember(tenantId) || isPlatformAdmin();
