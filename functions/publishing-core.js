@@ -68,7 +68,8 @@ export function normalizePublishPayload(input = {}) {
                 id: String(category?.id || '').slice(0, 120),
                 name: String(category?.name || '').slice(0, 120),
                 order: Number(category?.order ?? category?.sort) || 0,
-                sort: Number(category?.sort ?? category?.order) || 0
+                sort: Number(category?.sort ?? category?.order) || 0,
+                badge: category?.badge ? String(category.badge).slice(0, 20) : null
             })).filter(category => category.id),
             products: products.slice(0, MAX_PRODUCTS).map(sanitizePublicProduct).filter(product => product.id)
         }
