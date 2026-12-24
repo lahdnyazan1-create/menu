@@ -2671,14 +2671,26 @@ export function createLocalService({
 
             if (route === 'POST /api/backup') {
                 if (!requirePermission(res, user, 'settings.manage')) return;
-                const backup = await db.createBackup();
+                const body = await readBody(req);
+                const encrypt = body.encrypt === true;
+                const secret = process.env.LAMSA_BACKUP_KEY || null;
+                if (encrypt && !secret) {
+                    json(res, 503, { ok: false, error: 'BACKUP_KEY_MISSING', message: 'LAMSA_BACKUP_KEY غير مهيأ على الخدمة' });
+                    return;
+                }
+                const retentionKeep = body.retentionKeep == null ? null : Number(body.retentionKeep);
+                if (retentionKeep != null && (!Number.isInteger(retentionKeep) || retentionKeep < 1 || retentionKeep > 365)) {
+                    json(res, 400, { ok: false, error: 'INVALID_RETENTION', message: 'الاحتفاظ بين 1 و365 نسخة' });
+                    return;
+                }
+                const backup = await db.createBackup({ encrypt, secret, retentionKeep });
                 json(res, 200, { ok: true, backup });
                 return;
             }
 
             if (route === 'GET /api/backups') {
                 if (!requirePermission(res, user, 'settings.view')) return;
-                json(res, 200, { ok: true, backups: db.listBackups() });
+                json(res, 200, { ok: true, backups: db.listBackups(), encrypted: db.listEncryptedBackups() });
                 return;
             }
 
@@ -2696,15 +2708,22 @@ export function createLocalService({
             if (route === 'POST /api/restore') {
                 if (!requirePermission(res, user, 'settings.manage')) return;
                 const body = await readBody(req);
-                const backups = db.listBackups();
+                const encrypted = body.encrypted === true;
+                const backups = encrypted ? db.listEncryptedBackups() : db.listBackups();
                 const target = backups.find(b => b.name === body.name) || backups.find(b => b.file === body.file);
                 if (!target) { json(res, 404, { ok: false, error: 'BACKUP_NOT_FOUND' }); return; }
+                const secret = process.env.LAMSA_BACKUP_KEY || null;
+                if (encrypted && !secret) {
+                    json(res, 503, { ok: false, error: 'BACKUP_KEY_MISSING', message: 'LAMSA_BACKUP_KEY غير مهيأ على الخدمة' });
+                    return;
+                }
                 // نسخة أمان للحالة الحالية قبل أي استبدال — لا استعادة بلا طريق رجوع
                 const safety = await db.createBackup({ prefix: 'safety-' });
-                db = db.restore(target.file);
+                db = encrypted ? db.restoreEncrypted(target.file, { secret }) : db.restore(target.file);
                 json(res, 200, {
                     ok: true,
                     restored: target.name,
+                    encrypted,
                     cursor: db.stats().cursor,
                     integrity: db.restoreInfo?.integrity || 'ok',
                     checksum: db.restoreInfo?.checksum || null,

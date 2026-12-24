@@ -53,15 +53,17 @@
 | M1.6 | Recipes + Costing ✅ 2026-12-21 | `domain/recipes.mjs`, `server.mjs` | M1.4 | تكلفة قديمة | `tests/recipes-v1.test.mjs` (5) | Cost snapshot ثابت | إرجاع الحساب المحلي |
 | M1.7 | Accounting Journal متوازن ✅ 2026-12-21 | `domain/accounting.mjs`, `server.mjs` | M1.1–M1.6 | قيد غير متوازن | `tests/accounting-v1.test.mjs` (5) | رفض غير المتوازن | تعطيل المسار |
 | M1.8 | VAT Settlement + Fiscal Periods ✅ 2026-12-21 | `domain/vat.mjs`, `server.mjs` | M1.7 | فترة مفتوحة | `tests/vat-v1.test.mjs` (5) | إقفال/إعادة فتح موثق | إعادة فتح بصلاحية |
-| M1.9 | تحويل `service-store` لاستخدام v1 | `js/ops/connect/service-store.js`, `local-transport.js` | M1.1 | ازدواج طلبات | E2E كامل | كل الشاشات تعمل | flag للقديم |
-| M1.10 | تعطيل `js/ops/**` كحساب مصدر | `js/ops/data/*`, `views/*` | M1.9 | شاشات تعتمد عليه | `npm test` | لا كتابة تشغيلية من المتصفح | إرجاع الحساب |
-| M1.11 | ترحيل بيانات `docs` إلى جداول | `platform-service/migrations/*` | M1.7 | فقدان/تعارض | Migration + Rollback | عدد السجلات مطابق | Backup قبل الترحيل |
+| M1.9 | تحويل `service-store` لاستخدام v1 ✅ 2026-12-21 | `js/ops/connect/service-store.js` | M1.1 | ازدواج طلبات | `tests/service-cutover.test.mjs` (2) | كل الكتابات/القراءات عبر v1 | flag للقديم |
+| M1.10 | تعطيل `js/ops/**` كحساب مصدر ✅ 2026-12-21 | `js/ops/ui/actions.js`, `views/*` | M1.9 | شاشات تعتمد عليه | `npm test` + smoke | لا كتابة تشغيلية من المتصفح | إرجاع الحساب |
+| M1.11 | ترحيل بيانات `docs` إلى جداول ✅ 2026-12-21 | `platform-service/migrations/001-normalized-indexes.mjs` | M1.7 | فقدان/تعارض | `tests/migration-v1.test.mjs` (3) | عدد السجلات مطابق + Triggers | Rollback يحذف الفهارس فقط |
 
 **الحالة (2026-12-21):** M1.1–M1.8 مكتملة ومختبرة. M1.3 (`tests/cash-v1.test.mjs`،
 6 اختبارات)، M1.4 (`tests/inventory-v1.test.mjs`، 8)، M1.5
 (`tests/purchasing-v1.test.mjs`، 5)، M1.6 (`tests/recipes-v1.test.mjs`، 5)،
 M1.7 (`tests/accounting-v1.test.mjs`، 5)، M1.8 (`tests/vat-v1.test.mjs`، 5).
-M1.9/M1.10/M1.11 (cutover/migration) ما زالت مفتوحة.
+M1.9 (`tests/service-cutover.test.mjs`، 2)، M1.10 (كل الإجراءات التشغيلية في
+`actions.js` تفضّل v1 في وضع `service`)، M1.11 (فهارس `sales/journal/stock`
+مع Triggers وRollback، `tests/migration-v1.test.mjs`، 3).
 
 **ملاحظة:** M1 هو أكبر عمل. يجب تقسيمه إلى PRs صغيرة، كل واحد مع Migration
 اختبارية ونسخة احتياطية إلزامية.
@@ -87,9 +89,9 @@ M1.9/M1.10/M1.11 (cutover/migration) ما زالت مفتوحة.
 
 | # | المهمة | الملفات | الاعتماديات | المخاطر | الاختبار | القبول | Rollback |
 |---|---|---|---|---|---|---|---|
-| M3.1 | تشفير Backup (AES-256-GCM) | `platform-service/backup.mjs` | M0.3 | فقدان مفتاح | اختبار فك/خطأ | نسخة سحابية مشفرة | نسخة محلية فقط |
-| M3.2 | Retention Policy | `backup.mjs` | M3.1 | حذف خاطئ | اختبار حدود | آخر نسخة محفوظة | تعطيل التنظيف |
-| M3.3 | Restore إلى تركيب نظيف | `backup.mjs`, `provision.mjs` | M3.1 | فشل جزئي | اختبار كامل | استعادة ناجحة | رجوع للـ Snapshot |
+| M3.1 | تشفير Backup (AES-256-GCM) ✅ 2026-12-21 | `platform-service/backup-crypto.mjs`, `db.mjs` | M0.3 | فقدان مفتاح | `tests/backup-v1.test.mjs` (4) | نسخة مشفرة `LAMSA_BACKUP_KEY` | نسخة محلية فقط |
+| M3.2 | Retention Policy ✅ 2026-12-21 | `db.mjs` (`pruneBackups`) | M3.1 | حذف خاطئ | `tests/backup-v1.test.mjs` | آخر نسخة + نسخ safety محفوظة | تعطيل التنظيف |
+| M3.3 | Restore إلى تركيب نظيف ✅ 2026-12-21 | `db.mjs` (`restoreEncrypted`), `server.mjs` | M3.1 | فشل جزئي | `tests/backup-v1.test.mjs` | استعادة ناجحة + safety backup | رجوع للـ Snapshot |
 | M3.4 | Cloud Backup API + Storage Rules | `functions/backups.js`, `storage.rules` | M3.1 | وصول غير مصرح | اختبار Rules | مالك فقط | حذف Bucket |
 | M3.5 | Monitoring Heartbeat + Alert | `functions/monitoring.js`, `manager/` | M2.7 | PII | اختبار Payload | بلا PII | تعطيل |
 | M3.6 | تدوير مفاتيح التوقيع | `config.mjs`, `issue-config.mjs` | M2.7 | تراجع Config | اختبار مفتاحين | متوافق | إبقاء القديم |

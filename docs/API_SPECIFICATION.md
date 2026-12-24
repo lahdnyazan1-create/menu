@@ -158,8 +158,9 @@ Content-Type: application/json  # للطلبات المتغيرة
 | Orders | `GET /api/v1/orders/inbox?cursor=`, `POST /api/v1/orders/{id}/ack` | ACK بعد Commit |
 | Devices | `GET/POST/PATCH /api/v1/devices` | — |
 | Sync | `GET /api/v1/sync/status`, `POST /api/v1/sync/retry` | — |
-| Backup | `POST /api/v1/backups`, `GET /api/v1/backups`, `POST /api/v1/backups/{id}/restore` | — |
+| Backup | `POST /api/backup`, `GET /api/backups`, `POST /api/restore` | `encrypt:true` + `retentionKeep`؛ مفتاح `LAMSA_BACKUP_KEY` |
 | Health | `GET /api/v1/health` | — |
+| Migration | `platform-service/migrations/index.mjs` | فهارس `sales/journal/stock` مع Rollback |
 
 ### 4.1.1 عقود v1 المنفذة (M1.4–M1.8)
 
@@ -189,6 +190,10 @@ Content-Type: application/json  # للطلبات المتغيرة
 | `POST /api/v1/vat/settlements` | `accounting.vat` | `{idempotencyKey,from,to,branchId}`؛ يقفل الفترة وينشئ قيد تسوية متوازن؛ 409 `PERIOD_CLOSED` |
 | `GET /api/v1/fiscal-periods` | `accounting.view` | `periods[{id,from,to,status,journalId,due}]` |
 | `POST /api/v1/fiscal-periods/{id}/reopen` | `settings.manage` | يحوّل الحالة إلى `reopened` ويسجل تدقيقاً |
+
+**النسخ الاحتياطي (M3):** حاوية AES-256-GCM بصيغة `LMBK1 | salt(16) | iv(12) | tag(16) | ciphertext`؛
+لا يُقبل `encrypt` بلا `LAMSA_BACKUP_KEY` (503)، والاستعادة المشفرة تنشئ نسخة
+`safety-` قبل الاستبدال. `retentionKeep` بين 1 و365 ويحفظ الأحدث ونسخ safety.
 
 **قواعد الاستلام:** لا مخزون مزدوج (سطر `stockMove` واحد لكل استلام)، أرصدة متوسط
 مرجح، تجاوز الكمية أو الكلفة يُرفض بذرّة كاملة (لا تغيير في الحالة)، والقيد

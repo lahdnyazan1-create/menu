@@ -9,6 +9,8 @@ import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
 import { mkdirSync, existsSync, readdirSync, statSync, copyFileSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { runMigrations } from './migrations/index.mjs';
+import { encryptBackup, decryptBackup, isEncryptedBackup } from './backup-crypto.mjs';
 
 export const SCHEMA_VERSION = 3;
 export const STATE_MAX_PAGE = 1000;
@@ -119,6 +121,9 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         );
         CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start);
     `);
+    // ترحيلات البنية: فهارس قراءة من docs مع Triggers تحفظ التطابق (M1.11)
+    runMigrations(db);
+
 
     // ترقية مخطط آمنة: عمود إصدار الجلسة (لإبطال الجلسات عند تغيير كلمة المرور)
     const userColumns = db.prepare('PRAGMA table_info(users)').all().map(column => column.name);
@@ -649,7 +654,7 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         };
     }
 
-    async function createBackup({ backupDir, prefix = '' } = {}) {
+    async function createBackup({ backupDir, prefix = '', encrypt = false, secret = null, retentionKeep = null } = {}) {
         const targetDir = backupDir || path.join(dir, 'backups');
         mkdirSync(targetDir, { recursive: true });
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -672,12 +677,102 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
             at
         };
         writeFileSync(backupMetaPath(target), JSON.stringify(meta, null, 2));
+        let encrypted = null;
+        if (encrypt) {
+            if (!secret) throw Object.assign(new Error('مفتاح التشفير غير مهيأ'), { status: 503, code: 'BACKUP_KEY_MISSING' });
+            const payload = readFileSync(target);
+            const sealed = encryptBackup(payload, { secret });
+            const encFile = `${target}.enc`;
+            writeFileSync(encFile, sealed);
+            encrypted = {
+                file: encFile,
+                name: path.basename(encFile),
+                size: sealed.length,
+                checksum: crypto.createHash('sha256').update(sealed).digest('hex'),
+                algorithm: 'AES-256-GCM',
+                at,
+                plainName: meta.name
+            };
+            writeFileSync(`${encFile}.json`, JSON.stringify(encrypted, null, 2));
+        }
         if (!prefix) {
             db.prepare('INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
                 .run('last_backup_at', at);
         }
         audit({ actor: 'system', action: prefix ? 'backup.safety' : 'backup', detail: path.basename(target) });
-        return { file: target, name: meta.name, size: meta.size, at, checksum: meta.checksum, integrity: meta.integrity, schemaVersion: meta.schemaVersion };
+        const pruned = retentionKeep ? pruneBackups({ keep: retentionKeep }) : [];
+        return {
+            file: target, name: meta.name, size: meta.size, at, checksum: meta.checksum,
+            integrity: meta.integrity, schemaVersion: meta.schemaVersion,
+            encrypted: encrypted ? { ...encrypted, file: undefined } : null,
+            pruned
+        };
+    }
+
+    /** الاحتفاظ بآخر N نسخة دورية فقط — لا يلمس نسخ الأمان ولا يحذف الأخيرة */
+    function pruneBackups({ keep = 7, backupDir } = {}) {
+        const targetDir = backupDir || path.join(dir, 'backups');
+        const max = Math.max(1, Number(keep) || 7);
+        const backups = listBackups({ backupDir: targetDir }).filter(entry => !entry.name.startsWith('safety-'));
+        if (backups.length <= max) return [];
+        const removed = [];
+        for (const entry of backups.slice(max)) {
+            rmSync(entry.file, { force: true });
+            rmSync(backupMetaPath(entry.file), { force: true });
+            rmSync(`${entry.file}.enc`, { force: true });
+            rmSync(`${entry.file}.enc.json`, { force: true });
+            removed.push(entry.name);
+        }
+        if (removed.length) audit({ actor: 'system', action: 'backup.prune', detail: `${removed.length} • keep ${max}` });
+        return removed;
+    }
+
+    function listEncryptedBackups({ backupDir } = {}) {
+        const targetDir = backupDir || path.join(dir, 'backups');
+        if (!existsSync(targetDir)) return [];
+        return readdirSync(targetDir)
+            .filter(name => name.endsWith('.enc'))
+            .map(name => {
+                const full = path.join(targetDir, name);
+                const info = statSync(full);
+                let meta = null;
+                try { meta = JSON.parse(readFileSync(`${full}.json`, 'utf8')); } catch { meta = null; }
+                return {
+                    name,
+                    file: full,
+                    size: info.size,
+                    at: meta?.at || info.mtime.toISOString(),
+                    checksum: meta?.checksum || null,
+                    algorithm: meta?.algorithm || 'AES-256-GCM',
+                    plainName: meta?.plainName || null
+                };
+            })
+            .sort((a, b) => b.at.localeCompare(a.at));
+    }
+
+    /** استعادة نسخة مشفرة: فك إلى ملف مؤقت ثم استعادة عادية مع كل الفحوص */
+    function restoreEncrypted(encFile, { secret, backupDir } = {}) {
+        const targetDir = backupDir || path.join(dir, 'backups');
+        if (!encFile || !existsSync(encFile)) {
+            throw Object.assign(new Error('ملف النسخة المشفرة غير موجود'), { status: 404, code: 'BACKUP_NOT_FOUND' });
+        }
+        const sealed = readFileSync(encFile);
+        if (!isEncryptedBackup(sealed)) {
+            throw Object.assign(new Error('الملف ليس نسخة مشفرة'), { status: 400, code: 'BACKUP_NOT_ENCRYPTED' });
+        }
+        const plain = decryptBackup(sealed, { secret });
+        const temp = path.join(targetDir, `.restore-${crypto.randomUUID()}.db`);
+        writeFileSync(temp, plain);
+        try {
+            const verdict = verifyBackup(temp);
+            if (!verdict.ok) throw Object.assign(new Error(`النسخة المفكوكة تالفة: ${verdict.integrity}`), { status: 409, code: 'BACKUP_CORRUPT' });
+            const next = restore(temp);
+            rmSync(temp, { force: true });
+            return next;
+        } catch (error) {
+            rmSync(temp, { force: true });
+            throw error;
+        }
     }
 
     function listBackups({ backupDir } = {}) {
@@ -888,6 +983,9 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         stats,
         createBackup,
         listBackups,
+        listEncryptedBackups,
+        pruneBackups,
+        restoreEncrypted,
         verifyBackup,
         restore,
         close,

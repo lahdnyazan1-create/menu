@@ -1,0 +1,45 @@
+// سجل الترحيلات — كل ترحيل قابل للتطبيق مرة واحدة وللرجوع الآمن.
+import * as normalizedIndexes from './001-normalized-indexes.mjs';
+
+export const MIGRATIONS = [normalizedIndexes];
+
+export function ensureMigrationTable(db) {
+    db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');
+}
+
+export function appliedMigrations(db) {
+    ensureMigrationTable(db);
+    return db.prepare('SELECT id, applied_at FROM schema_migrations ORDER BY id').all();
+}
+
+export function runMigrations(db) {
+    ensureMigrationTable(db);
+    const applied = new Set(appliedMigrations(db).map(row => row.id));
+    const ran = [];
+    for (const migration of MIGRATIONS) {
+        if (applied.has(migration.id)) continue;
+        migration.up(db);
+        ran.push(migration.id);
+    }
+    return ran;
+}
+
+export function rollbackMigration(db, id = null) {
+    ensureMigrationTable(db);
+    const target = id || appliedMigrations(db).at(-1)?.id;
+    if (!target) return null;
+    const migration = MIGRATIONS.find(entry => entry.id === target);
+    if (!migration) throw new Error(`ترحيل غير معروف: ${target}`);
+    migration.down(db);
+    return target;
+}
+
+export function migrationStatus(db) {
+    ensureMigrationTable(db);
+    const applied = new Set(appliedMigrations(db).map(row => row.id));
+    return MIGRATIONS.map(migration => ({
+        id: migration.id,
+        applied: applied.has(migration.id),
+        counts: applied.has(migration.id) && migration.counts ? migration.counts(db) : null
+    }));
+}
