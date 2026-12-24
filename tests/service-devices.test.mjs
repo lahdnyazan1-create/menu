@@ -30,6 +30,11 @@ test('أجهزة: القائمة تُظهر الجهاز الحالي وآخر �
         assert.equal(list.body.devices[0].keyHash, undefined, 'لا يجوز كشف بصمة المفتاح');
         assert.equal(list.body.limit, 6);
         assert.equal(list.body.remaining, 5);
+        assert.equal(list.body.tenantId, t.service.db().tenantId);
+        assert.ok(list.body.installationId);
+        assert.ok(['active', 'grace'].includes(list.body.license.state));
+        assert.equal(list.body.registration, null, 'لا تسجيل سحابي في الاختبار');
+        assert.ok(Array.isArray(list.body.history));
     } finally { await t.stop(); }
 });
 
@@ -91,7 +96,9 @@ test('أجهزة: الإلغاء يمنع إعادة الاتصال فوراً �
         const list = await t.call('GET', '/api/devices');
         const entry = list.body.devices.find(device => device.id === id);
         assert.equal(entry.status, 'revoked');
+        assert.equal(entry.revokedReason, 'فُقد الجهاز');
         assert.equal(list.body.activeCount, 1);
+        assert.ok(list.body.history.some(item => item.action === 'device.revoke' && item.detail === id), 'سجل الإلغاء محفوظ');
     } finally { await t.stop(); }
 });
 

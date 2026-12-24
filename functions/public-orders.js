@@ -300,7 +300,8 @@ export function createPublicOrderService({ repo, now = () => new Date(), logger 
             clientTotalMinor: priced.clientTotalMinor,
             priceMismatch: priced.priceMismatch,
             idempotencyKeyHash: crypto.createHash('sha256').update(idempotencyKey).digest('hex').slice(0, 16),
-            createdAtIso: createdAt
+            createdAtIso: createdAt,
+            deliveryStatus: 'pending_delivery'
         };
         const created = await repo.createOrderIfAbsent(tenantId, orderId, record);
         if (!created.created) return { duplicate: true, orderId, order: created.order };

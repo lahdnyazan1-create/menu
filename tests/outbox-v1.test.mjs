@@ -24,6 +24,19 @@ test('outbox: المهام متينة، idempotent، وتُستأنف بعد إ�
         });
         assert.equal(duplicate.body.duplicate, true);
         assert.equal(duplicate.body.job.id, id);
+        assert.match(duplicate.body.job.payloadFingerprint, /^[a-f0-9]{64}$/);
+
+        const conflict = await t.call('POST', '/api/v1/outbox', {
+            type: 'license.refresh', payload: { force: true }, idempotencyKey: 'outbox-test-1'
+        });
+        assert.equal(conflict.status, 409);
+        assert.equal(conflict.body.error, 'IDEMPOTENCY_CONFLICT');
+
+        const typeConflict = await t.call('POST', '/api/v1/outbox', {
+            type: 'backup.upload', payload: {}, idempotencyKey: 'outbox-test-1'
+        });
+        assert.equal(typeConflict.status, 409);
+        assert.equal(typeConflict.body.error, 'IDEMPOTENCY_CONFLICT');
 
         const drained = await t.call('POST', '/api/v1/outbox/drain', {});
         assert.equal(drained.status, 200);
@@ -72,6 +85,13 @@ test('outbox: المهام المكتملة والمكررة لا تُنفّذ �
         const second = outbox.enqueue('menu.publish', { force: true }, { idempotencyKey: 'same-key' });
         assert.equal(second.duplicate, true);
         assert.equal(second.job.id, first.job.id);
+        const reordered = outbox.enqueue('menu.publish', { force: true }, { idempotencyKey: 'same-key' });
+        assert.equal(reordered.job.id, first.job.id);
+        assert.throws(
+            () => outbox.enqueue('menu.publish', { force: false }, { idempotencyKey: 'same-key' }),
+            error => error.code === 'IDEMPOTENCY_CONFLICT' && error.status === 409
+        );
+        assert.equal(outbox.stats().total, 1, 'لا مهمة ثانية للمفتاح نفسه');
         let calls = 0;
         const results = await outbox.drainOnce({
             handlers: { 'menu.publish': async () => { calls += 1; return { published: 3 }; } }
@@ -85,6 +105,32 @@ test('outbox: المهام المكتملة والمكررة لا تُنفّذ �
         });
         assert.equal(again.length, 0);
         assert.equal(calls, 1);
+    } finally {
+        db.close();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('outbox: استعادة المهام العالقة (stale lease) دون تكرار', async () => {
+    const { createOutbox } = await import('../platform-service/sync/outbox.mjs');
+    const { openTenantDatabase } = await import('../platform-service/db.mjs');
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const path = await import('node:path');
+    const dir = mkdtempSync(path.join(tmpdir(), 'lamsa-outbox-stale-'));
+    const db = openTenantDatabase({ dataDir: dir, tenantId: 'outbox-stale' });
+    try {
+        const outbox = createOutbox({ db });
+        const { job } = outbox.enqueue('backup.upload', { name: 'x.enc' }, { idempotencyKey: 'stale-1' });
+        const claimed = outbox.claim(1);
+        assert.equal(claimed.length, 1);
+        db.raw.prepare('UPDATE outbox_jobs SET updated_at = ? WHERE id = ?').run(new Date(Date.now() - 10 * 60 * 1000).toISOString(), job.id);
+        const recovered = outbox.recoverStale({ olderThanMs: 5 * 60 * 1000 });
+        assert.equal(recovered, 1);
+        const after = outbox.get(job.id);
+        assert.equal(after.status, 'pending');
+        assert.equal(after.attempts, 1);
+        assert.equal(outbox.list().length, 1);
     } finally {
         db.close();
         rmSync(dir, { recursive: true, force: true });

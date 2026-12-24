@@ -108,6 +108,8 @@ test('public order: idempotency — نفس المفتاح لا يُنشئ طلب
     const first = await service.submit({ slug: 'demo-restaurant', body, ip: '1.2.3.4' });
     assert.equal(first.duplicate, false);
     assert.equal(first.order.total, 51);
+    assert.equal(first.order.deliveryStatus, 'pending_delivery', 'الطلب يدخل قائمة التسليم المحلي');
+    assert.ok(first.order.createdAtIso);
     const second = await service.submit({ slug: 'demo-restaurant', body, ip: '1.2.3.4' });
     assert.equal(second.duplicate, true);
     assert.equal(second.orderId, first.orderId);

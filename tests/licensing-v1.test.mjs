@@ -134,7 +134,8 @@ test('licensing: جهاز غير مسجل لا يستطيع التجديد', asy
     const previous = { url: process.env.LAMSA_LICENSE_URL, secret: process.env.LAMSA_LICENSE_SECRET };
     process.env.LAMSA_LICENSE_URL = cloud.url;
     process.env.LAMSA_LICENSE_SECRET = SECRET;
-    const t = await bootTenant({ serviceOptions: { autoStartDelivery: false } });
+    // بلا مسجّل تلقائي: نختبر رفض التجديد لجهاز غير مسجل قبل أي تسجيل.
+    const t = await bootTenant({ serviceOptions: { autoStartDelivery: false, autoLicenseAgent: false } });
     try {
         const result = await t.call('POST', '/api/v1/licensing/refresh', {});
         assert.equal(result.status, 404);

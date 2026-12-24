@@ -4,7 +4,7 @@
 // ============================================================
 
 import crypto from 'node:crypto';
-import { deliverySignature, orderSignature } from './signatures.mjs';
+import { deliverySignature, checkOrderEntry } from './signatures.mjs';
 
 function jsonMeta(db, key) {
     try { return JSON.parse(db.raw.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value || 'null'); } catch { return null; }
@@ -73,13 +73,10 @@ export function createOrderDeliveryWorker({
     }
 
     function storeOrder(entry) {
-        const cloudId = String(entry?.cloudId || '').trim();
-        const order = entry?.order;
-        if (!cloudId || !order || typeof order !== 'object') return { inserted: false, id: null, error: 'INVALID_ORDER' };
-        if (entry.signature) {
-            const expected = orderSignature(tenant, cloudId, order, secret);
-            if (expected !== entry.signature) return { inserted: false, id: null, error: 'BAD_ORDER_SIGNATURE' };
-        }
+        // التوقيع إلزامي: لا نكتب أي طلب في SQLite قبل التحقق الكامل.
+        const verdict = checkOrderEntry({ entry, tenantId: tenant, secret });
+        if (!verdict.ok) return { inserted: false, id: null, error: verdict.error };
+        const { cloudId, order } = verdict;
         const existing = db.raw.prepare('SELECT id FROM online_order_inbox WHERE cloud_id = ?').get(cloudId);
         if (existing) return { inserted: false, id: existing.id, existing: true };
         const id = `ord_${crypto.createHash('sha256').update(cloudId).digest('hex').slice(0, 24)}`;
@@ -113,10 +110,35 @@ export function createOrderDeliveryWorker({
                 if (result.error) rejected.push({ cloudId: entry.cloudId, error: result.error });
                 else stored.push({ cloudId: entry.cloudId, id: result.id, inserted: result.inserted });
             }
+            // ACK إلزامي لكل طلب خُزّن (جديد أو موجود) قبل تحريك المؤشر.
             let ack = null;
-            if (stored.length) {
-                ack = await call({ action: 'ack', tenantId: tenant, ids: stored.map(entry => entry.cloudId) });
-                if (!Array.isArray(ack.acknowledged)) throw new Error('ACK_REJECTED');
+            const requested = stored.map(entry => entry.cloudId);
+            if (requested.length) {
+                ack = await call({ action: 'ack', tenantId: tenant, ids: requested });
+                if (!Array.isArray(ack.acknowledged)) throw Object.assign(new Error('ACK_REJECTED'), { code: 'ACK_REJECTED' });
+                const acknowledged = new Set(ack.acknowledged.map(String));
+                const missing = requested.filter(id => !acknowledged.has(String(id)));
+                const unexpected = [...acknowledged].filter(id => !requested.includes(id));
+                if (missing.length || unexpected.length || ack.acknowledged.length !== requested.length) {
+                    throw Object.assign(new Error('ACK_MISMATCH'), { code: 'ACK_MISMATCH', missing, unexpected });
+                }
+            }
+            // لا نتحرك فوق طلب مرفوض أو صفحة لم تُؤكَّد بالكامل.
+            if (rejected.length) {
+                const record = {
+                    ok: false,
+                    at: new Date().toISOString(),
+                    error: 'ORDER_REJECTED',
+                    fetched: orders.length,
+                    stored: stored.filter(entry => entry.inserted).length,
+                    existing: stored.filter(entry => !entry.inserted).length,
+                    acknowledged: ack?.acknowledged?.length || 0,
+                    rejected
+                };
+                setMeta(db, 'order_delivery_last', JSON.stringify(record));
+                last = record;
+                failures += 1;
+                return record;
             }
             if (list.nextCursor) {
                 setMeta(db, 'order_delivery_cursor', JSON.stringify({

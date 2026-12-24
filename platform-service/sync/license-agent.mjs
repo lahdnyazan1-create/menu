@@ -19,9 +19,21 @@ export function createLicenseAgent({
     secret = null,
     tenantId = null,
     fetchImpl = globalThis.fetch,
-    now = () => Date.now()
+    now = () => Date.now(),
+    logger = console
 } = {}) {
     const tenant = tenantId || db?.tenantId;
+    let timer = null;
+    let scheduledOutbox = null;
+    let stopped = false;
+
+    function configured() {
+        return Boolean(endpoint && secret);
+    }
+
+    function dayKey() {
+        return new Date(now()).toISOString().slice(0, 10);
+    }
 
     function state() {
         const cloud = readMeta(db, 'license_cloud');
@@ -84,10 +96,16 @@ export function createLicenseAgent({
         const payload = await call('register', extra);
         writeMeta(db, 'license_cloud', {
             ...payload,
+            installationId: db.installationId(),
             at: new Date(now()).toISOString(),
             action: 'register'
         });
         db.audit({ actor: 'license-agent', action: 'license.register', detail: payload.status || payload.error || '' });
+        if (payload?.ok === false) {
+            throw Object.assign(new Error(payload.error || 'LICENSE_REGISTRATION_FAILED'), {
+                status: 409, code: payload.error || 'LICENSE_REGISTRATION_FAILED'
+            });
+        }
         return payload;
     }
 
@@ -100,8 +118,59 @@ export function createLicenseAgent({
         };
         writeMeta(db, 'license_cloud', merged);
         db.audit({ actor: 'license-agent', action: 'license.refresh', detail: payload.revoked ? 'revoked' : (payload.status || '') });
+        if (payload?.ok === false) {
+            throw Object.assign(new Error(payload.error || 'LICENSE_REFRESH_FAILED'), {
+                status: 409, code: payload.error || 'LICENSE_REFRESH_FAILED'
+            });
+        }
         return merged;
     }
 
-    return { state, register, refresh };
+    /**
+     * مهام الترخيص الدورية عبر outbox:
+     * - تسجيل مرة واحدة لكل installationId (مفتاح ثابت).
+     * - تجديد يومي بمفتاح يومي: لا تتكرر المهمة، وتعود تلقائياً بعد الانقطاع.
+     */
+    function enqueueDue(outbox) {
+        if (!outbox || !configured()) return [];
+        const queued = [];
+        const cloud = readMeta(db, 'license_cloud');
+        if (!cloud?.installationId && !cloud?.registeredAt) {
+            queued.push(outbox.enqueue('license.register', {
+                installationId: db.installationId(),
+                appVersion: process.env.LAMSA_APP_VERSION || null
+            }, {
+                idempotencyKey: `license.register:${tenant}:${db.installationId()}`,
+                actor: 'license-agent'
+            }));
+        } else {
+            queued.push(outbox.enqueue('license.refresh', {}, {
+                idempotencyKey: `license.refresh:${tenant}:${dayKey()}`,
+                actor: 'license-agent'
+            }));
+        }
+        return queued;
+    }
+
+    function schedule(outbox, { intervalMs = 6 * 60 * 60 * 1000 } = {}) {
+        scheduledOutbox = outbox;
+        stopped = false;
+        if (!configured()) return false;
+        enqueueDue(outbox);
+        if (timer) return false;
+        timer = setInterval(() => {
+            if (stopped) return;
+            try { enqueueDue(scheduledOutbox); } catch (error) { logger.warn?.('[license] schedule failed', error?.message); }
+        }, Math.max(60 * 1000, intervalMs));
+        timer.unref?.();
+        return true;
+    }
+
+    function stop() {
+        stopped = true;
+        if (timer) clearInterval(timer);
+        timer = null;
+    }
+
+    return { state, register, refresh, schedule, stop, enqueueDue, get running() { return Boolean(timer); } };
 }

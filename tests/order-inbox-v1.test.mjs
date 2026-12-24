@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bootTenant } from './support/tenant-fixture.mjs';
+import { orderSignature, ORDER_SIGNATURE_VERSION } from '../functions/order-delivery-core.js';
+
+const DELIVERY_SECRET = 'inbox-delivery-secret-0123456789';
+process.env.LAMSA_DELIVERY_SECRET = DELIVERY_SECRET;
 
 const order = (id = 'cloud-order-1') => ({
     id,
@@ -11,16 +15,30 @@ const order = (id = 'cloud-order-1') => ({
     createdAt: new Date().toISOString()
 });
 
+function signed(t, orderObject, { tamper = false } = {}) {
+    const tenantId = t.service.db().tenantId;
+    const cloudId = orderObject.id;
+    const signedAt = new Date().toISOString();
+    const signature = orderSignature(tenantId, cloudId, orderObject, DELIVERY_SECRET, {
+        timestamp: signedAt, version: ORDER_SIGNATURE_VERSION
+    });
+    return {
+        tenantId, cloudId, order: orderObject,
+        signature: tamper ? 'sha256=00' : signature,
+        signedAt, signatureVersion: ORDER_SIGNATURE_VERSION
+    };
+}
+
 test('order inbox v1: استقبال idempotent وقائمة وACK بعد التثبيت', async () => {
     const t = await bootTenant();
     try {
-        const first = await t.call('POST', '/api/v1/orders/inbox', { order: order() });
+        const first = await t.call('POST', '/api/v1/orders/inbox', signed(t, order()));
         assert.equal(first.status, 200, JSON.stringify(first.body));
         assert.equal(first.body.duplicate, false);
         assert.equal(first.body.order.status, 'pending');
         assert.match(first.body.order.id, /^ord_/);
 
-        const replay = await t.call('POST', '/api/v1/orders/inbox', { order: order() });
+        const replay = await t.call('POST', '/api/v1/orders/inbox', signed(t, order()));
         assert.equal(replay.body.duplicate, true);
         assert.equal(replay.body.order.id, first.body.order.id);
 
@@ -41,6 +59,29 @@ test('order inbox v1: استقبال idempotent وقائمة وACK بعد الت
     } finally { await t.stop(); }
 });
 
+test('order inbox v1: التوقيع إلزامي ويرفض التلاعب والانتهاء', async () => {
+    const t = await bootTenant();
+    try {
+        const orderObject = order('unsigned-order');
+        assert.equal((await t.call('POST', '/api/v1/orders/inbox', { order: orderObject })).status, 403);
+        const bad = await t.call('POST', '/api/v1/orders/inbox', signed(t, orderObject, { tamper: true }));
+        assert.equal(bad.status, 403);
+        assert.equal(bad.body.error, 'BAD_ORDER_SIGNATURE');
+        const tampered = signed(t, orderObject);
+        tampered.order = { ...orderObject, total: 999999 };
+        const tamperedResult = await t.call('POST', '/api/v1/orders/inbox', tampered);
+        assert.equal(tamperedResult.status, 403);
+        assert.equal(tamperedResult.body.error, 'BAD_ORDER_SIGNATURE');
+        const expired = signed(t, orderObject);
+        expired.signedAt = new Date(Date.now() - 3600000).toISOString();
+        const expiredResult = await t.call('POST', '/api/v1/orders/inbox', expired);
+        assert.equal(expiredResult.status, 403);
+        assert.equal(expiredResult.body.error, 'EXPIRED_ORDER_SIGNATURE');
+        const list = await t.call('GET', '/api/v1/orders/inbox?status=all');
+        assert.equal(list.body.total, 0, 'لا كتابة قبل التحقق');
+    } finally { await t.stop(); }
+});
+
 test('order inbox v1: رفض المعرّف الناقص والحدود والحالة غير المعروفة', async () => {
     const t = await bootTenant();
     try {
@@ -56,7 +97,7 @@ test('order inbox v1: صفحات وترتيب الأحدث أولاً', async ()
     const t = await bootTenant();
     try {
         for (let index = 0; index < 5; index += 1) {
-            const received = await t.call('POST', '/api/v1/orders/inbox', { order: order(`cloud-order-${index}`) });
+            const received = await t.call('POST', '/api/v1/orders/inbox', signed(t, order(`cloud-order-${index}`)));
             assert.equal(received.status, 200);
             await new Promise(resolve => setTimeout(resolve, 3));
         }
@@ -79,7 +120,7 @@ test('order inbox v1: صلاحيات الكاشير والمدير', async () =>
         assert.ok([200, 201].includes(created.status));
         const login = await t.rawCall('POST', '/api/auth/login', { email: 'cashier-inbox@example.com', password: 'cashier-pass-1234' });
         t.setToken(login.body.token);
-        assert.equal((await t.call('POST', '/api/v1/orders/inbox', { order: order('cashier-order') })).status, 200);
+        assert.equal((await t.call('POST', '/api/v1/orders/inbox', signed(t, order('cashier-order')))).status, 200);
         assert.equal((await t.call('GET', '/api/v1/orders/inbox')).status, 200);
 
         await t.login();
@@ -87,6 +128,6 @@ test('order inbox v1: صلاحيات الكاشير والمدير', async () =>
         assert.ok([200, 201].includes(viewer.status));
         const accountant = await t.rawCall('POST', '/api/auth/login', { email: 'accountant-inbox@example.com', password: 'accountant-pass-1234' });
         t.setToken(accountant.body.token);
-        assert.equal((await t.call('POST', '/api/v1/orders/inbox', { order: order('accountant-order') })).status, 403);
+        assert.equal((await t.call('POST', '/api/v1/orders/inbox', signed(t, order('accountant-order')))).status, 403);
     } finally { await t.stop(); }
 });

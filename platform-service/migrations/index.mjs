@@ -2,8 +2,9 @@
 import * as normalizedIndexes from './001-normalized-indexes.mjs';
 import * as onlineOrderInbox from './002-online-order-inbox.mjs';
 import * as outboxJobs from './003-outbox.mjs';
+import * as outboxFingerprint from './004-outbox-fingerprint.mjs';
 
-export const MIGRATIONS = [normalizedIndexes, onlineOrderInbox, outboxJobs];
+export const MIGRATIONS = [normalizedIndexes, onlineOrderInbox, outboxJobs, outboxFingerprint];
 
 export function ensureMigrationTable(db) {
     db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');

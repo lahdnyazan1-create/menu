@@ -6,11 +6,23 @@
 
 import crypto from 'node:crypto';
 
-const TYPES = new Set(['menu.publish', 'backup.upload', 'license.refresh', 'orders.delivery']);
+const TYPES = new Set(['menu.publish', 'backup.upload', 'license.register', 'license.refresh', 'orders.delivery']);
 const TERMINAL = new Set(['done', 'failed']);
 
 function parseJson(value, fallback = null) {
     try { return JSON.parse(value); } catch { return fallback; }
+}
+
+function canonicalJson(value) {
+    if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+    if (value && typeof value === 'object') {
+        return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+    }
+    return JSON.stringify(value ?? null);
+}
+
+function payloadFingerprint(type, payload) {
+    return crypto.createHash('sha256').update(canonicalJson({ type, payload })).digest('hex');
 }
 
 export function createOutbox({ db, now = () => Date.now(), logger = console } = {}) {
@@ -29,15 +41,39 @@ export function createOutbox({ db, now = () => Date.now(), logger = console } = 
         if (!TYPES.has(type)) {
             throw Object.assign(new Error('نوع مهمة غير معروف'), { status: 400, code: 'UNKNOWN_JOB_TYPE' });
         }
+        const fingerprint = payloadFingerprint(type, payload);
+        const conflict = existing => {
+            const storedFingerprint = existing.payload_fingerprint
+                || payloadFingerprint(existing.type, parseJson(existing.payload, {}));
+            if (storedFingerprint !== fingerprint) {
+                throw Object.assign(new Error('مفتاح idempotency مستخدم لحمولة مختلفة'), {
+                    status: 409, code: 'IDEMPOTENCY_CONFLICT'
+                });
+            }
+            if (!existing.payload_fingerprint) {
+                stmt('UPDATE outbox_jobs SET payload_fingerprint = ? WHERE id = ?').run(fingerprint, existing.id);
+                existing = stmt('SELECT * FROM outbox_jobs WHERE id = ?').get(existing.id);
+            }
+            return { job: serialize(existing), duplicate: true };
+        };
         if (idempotencyKey) {
             const existing = stmt('SELECT * FROM outbox_jobs WHERE idempotency_key = ?').get(idempotencyKey);
-            if (existing) return { job: serialize(existing), duplicate: true };
+            if (existing) return conflict(existing);
         }
         const id = `job_${crypto.randomBytes(10).toString('hex')}`;
         const timestamp = at();
-        stmt(`INSERT INTO outbox_jobs(id, type, payload, status, attempts, max_attempts, next_run_at, idempotency_key, created_at, updated_at)
-            VALUES(?,?,?, 'pending', 0, ?, ?, ?, ?, ?)`)
-            .run(id, type, JSON.stringify(payload), maxAttempts, at(runAt ?? now()), idempotencyKey, timestamp, timestamp);
+        try {
+            stmt(`INSERT INTO outbox_jobs(id, type, payload, status, attempts, max_attempts, next_run_at, idempotency_key, payload_fingerprint, created_at, updated_at)
+                VALUES(?,?,?, 'pending', 0, ?, ?, ?, ?, ?, ?)`)
+                .run(id, type, JSON.stringify(payload), maxAttempts, at(runAt ?? now()), idempotencyKey, fingerprint, timestamp, timestamp);
+        } catch (error) {
+            // سباق بين عمليتين بنفس المفتاح: القيد الفريد يحسم، ثم نطابق البصمة.
+            if (idempotencyKey && String(error?.message || '').includes('UNIQUE')) {
+                const existing = stmt('SELECT * FROM outbox_jobs WHERE idempotency_key = ?').get(idempotencyKey);
+                if (existing) return conflict(existing);
+            }
+            throw error;
+        }
         db.audit({ actor, action: 'outbox.enqueue', detail: `${type} • ${id}` });
         return { job: get(id), duplicate: false };
     }
@@ -55,6 +91,7 @@ export function createOutbox({ db, now = () => Date.now(), logger = console } = 
             lastError: row.last_error || null,
             result: parseJson(row.result, null),
             idempotencyKey: row.idempotency_key || null,
+            payloadFingerprint: row.payload_fingerprint || null,
             createdAt: row.created_at,
             updatedAt: row.updated_at,
             completedAt: row.completed_at || null

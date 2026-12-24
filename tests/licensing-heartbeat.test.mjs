@@ -50,5 +50,14 @@ test('heartbeat v1: grace يسمح بالكتابة، وانتهاء المهل�
         const write = await expired.call('POST', '/api/commit', { idempotencyKey: 'expired-write', ops: [{ type: 'set', store: 'branches', id: 'b1', payload: { name: 'x' } }] });
         assert.equal(write.status, 403);
         assert.equal(write.body.error, 'LICENSE_INACTIVE');
+        const batch = await expired.call('POST', '/api/v1/categories', { name: 'x', active: true, idempotencyKey: 'expired-cat' });
+        assert.equal(batch.status, 403);
+        const imported = await expired.call('POST', '/api/import/apply', {});
+        assert.equal(imported.status, 403);
+        assert.equal(imported.body.error, 'LICENSE_INACTIVE', 'لا يوجد مسار استيراد يتجاوز الترخيص');
+        const read = await expired.call('GET', '/api/v1/categories');
+        assert.equal(read.status, 200, 'القراءة تبقى متاحة');
+        const backup = await expired.call('POST', '/api/backup', { encrypt: false });
+        assert.equal(backup.status, 200, 'النسخ الاحتياطي المحلي يبقى متاحاً');
     } finally { await expired.stop(); }
 });

@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS outbox_jobs (
     last_error TEXT,
     result TEXT,
     idempotency_key TEXT UNIQUE,
+    payload_fingerprint TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     completed_at TEXT

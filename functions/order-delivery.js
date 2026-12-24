@@ -4,16 +4,24 @@
 // ============================================================
 import { onRequest } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
-import { createOrderDeliveryService, verifyDeliveryRequest } from './order-delivery-core.js';
+import { createOrderDeliveryService, verifyDeliveryRequest, decodeDeliveryCursor } from './order-delivery-core.js';
+import { FieldPath } from 'firebase-admin/firestore';
 
 export function createOrderDeliveryHandler({ db, getSecret, secrets = [] }) {
     const repo = {
         async listPending({ tenantId, cursor, limit }) {
+            // ترتيب مركّب: createdAtIso ثم معرّف المستند — يمنع فقد/تكرار
+            // الطلبات التي تحمل نفس الطابع الزمني بين الصفحات.
             let query = db.collection('tenants').doc(tenantId).collection('orders')
                 .where('deliveryStatus', '==', 'pending_delivery')
                 .orderBy('createdAtIso', 'asc')
+                .orderBy(FieldPath.documentId(), 'asc')
                 .limit(limit);
-            if (cursor) query = query.startAfter(String(cursor));
+            if (cursor) {
+                const parsed = decodeDeliveryCursor(cursor);
+                if (parsed.createdAtIso && parsed.id) query = query.startAfter(parsed.createdAtIso, parsed.id);
+                else if (parsed.createdAtIso) query = query.startAfter(parsed.createdAtIso);
+            }
             const snapshot = await query.get();
             return snapshot.docs.map(doc => ({ cloudId: doc.id, ...doc.data() }));
         },

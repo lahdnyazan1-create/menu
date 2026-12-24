@@ -523,19 +523,25 @@ async function loadDevices(ctx, root) {
         const canManage = ctx.app.can('devices.manage');
         const devices = data.devices || [];
         const active = devices.filter(device => device.status === 'active');
+        const licenseState = data.license?.state || 'غير معروف';
+        const licenseLabel = { active: 'فعّال', grace: 'فترة سماح', expired: 'منتهٍ', revoked: 'ملغى', suspended: 'موقوف' }[licenseState] || licenseState;
+        const registration = data.registration
+            ? `${data.registration.status === 'revoked' ? 'مسجّل وملغى' : 'مسجّل'}${data.registration.lastCheckAt ? ' • ' + formatDate(data.registration.lastCheckAt) : ''}`
+            : 'غير مسجّل سحابياً';
         const columns = [
             {
                 label: 'الجهاز',
                 render: device => `<div class="row" style="gap:8px"><b>${esc(device.name)}</b>
                     ${device.id === data.currentId ? badge('هذا الجهاز', 'accent', 'circle-dot') : ''}
                     ${device.platform ? `<span class="small muted">${esc(device.platform)}</span>` : ''}</div>
-                    <div class="small muted mono">${esc(device.id)}</div>`
+                    <div class="small muted mono">${esc(device.id)}</div>
+                    <div class="small muted">المطعم: <span class="mono">${esc(data.tenantId || '—')}</span></div>`
             },
             {
                 label: 'الحالة', width: '110px',
                 render: device => device.status === 'active'
                     ? badge('فعّال', 'ok', 'circle-check')
-                    : badge('ملغى', 'danger', 'ban')
+                    : `${badge('ملغى', 'danger', 'ban')}${device.revokedReason ? `<div class="small muted">${esc(device.revokedReason)}</div>` : ''}${device.revokedAt ? `<div class="small muted">${esc(formatDate(device.revokedAt))}</div>` : ''}`
             },
             {
                 label: 'إصدار التطبيق', width: '120px',
@@ -548,7 +554,7 @@ async function loadDevices(ctx, root) {
             },
             {
                 label: 'المفتاح', width: '90px',
-                render: device => device.keyHint ? `<span class="mono">••••${esc(device.keyHint)}</span>` : '—'
+                render: device => device.keyHint ? `<span class="mono">••••${esc(device.keyHint)}</span><div class="small muted">إصدار ${num(device.keyEpoch || 1)}</div>` : '—'
             },
             {
                 label: 'إجراء', width: '110px',
@@ -569,6 +575,7 @@ async function loadDevices(ctx, root) {
                 <div>
                     <b>${esc(limitText)}</b>
                     <div class="small muted">${num(devices.length - active.length)} جهاز ملغى • يُسجَّل آخر اتصال تلقائياً</div>
+                    <div class="small muted">المطعم: <span class="mono">${esc(data.tenantId || '—')}</span> • الترخيص: <b>${esc(licenseLabel)}</b> • التسجيل: ${esc(registration)}</div>
                 </div>
                 <div class="row" style="gap:6px">
                     ${button({ label: 'تحديث', act: 'devices-refresh', tone: 'ghost', icon: 'rotate' })}
@@ -577,7 +584,8 @@ async function loadDevices(ctx, root) {
                 </div>
             </div>
             ${table({ columns, rows: devices, emptyText: 'لا توجد أجهزة مسجّلة' })}
-            <div class="notice mt-16">مفتاح الجهاز يُعرض مرة واحدة فقط عند الإنشاء أو التدوير. لا تُرسل المفاتيح عبر البريد أو الدردشة — أدخلها على الجهاز مباشرة.</div>`;
+            <div class="notice mt-16">مفتاح الجهاز يُعرض مرة واحدة فقط عند الإنشاء أو التدوير. لا تُرسل المفاتيح عبر البريد أو الدردشة — أدخلها على الجهاز مباشرة. حالة الترخيص والتسجيل تُعرض للقراءة فقط، ولا يمكن تعديل الترخيص من هنا.</div>
+            ${Array.isArray(data.history) && data.history.length ? `<details class="mt-16"><summary>سجل إجراءات الأجهزة (${num(data.history.length)})</summary><div class="small muted">${data.history.slice(0, 20).map(entry => `${esc(entry.at)} — ${esc(entry.action)} — ${esc(entry.detail || '')}`).join('<br>')}</div></details>` : ''}`;
     } catch (err) {
         if (!panelEl.isConnected) return;
         panelEl.innerHTML = `<div class="banner danger">

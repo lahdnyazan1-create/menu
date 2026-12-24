@@ -49,7 +49,7 @@ import { createBackupAgent } from './sync/backup-agent.mjs';
 import { createOrderDeliveryWorker } from './sync/order-delivery-worker.mjs';
 import { createLicenseAgent } from './sync/license-agent.mjs';
 import { createOutbox } from './sync/outbox.mjs';
-import { buildMonitoringPayload, monitoringSignature } from './sync/signatures.mjs';
+import { buildMonitoringPayload, monitoringSignature, checkOrderEntry } from './sync/signatures.mjs';
 import { UNITS } from '../js/ops/domain/inventory.js';
 import { stateFromDocs, diffState } from '../js/ops/connect/service-store.js';
 import { resolveRolePermissions, isTenantRole, PLATFORM_ROLES } from '../js/platform/roles.js';
@@ -480,6 +480,7 @@ export function createLocalService({
     // في الاختبارات نغلّق العامل التلقائي ونشغّل runOnce يدوياً.
     autoStartDelivery = true,
     autoStartOutbox = true,
+    autoLicenseAgent = true,
     // حدود المصادقة قابلة للضبط في الاختبارات فقط؛ القيم الافتراضية إنتاجية.
     loginWindowMs = LOGIN_WINDOW_MS,
     loginMaxAttempts = LOGIN_MAX_ATTEMPTS,
@@ -519,6 +520,13 @@ export function createLocalService({
                 const secret = process.env.LAMSA_BACKUP_UPLOAD_SECRET || null;
                 if (!endpoint || !secret) throw Object.assign(new Error('رفع النسخ غير مهيأ'), { code: 'CLOUD_BACKUP_NOT_CONFIGURED' });
                 return createBackupAgent({ db, endpoint, secret }).upload(payload?.name || null);
+            },
+            'license.register': async payload => {
+                const agent = getLicenseAgent();
+                const result = await agent.register(payload || {});
+                // بعد نجاح التسجيل نجدول تجديد اليوم فوراً (لا مهمة مكررة: المفتاح اليومي).
+                agent.enqueueDue(outbox);
+                return result;
             },
             'license.refresh': async () => getLicenseAgent().refresh(),
             'orders.delivery': async () => {
@@ -563,6 +571,7 @@ export function createLocalService({
         outbox = createOutbox({ db, logger });
         if (autoStartOutbox) {
             try { outbox.start({ handlers: outboxHandlers() }); } catch (error) { logger.warn?.('[outbox] restart failed', error?.message); }
+            if (autoLicenseAgent) { try { getLicenseAgent().schedule(outbox); } catch (error) { logger.warn?.('[license] restart failed', error?.message); } }
         }
         if (autoStartDelivery) {
             try { getDeliveryWorker().start(); } catch (error) { logger.warn?.('[orders] restart failed', error?.message); }
@@ -1048,6 +1057,30 @@ export function createLocalService({
                 return;
             }
 
+            // بوابة عامة للترخيص: عند الإلغاء/انتهاء السماح تُمنع الكتابات الجديدة،
+            // مع إبقاء الدخول والقراءة والتصدير والنسخ الاحتياطي المحلي ووكيل الترخيص.
+            const licenseBypass = url.pathname === '/api/auth/login'
+                || url.pathname === '/api/local/session'
+                || url.pathname === '/api/platform/config'
+                || url.pathname.startsWith('/api/v1/licensing')
+                || url.pathname.startsWith('/api/v1/outbox')
+                || url.pathname === '/api/backup'
+                || url.pathname.startsWith('/api/backups')
+                || url.pathname.startsWith('/api/v1/backups');
+            if (!['GET', 'HEAD'].includes(req.method) && !licenseBypass) {
+                const gate = entitlements();
+                if (gate && (gate.ent.status === 'suspended' || !gate.ent.writable)) {
+                    if (gate.ent.status === 'suspended') {
+                        forbidden(res, 'TENANT_INACTIVE', 'المطعم موقوف من المنصة — الكتابة متوقفة');
+                    } else {
+                        forbidden(res, 'LICENSE_INACTIVE', 'الترخيص غير فعّال — الكتابة متوقفة والقراءة والنسخ متاحة', {
+                            license: gate.ent.license?.state
+                        });
+                    }
+                    return;
+                }
+            }
+
             // ---- تسجيل الدخول ----
             if (route === 'POST /api/auth/login') {
                 const body = await readBody(req);
@@ -1483,6 +1516,30 @@ export function createLocalService({
                     const payload = JSON.stringify(order);
                     if (Buffer.byteLength(payload, 'utf8') > 64 * 1024) {
                         json(res, 413, { ok: false, error: 'ORDER_TOO_LARGE', message: 'حجم الطلب كبير' });
+                        return;
+                    }
+                    // التوقيع إلزامي حتى على مسار الاستقبال المباشر: لا كتابة SQLite
+                    // لطلب سحابي قبل التحقق من الهوية والحمولة والوقت.
+                    const deliverySecret = process.env.LAMSA_DELIVERY_SECRET || null;
+                    if (!deliverySecret) {
+                        json(res, 503, { ok: false, error: 'DELIVERY_SECRET_MISSING', message: 'سر تسليم الطلبات غير مهيأ' });
+                        return;
+                    }
+                    const verdict = checkOrderEntry({
+                        entry: {
+                            cloudId,
+                            tenantId: body.tenantId || tenantId,
+                            order,
+                            signature: body.signature,
+                            signatureVersion: body.signatureVersion,
+                            signedAt: body.signedAt
+                        },
+                        tenantId,
+                        secret: deliverySecret
+                    });
+                    if (!verdict.ok) {
+                        const status = ['TENANT_MISMATCH', 'BAD_ORDER_SIGNATURE', 'MISSING_ORDER_SIGNATURE', 'UNSUPPORTED_SIGNATURE_VERSION', 'EXPIRED_ORDER_SIGNATURE'].includes(verdict.error) ? 403 : 400;
+                        json(res, status, { ok: false, error: verdict.error, message: 'توقيع الطلب غير صالح أو منتهٍ' });
                         return;
                     }
                     const existing = db.raw.prepare('SELECT * FROM online_order_inbox WHERE cloud_id = ?').get(cloudId);
@@ -3106,10 +3163,25 @@ export function createLocalService({
                 const limit = limitFor('devices');
                 const devices = db.listDevices({ includeRevoked: true });
                 const activeCount = devices.filter(item => item.status === 'active').length;
+                let cloud = null;
+                try { cloud = JSON.parse(db.raw.prepare('SELECT value FROM meta WHERE key = ?').get('license_cloud')?.value || 'null'); } catch { cloud = null; }
+                const license = entitlements()?.ent?.license || null;
+                const history = db.listAudit({ limit: 200 }).filter(entry => String(entry.action || '').startsWith('device.'));
                 json(res, 200, {
                     ok: true,
+                    tenantId,
                     devices,
                     currentId: device.id,
+                    installationId: db.installationId(),
+                    registration: cloud ? {
+                        installationId: cloud.installationId || db.installationId(),
+                        status: cloud.revoked === true ? 'revoked' : 'active',
+                        registeredAt: cloud.device?.registeredAt || cloud.at || null,
+                        lastCheckAt: cloud.at || null,
+                        writeAllowed: cloud.writeAllowed !== false
+                    } : null,
+                    license,
+                    history,
                     limit,
                     activeCount,
                     remaining: limit === null ? null : Math.max(0, limit - activeCount)
@@ -3501,6 +3573,7 @@ export function createLocalService({
                 }
                 if (autoStartOutbox) {
                     try { outbox.start({ handlers: outboxHandlers() }); } catch (error) { logger.warn?.('[outbox] worker start failed', error?.message); }
+                    if (autoLicenseAgent) { try { getLicenseAgent().schedule(outbox); } catch (error) { logger.warn?.('[license] worker start failed', error?.message); } }
                 }
                 resolve({ port: address.port, host: address.address, protocol, secure: Boolean(tls) });
             });
