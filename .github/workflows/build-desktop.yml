@@ -1,0 +1,73 @@
+name: Build desktop (Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-desktop.yml'
+      - 'desktop/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'ops/icons/icon.ico'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-desktop
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      - name: Package Windows app
+        run: npm run desktop:pack:win
+
+      - name: Smoke test packaged app
+        shell: pwsh
+        run: |
+          $exe = "dist/Lamsa Local-win32-x64/Lamsa Local.exe"
+          $process = Start-Process -FilePath $exe -ArgumentList "--smoke" -PassThru -Wait
+          $log = Join-Path $env:LOCALAPPDATA "Lamsa Desktop/data/desktop.log"
+          if (Test-Path $log) { Get-Content $log -Tail 40 }
+          if ($process.ExitCode -ne 0) { throw "فشل اختبار التطبيق الحزمة (exit $($process.ExitCode))" }
+
+      - name: Zip portable app
+        shell: pwsh
+        run: |
+          if (!(Test-Path "dist/Lamsa Local-win32-x64/Lamsa Local.exe")) {
+            throw "لم يُبنَ الملف التنفيذي"
+          }
+          Compress-Archive -Path "dist/Lamsa Local-win32-x64/*" -DestinationPath "dist/Lamsa-Local-win-x64.zip" -Force
+          Get-Item "dist/Lamsa-Local-win-x64.zip" | Select-Object Name, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lamsa-Local-win-x64
+          path: dist/Lamsa-Local-win-x64.zip
+          retention-days: 30
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view desktop-v1.0.0 --repo "${{ github.repository }}" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create desktop-v1.0.0 --repo "${{ github.repository }}" --title "Lamsa Desktop v1.0.0" --notes "تطبيق سطح مكتب بقاعدة بيانات SQLite محلية — بدون حساب أو اشتراك. حمّل الملف، فك الضغط، وشغّل Lamsa Local.exe."
+          }
+          gh release upload desktop-v1.0.0 "dist/Lamsa-Local-win-x64.zip" --repo "${{ github.repository }}" --clobber

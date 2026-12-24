@@ -270,3 +270,16 @@ test('أمان: إعداد غير موقّع لا يُطبَّق حتى مع م�
         assert.equal(response.body.error, 'BAD_SIGNATURE');
     } finally { await t.stop(); }
 });
+
+test('تشغيل الخدمة من سطر الأوامر يعمل على Windows (حارس isMain بمسارات النظام)', () => {
+    const serverPath = path.join(root, 'platform-service', 'server.mjs');
+    const source = readFileSync(serverPath, 'utf8');
+    const guard = source.split('\n').find(line => line.startsWith('const isMain'));
+    assert.ok(guard, 'يجب وجود حارس isMain');
+    assert.match(guard, /fileURLToPath\(import\.meta\.url\)/);
+    assert.doesNotMatch(guard, /\.pathname/);
+
+    const result = spawnSync(process.execPath, [serverPath], { encoding: 'utf8' });
+    assert.equal(result.status, 1, 'بدون --tenant يجب أن تنتهي الخدمة بالخطأ');
+    assert.match(result.stderr, /--tenant/);
+});

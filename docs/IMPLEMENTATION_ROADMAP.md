@@ -1,0 +1,154 @@
+# Lamsa — خطة التنفيذ المرحلية (Implementation Roadmap)
+
+> **حالة المستند:** خطة للموافقة فقط. **لا كود منفذ.**
+> الترتيب إلزامي: كل مرحلة تفترض إنجاز ما قبلها. لا يُبدأ أي بند قبل
+> موافقة المالك الصريحة على هذا المستند.
+
+---
+
+## 0. المبادئ
+
+1. التبني التدريجي، لا إعادة كتابة.
+2. إعادة استخدام كل ما يعمل (Auth، Ed25519، Ops log، Domain modules).
+3. لا كسر لروابط المطاعم أو الأجهزة المثبتة.
+4. كل مرحلة قابلة للتراجع ولها اختبار قبول.
+5. لا إنتاج قبل staging + Backup + Rollback plan.
+6. لا تعديل على `docs/CURRENT_STATE.md` قبل المراجعة.
+
+---
+
+## M0 — تثبيت الأساس وتقليل الانحراف (Foundation)
+
+**الهدف:** تثبيت الحالة الحالية، إزالة الالتباس، وبناء قنوات الإصدار.
+
+| # | المهمة | الملفات | الاعتماديات | المخاطر | الاختبار | القبول | Rollback |
+|---|---|---|---|---|---|---|---|
+| M0.1 | إصدار APIs `/api/v1` بالتوازي مع القديمة (Alias) | `platform-service/server.mjs`, `platform-service/routes/*` (جديد) | — | كسر عملاء | `tests/local-service.test.mjs` + جديد | القديم والجديد يعملان | حذف Alias |
+| M0.2 | إصلاح زر Backup/Restore ليستدعي `/api/backup|restore` | `js/ops/ui/views/settings.js`, `js/ops/ui/actions.js` | M0.1 | فقدان بيانات | اختبار E2E + يدوي | زر ينشئ SQLite حقيقياً | إرجاع الواجهة |
+| M0.3 | Checksum + `integrity_check` للنسخ | `platform-service/db.mjs` | M0.2 | فشل على ملفات قديمة | اختبار ملف تالف | رفض ملف تالف | تعطيل الفحص |
+| M0.4 | `/api/state` Pagination | `db.mjs`, `server.mjs` | M0.1 | عملاء لا يتعاملون مع `next` | اختبار 10k وثيقة | تحميل تدريجي | حد أقصى قديم |
+| M0.5 | إزالة/تعطيل `cloud-store.js` الميت أو توثيقه | `js/ops/data/cloud-store.js`, `js/ops/boot.js` | — | مسار مزدوج | `npm run check` | لا كود ميت غير موثق | إرجاع الملف |
+| M0.6 | Installation ID في SQLite meta | `platform-service/db.mjs` | — | Conflict مع meta | اختبار ترحيل | ID ثابت | حذف المفتاح |
+| M0.7 | `npm run pwa:build` بعد أي تعديل UI | `ops/sw.js` | M0.2 | فشل PWA test | `npm run pwa:check` | 61 أصل/الهاش | إعادة بناء |
+
+**مخرج M0:** لا تغيير سلوكي ملحوظ، لكن النسخ/الاستعادة صحيحة والـ API مؤصّل.
+
+---
+
+## M1 — Domain Authority المحلي (Local Authoritative)
+
+**الهدف:** نقل الحساب إلى السيرفر المحلي بدل المتصفح.
+
+| # | المهمة | الملفات | الاعتماديات | المخاطر | الاختبار | القبول | Rollback |
+|---|---|---|---|---|---|---|---|
+| M1.1 | `POST /api/v1/sales` يحسب الإجمالي/الخصم/الضريبة/الولاء | `platform-service/domain/sales.mjs` (جديد)، `db.mjs` | M0.1 | اختلاف تقريب | اختبار حالات ضريبة | نفس نتائج `opsCommitSale` | استخدام `/api/commit` |
+| M1.2 | `POST /api/v1/sales/{id}/refund` | `domain/sales.mjs` | M1.1 | استرداد مزدوج | اختبار Idempotency | لا استرداد > المدفوع | تعطيل المسار |
+| M1.3 | Cash Sessions + Z-report | `domain/cash.mjs` | M1.1 | فروقات درج | اختبار ورديتين | تقرير مطابق | إرجاع الحقل |
+| M1.4 | Inventory Movements + Balances | `domain/inventory.mjs` | M1.1 | رصيد سالب | اختبار جرد/هدر | رصيد دقيق | تعطيل التحقق |
+| M1.5 | Purchasing/Receive | `domain/purchasing.mjs` | M1.4 | مخزون مزدوج | اختبار استلام جزئي | GRN صحيح | — |
+| M1.6 | Recipes + Costing | `domain/recipes.mjs` | M1.4 | تكلفة قديمة | اختبار تعديل سعر | Cost snapshot | — |
+| M1.7 | Accounting Journal متوازن | `domain/accounting.mjs` | M1.1–M1.6 | قيد غير متوازن | اختبار مجموع=0 | رفض غير المتوازن | — |
+| M1.8 | VAT Settlement + Fiscal Periods | `domain/vat.mjs` | M1.7 | فترة مفتوحة | اختبار إغلاق | تقرير ضريبي | إعادة فتح بصلاحية |
+| M1.9 | تحويل `service-store` لاستخدام v1 | `js/ops/connect/service-store.js`, `local-transport.js` | M1.1 | ازدواج طلبات | E2E كامل | كل الشاشات تعمل | flag للقديم |
+| M1.10 | تعطيل `js/ops/**` كحساب مصدر | `js/ops/data/*`, `views/*` | M1.9 | شاشات تعتمد عليه | `npm test` | لا كتابة تشغيلية من المتصفح | إرجاع الحساب |
+| M1.11 | ترحيل بيانات `docs` إلى جداول | `platform-service/migrations/*` | M1.7 | فقدان/تعارض | Migration + Rollback | عدد السجلات مطابق | Backup قبل الترحيل |
+
+**ملاحظة:** M1 هو أكبر عمل. يجب تقسيمه إلى PRs صغيرة، كل واحد مع Migration
+اختبارية ونسخة احتياطية إلزامية.
+
+---
+
+## M2 — القنوات السحابية (Publishing / Orders / Licensing)
+
+| # | المهمة | الملفات | الاعتماديات | المخاطر | الاختبار | القبول | Rollback |
+|---|---|---|---|---|---|---|---|
+| M2.1 | `menu_versions` + `published_state` سحابياً | `functions/publishing.js` (جديد), `firestore.rules` | M1.11 | تسريب حقول | اختبار Schema | Public بلا تكلفة/مخزون | حذف Collection |
+| M2.2 | `POST /api/v1/publishing/menu` + Sync Agent محلي | `platform-service/sync/agent.mjs` (جديد), `js/platform/sync.js` | M2.1 | فشل صامت | اختبار Hash/تكرار | Publish Idempotent | إيقاف Agent |
+| M2.3 | Public Menu يقرأ المنشور لا الحي | `r/index.html`, `r/app.js` | M2.2 | رابط قديم | E2E نشر | يعرض Published فقط | إرجاع القراءة الحية |
+| M2.4 | `POST /api/v1/orders/{slug}` سحابياً | `functions/orders.js` (جديد) | M2.2 | أسعار مزيفة | اختبار Total | يعيد الحساب | تعطيل Endpoint |
+| M2.5 | Order Inbox محلي + ACK بعد Commit | `sync/inbox.mjs`, `db.mjs` | M2.4, M1.1 | طلب مكرر | اختبار ACK ضائع | لا تكرار | مسح Inbox |
+| M2.6 | Realtime/SSE لإشعار الطلبات | `platform-service/events.mjs` | M2.5 | حمل | اختبار اتصال | إشعار فوري | Polling |
+| M2.7 | Heartbeat + License Refresh + Installation | `sync/heartbeat.mjs`, `config.mjs` | M0.6 | Clock skew | اختبار Grace | Grace ثم Read-only | تعطيل Heartbeat |
+| M2.8 | Device registration/revocation | `server.mjs`, `functions/` | M2.7 | قفل مستخدم | اختبار حد | حد مطبق | إعادة تفعيل يدوي |
+
+---
+
+## M3 — الأمان والنسخ والمراقبة
+
+| # | المهمة | الملفات | الاعتماديات | المخاطر | الاختبار | القبول | Rollback |
+|---|---|---|---|---|---|---|---|
+| M3.1 | تشفير Backup (AES-256-GCM) | `platform-service/backup.mjs` | M0.3 | فقدان مفتاح | اختبار فك/خطأ | نسخة سحابية مشفرة | نسخة محلية فقط |
+| M3.2 | Retention Policy | `backup.mjs` | M3.1 | حذف خاطئ | اختبار حدود | آخر نسخة محفوظة | تعطيل التنظيف |
+| M3.3 | Restore إلى تركيب نظيف | `backup.mjs`, `provision.mjs` | M3.1 | فشل جزئي | اختبار كامل | استعادة ناجحة | رجوع للـ Snapshot |
+| M3.4 | Cloud Backup API + Storage Rules | `functions/backups.js`, `storage.rules` | M3.1 | وصول غير مصرح | اختبار Rules | مالك فقط | حذف Bucket |
+| M3.5 | Monitoring Heartbeat + Alert | `functions/monitoring.js`, `manager/` | M2.7 | PII | اختبار Payload | بلا PII | تعطيل |
+| M3.6 | تدوير مفاتيح التوقيع | `config.mjs`, `issue-config.mjs` | M2.7 | تراجع Config | اختبار مفتاحين | متوافق | إبقاء القديم |
+| M3.7 | Rate limiting دائم + Origin صارم | `server.mjs`, `auth.mjs` | — | حجب شرعي | اختبار حمل | حد مستقر | تخفيف الحد |
+| M3.8 | تدقيق `storage.rules` و`firestore.rules` | Rules | M2.1 | وصول واسع | Emulator | مبدأ الحد الأدنى | نسخة سابقة |
+
+---
+
+## M4 — التمكين والإنتاج
+
+| # | المهمة | الاعتماديات | القبول |
+|---|---|---|---|
+| M4.1 | Emulator tests للـ Rules/Callable | M2/M3 | CI أخضر |
+| M4.2 | E2E على Windows Build | M1–M3 | Smoke + Backup + Restore |
+| M4.3 | Staging Rollout لمطعم واحد | M4.2 | 7 أيام بلا P1 |
+| M4.4 | Runbooks + On-call + مراقبة | M4.3 | Docs مكتملة |
+| M4.5 | إيقاف Legacy `/api/commit` للكتابة | M4.3 | كل العملاء محدثون |
+| M4.6 | Documentation Sign-off | M4.4 | `docs/` مكتملة |
+
+---
+
+## 1. ترتيب مقترح للـ PRs
+
+1. `docs:` هذه الحزمة (10 مستندات) — **الحالي**.
+2. `fix(backup):` ربط الواجهة بـ API + checksum.
+3. `feat(api):` v1 aliases + pagination.
+4. `feat(sales):` Server-side sale.
+5. `feat(inventory):` movements/balances.
+6. `feat(accounting):` journal/VAT.
+7. `feat(publishing):` menu versions + agent.
+8. `feat(orders):` intake + inbox + ack.
+9. `feat(licensing):` installation + refresh.
+10. `feat(backup-cloud):` encryption + upload.
+11. `chore:` rules/emulator + monitoring.
+
+كل PR: ≤500 سطر تغيير منطقي إن أمكن، مع اختبار، وتحديث `TEST_REPORT.md`.
+
+---
+
+## 2. معايير Gate بين المراحل
+
+| Gate | الشرط |
+|---|---|
+| M0→M1 | 193 اختبار أخضر + Restore يعمل + لا كسر واجهة |
+| M1→M2 | كل كتابة تشغيلية عبر v1 + Migration معكوسة مختبرة |
+| M2→M3 | نشر/طلب/ترخيص E2E + لا تسريب Public |
+| M3→M4 | Backup/Restore مشفّر + Rules مختبرة |
+| M4 | Staging مستقر + موافقة المالك |
+
+---
+
+## 3. ما لا يدخل الخطة
+
+- إعادة كتابة الواجهة.
+- Microservices.
+- الاعتماد على Cloud للتشغيل.
+- حذف `/api/commit` قبل تحديث كل الأجهزة.
+- تشغيل AI/توصيات قبل استقرار الأساس.
+
+---
+
+## 4. تقدير تقريبي (لا التزام)
+
+| المرحلة | الحجم النسبي |
+|---|---|
+| M0 | صغير |
+| M1 | كبير (الأكبر) |
+| M2 | كبير |
+| M3 | متوسط |
+| M4 | متوسط تشغيلي |
+
+التقدير الزمني يجب أن يقدمه المالك/الفريق وفق الموارد؛ لا أرقام مُفبركة.

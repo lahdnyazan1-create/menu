@@ -31,6 +31,17 @@ test('service-store: بناء الحالة من مستندات السيرفر', 
     assert.deepEqual(state.items, []);
 });
 
+test('service-store: بيانات المنشأة تُحفظ كمستند وتُدمج في الحالة', () => {
+    const base = stateFromDocs([...docs, { store: 'tenant', id: 'ops', data: { name: 'مطعمي' }, version: 1 }]);
+    assert.deepEqual(base.tenant, { name: 'مطعمي' });
+    const ops = diffState(base, { ...base, tenant: { ...base.tenant, phone: '0599' } });
+    const set = ops.find(op => op.store === 'tenant');
+    assert.equal(set.type, 'set');
+    assert.equal(set.id, 'ops');
+    assert.equal(set.payload.phone, '0599');
+    assert.deepEqual(applyChanges(base, [{ store: 'tenant', id: 'ops', data: { name: 'مطعم آخر' } }]).tenant, { name: 'مطعم آخر' });
+});
+
 test('service-store: فروقات الحالة تُحوَّل لعمليات set/delete فقط', () => {
     const before = stateFromDocs(docs);
     const after = {

@@ -6,6 +6,7 @@ import { periodRange } from '../js/ops/core/dates.js';
 import { getPlan, checkLimit, subscriptionState } from '../js/ops/domain/subscription.js';
 
 import * as dashboard from '../js/ops/ui/views/dashboard.js';
+import * as menu from '../js/ops/ui/views/menu.js';
 import * as pos from '../js/ops/ui/views/pos.js';
 import * as sales from '../js/ops/ui/views/sales.js';
 import * as inventory from '../js/ops/ui/views/inventory.js';
@@ -14,12 +15,11 @@ import * as accounting from '../js/ops/ui/views/accounting.js';
 import * as drivers from '../js/ops/ui/views/drivers.js';
 import * as loyalty from '../js/ops/ui/views/loyalty.js';
 import * as branches from '../js/ops/ui/views/branches.js';
-import * as payments from '../js/ops/ui/views/payments.js';
 import * as ai from '../js/ops/ui/views/ai.js';
 import * as settings from '../js/ops/ui/views/settings.js';
 
 const VIEWS = Object.fromEntries(Object.entries({
-    dashboard, pos, sales, inventory, recipes, accounting, drivers, loyalty, branches, payments, ai, settings
+    dashboard, menu, pos, sales, inventory, recipes, accounting, drivers, loyalty, branches, ai, settings
 }).map(([key, mod]) => [key, mod.default]));
 const state = buildDemoState();
 

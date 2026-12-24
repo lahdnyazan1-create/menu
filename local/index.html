@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <meta name="theme-color" content="#121a21">
+    <title>Lamsa Local — نسخة محلية بالكامل</title>
+    <meta name="description" content="نسخة محلية كاملة من Lamsa Ops: بلا حساب، بلا اشتراك، بلا إنترنت. بياناتك على جهازك فقط.">
+    <link rel="manifest" href="/local/manifest.json">
+    <link rel="icon" href="/ops/icons/icon-192.png" sizes="192x192" type="image/png">
+    <link rel="apple-touch-icon" href="/ops/icons/apple-touch-icon.png">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Lamsa Local">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="application-name" content="Lamsa Local">
+    <link rel="stylesheet" href="/ops/vendor/cairo/cairo.css">
+    <link rel="stylesheet" href="/ops/vendor/fa/all.min.css">
+    <link rel="stylesheet" href="/ops/styles.css">
+    <script src="/ops/theme-boot.js"></script>
+</head>
+<body>
+    <div id="app">
+        <div style="min-height:100vh;display:grid;place-items:center;font-family:'Cairo',sans-serif;color:#6b7684">
+            <div style="text-align:center">
+                <div style="width:54px;height:54px;border-radius:16px;background:#121a21;color:#b08d4f;display:grid;place-items:center;margin:0 auto 12px;font-size:1.4rem">
+                    <i class="fa-solid fa-utensils"></i>
+                </div>
+                <b>جارٍ تحميل النسخة المحلية…</b>
+                <p style="font-size:0.78rem;margin-top:6px">كل البيانات تُحفظ على هذا الجهاز فقط.</p>
+            </div>
+        </div>
+    </div>
+    <div id="modal-root" class="modal-root"></div>
+    <div id="toast-root"></div>
+    <div id="receipt-root"></div>
+
+    <noscript>
+        <div style="padding:40px;text-align:center;font-family:sans-serif">
+            تحتاج إلى تفعيل JavaScript لتشغيل Lamsa Local.
+        </div>
+    </noscript>
+
+    <script type="module" src="/local/boot.js"></script>
+</body>
+</html>

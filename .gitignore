@@ -38,3 +38,8 @@ platform-service/**/backups/
 service-account*.json
 functions/.env*
 functions/platform/
+
+# Desktop build artifacts
+dist/
+release/
+desktop-build/
