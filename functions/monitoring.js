@@ -2,8 +2,8 @@ import { onRequest } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
 import { verifyMonitoringSignature, buildMonitoringPayload } from './monitoring-core.js';
 
-export function createMonitoringHandler({ db, getSecret }) {
-    return onRequest({ region: 'europe-west1', cors: false, invoker: 'public', timeoutSeconds: 30 }, async (req, res) => {
+export function createMonitoringHandler({ db, getSecret, secrets = [] }) {
+    return onRequest({ region: 'europe-west1', cors: false, invoker: 'public', timeoutSeconds: 30, secrets }, async (req, res) => {
         if (req.method !== 'POST') {
             res.status(405).json({ ok: false, error: 'METHOD_NOT_ALLOWED' });
             return;

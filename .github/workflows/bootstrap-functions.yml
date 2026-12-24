@@ -130,6 +130,7 @@ jobs:
 
       - name: Deploy Functions
         run: |
+          set -o pipefail
           status=0
           npx -y firebase-tools@16.0.1 deploy \
             --project "${{ inputs.project }}" \
