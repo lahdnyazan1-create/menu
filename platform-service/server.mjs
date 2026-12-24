@@ -208,7 +208,7 @@ function saleRequestFingerprint(body = {}) {
             size: raw?.size == null ? null : String(raw.size),
             extras: [...new Set(extras.filter(Boolean).map(String))].sort()
         };
-    });
+    }).sort((a, b) => stableStringify(a).localeCompare(stableStringify(b)));
     const payments = (Array.isArray(body.payments) ? body.payments : [])
         .map(payment => ({ method: String(payment?.method || ''), amount: Math.round(Number(payment?.amount) || 0) }))
         .sort((a, b) => `${a.method}:${a.amount}`.localeCompare(`${b.method}:${b.amount}`));
@@ -1048,11 +1048,11 @@ export function createLocalService({
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
                 const existing = (current.sales || []).find(sale => sale.saleToken === token);
                 if (existing) {
-                    if (existing.saleFingerprint && existing.saleFingerprint !== fingerprint) {
+                    if (!existing.saleFingerprint || existing.saleFingerprint !== fingerprint) {
                         json(res, 409, {
                             ok: false,
                             error: 'IDEMPOTENCY_CONFLICT',
-                            message: 'نفس مفتاح البيع استُخدم لطلب مختلف',
+                            message: 'نفس مفتاح البيع استُخدم لطلب مختلف أو غير قابل للتحقق',
                             saleId: existing.id
                         });
                         return;
@@ -1206,7 +1206,8 @@ export function createLocalService({
                 }
                 if (tokenOwner) {
                     const sameSale = tokenOwner.sale.id === saleId;
-                    const sameIntent = !tokenOwner.refund || tokenOwner.refund.fingerprint === fingerprint;
+                    const sameIntent = Boolean(tokenOwner.refund?.fingerprint)
+                        && tokenOwner.refund.fingerprint === fingerprint;
                     if (!sameSale || !sameIntent) {
                         json(res, 409, {
                             ok: false,

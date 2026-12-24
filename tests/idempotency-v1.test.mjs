@@ -39,6 +39,15 @@ test('idempotency: نفس مفتاح البيع ونفس النية يعيد ا�
         assert.equal(replay.body.sale.id, first.body.sale.id);
         assert.equal(replay.body.sale.saleFingerprint, first.body.sale.saleFingerprint);
 
+        // ترتيب السطور/الدفعات ليس تغييراً في النية
+        const reordered = await t.call('POST', '/api/v1/sales', {
+            ...saleBody('sale-idem-same'),
+            payments: [{ amount: 2000, method: 'cash' }]
+        });
+        assert.equal(reordered.status, 200);
+        assert.equal(reordered.body.duplicate, true);
+        assert.equal(reordered.body.sale.id, first.body.sale.id);
+
         const state = await t.call('GET', '/api/state?since=0');
         assert.equal(state.body.docs.filter(doc => doc.store === 'sales').length, 1);
     } finally { await t.stop(); }
