@@ -81,7 +81,7 @@ backfill/rules emulator/موافقة المالك.
 | `npm run check` | **14/14** |
 | `npm run smoke` | **18/18** |
 | `node --check` | ناجح |
-| rules emulator | ✅ CI `emulator` (run `51638029411`)؛ متخطى محلياً (لا Java) |
+| rules emulator | ✅ CI `emulator` (run `51644469208`، `8b2a734`)؛ متخطى محلياً (لا Java) |
 | Windows packaged smoke | ✅ CI run `51638016961` (commit `efa5536`) |
 | Windows Inno install | **لم يُنفّذ** |
 

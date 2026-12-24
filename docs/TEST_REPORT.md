@@ -16,7 +16,7 @@
 | `npm run smoke` | ✅ **18/18** | 13 مساراً + بيع + سجل + لا أخطاء JS |
 | `npm run pwa:check` | ✅ 62 أصلاً | آخر تحقق قبل هذه الدورة |
 | `npm run test:rules` | ⚠️ 0 ناجح / 9 تخطٍ محلياً | Java غير مثبت محلياً |
-| PR `emulator` | ✅ pass (56s) | run `51638029411` على GitHub |
+| PR `emulator` | ✅ pass (39s) | run `51644469208` على `8b2a734` |
 | `node --check` | ✅ | كل الملفات المعدلة/الجديدة |
 | Windows packaged smoke | ✅ CI `51638016961` | الحزمة فقط، **ليس** تثبيت Inno فعلي |
 

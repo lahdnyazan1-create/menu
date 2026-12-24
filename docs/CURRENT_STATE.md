@@ -108,7 +108,7 @@ signature = HMAC-SHA256(secret, message)
 - `npm run check`: **14/14**.
 - `npm run smoke`: **18/18**.
 - Windows packaged smoke: نجح في CI (run `51638016961`، commit `efa5536`)؛ **مثبّت Inno لم يُشغّل فعلياً**.
-- `firestore.rules` emulator: نجح في CI (`emulator` — run `51638333437`، commit `a20539e`)؛ لم يُشغّل محلياً لغياب Java.
+- `firestore.rules` emulator: نجح في CI (`emulator` — run `51644469208`، commit `8b2a734`)؛ لم يُشغّل محلياً لغياب Java.
 - طبقة SaaS: `platform-saas` 8/8 و`platform-console-saas` 1/1 (13 مساراً) — محلياً.
 - لا Firebase deploy، لا Billing، لا بيانات إنتاج.
 

@@ -105,7 +105,7 @@
 - [x] `npm run smoke`: **18/18**.
 - [x] `node --check` للملفات المعدلة.
 - [x] 12 مستنداً محدّثاً + تقرير نهائي عربي.
-- [~] rules emulator محلياً (Java غير متاح) — **نجح في CI** (`emulator`, run `51638333437`).
+- [~] rules emulator محلياً (Java غير متاح) — **نجح في CI** (`emulator`, run `51644469208`).
 - [ ] staging acceptance.
 
 ## J. طبقة SaaS (R11–R12)
