@@ -21,20 +21,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: google-github-actions/setup-gcloud@v2
-
-      - name: Authenticate
-        env:
-          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-        run: |
-          set -euo pipefail
-          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
-            echo "::error title=Missing secret::FIREBASE_SERVICE_ACCOUNT غير موجود"
-            exit 1
-          fi
-          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/firebase-sa.json"
-          chmod 600 "$RUNNER_TEMP/firebase-sa.json"
-          gcloud auth activate-service-account --quiet --key-file="$RUNNER_TEMP/firebase-sa.json"
-          gcloud config set project "${{ inputs.project }}" > /dev/null
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: ${{ inputs.project }}
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
 
       - name: Grant least-privilege service agent roles
         run: |
@@ -43,17 +33,18 @@ jobs:
           number=$(gcloud projects describe "$project" --format='value(projectNumber)')
           pubsub="service-${number}@gcp-sa-pubsub.iam.gserviceaccount.com"
           compute="${number}-compute@developer.gserviceaccount.com"
-          gcloud projects add-iam-policy-binding "$project" \
-            --member="serviceAccount:${pubsub}" \
-            --role="roles/iam.serviceAccountTokenCreator" --condition=None --quiet
-          gcloud projects add-iam-policy-binding "$project" \
-            --member="serviceAccount:${compute}" \
-            --role="roles/run.invoker" --condition=None --quiet
-          gcloud projects add-iam-policy-binding "$project" \
-            --member="serviceAccount:${compute}" \
-            --role="roles/eventarc.eventReceiver" --condition=None --quiet
-          echo "::notice title=IAM::مُنحت الأدوار الثلاثة بنجاح"
+          bind() {
+            role="$1"; member="$2"; err="$RUNNER_TEMP/iam.err"
+            if gcloud projects add-iam-policy-binding "$project" \
+              --member="serviceAccount:${member}" --role="$role" \
+              --condition=None --quiet 2> "$err"; then
+              echo "::notice title=IAM::$role -> $member"
+            else
+              echo "::error title=IAM failed::$role -> $member :: $(tr '\n' ' ' < "$err" | tail -c 500)"
+              exit 1
+            fi
+          }
+          bind roles/iam.serviceAccountTokenCreator "$pubsub"
+          bind roles/run.invoker "$compute"
+          bind roles/eventarc.eventReceiver "$compute"
 
-      - name: Cleanup credentials
-        if: always()
-        run: rm -f "$RUNNER_TEMP/firebase-sa.json"
