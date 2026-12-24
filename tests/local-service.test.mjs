@@ -236,7 +236,7 @@ test('service: النسخ الاحتياطي والتحقق والبصمة وا�
         assert.equal(backup.status, 200);
         assert.equal(backup.body.backup.integrity, 'ok');
         assert.match(backup.body.backup.checksum, /^[a-f0-9]{64}$/);
-        assert.equal(backup.body.backup.schemaVersion, 2);
+        assert.equal(backup.body.backup.schemaVersion, 3);
 
         const listed = await t.call('GET', '/api/backups');
         assert.equal(listed.status, 200);

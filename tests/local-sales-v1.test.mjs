@@ -208,18 +208,29 @@ test('refunds v1: السيرفر يحسب الاسترداد ويعكس القي
         const replay = await t.call('POST', '/api/v1/refunds', {
             idempotencyKey: 'refund-key-0001',
             saleId,
-            amount: 500
+            amount: 500,
+            reason: 'طلب خاطئ'
         });
         assert.equal(replay.status, 200);
         assert.equal(replay.body.duplicate, true);
 
+        // الاستردادات الجزئية المتعددة مدعومة حتى المتبقي
         const second = await t.call('POST', '/api/v1/refunds', {
             idempotencyKey: 'refund-key-0002',
             saleId,
             amount: 100
         });
-        assert.equal(second.status, 409);
-        assert.equal(second.body.error, 'ALREADY_REFUNDED');
+        assert.equal(second.status, 200);
+        assert.equal(second.body.sale.refundedTotal, 600);
+        assert.equal(second.body.totals.remaining, 1400);
+
+        const overRemaining = await t.call('POST', '/api/v1/refunds', {
+            idempotencyKey: 'refund-key-0003',
+            saleId,
+            amount: 1500
+        });
+        assert.equal(overRemaining.status, 400);
+        assert.equal(overRemaining.body.error, 'INVALID_REFUND_AMOUNT');
     } finally { await t.stop(); }
 });
 

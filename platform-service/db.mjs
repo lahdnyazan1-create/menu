@@ -10,7 +10,8 @@ import { mkdirSync, existsSync, readdirSync, statSync, copyFileSync, rmSync, rea
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
+export const STATE_MAX_PAGE = 1000;
 const APPEND_ONLY_STORES = new Set(['sales', 'journals', 'stockMoves', 'payments', 'refunds', 'auditLog', 'deliveries', 'purchaseOrders']);
 const SAFE_ID = /^[a-zA-Z0-9:_\-.]{1,120}$/;
 
@@ -109,6 +110,14 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
             revoked_reason TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_devices_status ON devices(status);
+        CREATE TABLE IF NOT EXISTS rate_limits (
+            bucket TEXT PRIMARY KEY,
+            scope TEXT NOT NULL,
+            window_start INTEGER NOT NULL,
+            count INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start);
     `);
 
     // ترقية مخطط آمنة: عمود إصدار الجلسة (لإبطال الجلسات عند تغيير كلمة المرور)
@@ -287,7 +296,7 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         if (requested != null && (!Number.isFinite(requested) || requested < 1)) {
             throw badRequest('حد الصفحة غير صالح');
         }
-        const pageSize = requested == null ? null : Math.min(requested, 5000);
+        const pageSize = requested == null ? null : Math.min(requested, STATE_MAX_PAGE);
         const rows = pageSize == null
             ? db.prepare('SELECT store, id, data, version, seq, deleted, updated_at FROM docs WHERE seq > ? ORDER BY seq ASC').all(from)
             : db.prepare('SELECT store, id, data, version, seq, deleted, updated_at FROM docs WHERE seq > ? ORDER BY seq ASC LIMIT ?').all(from, pageSize + 1);
@@ -303,8 +312,70 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
             updatedAt: row.updated_at
         }));
         const lastSeq = docs.length ? Number(docs[docs.length - 1].seq) : maxSeq;
-        const cursor = pageSize == null ? maxSeq : (Number.isFinite(lastSeq) ? lastSeq : maxSeq);
-        return { tenantId: tenant, cursor, docs, hasMore, nextCursor: hasMore ? cursor : null };
+        // لا يتراجع المؤشر أبداً حتى لو طلب العميل since أكبر من آخر seq.
+        const cursor = Math.max(from, pageSize == null ? maxSeq : (Number.isFinite(lastSeq) ? lastSeq : maxSeq));
+        return {
+            tenantId: tenant, cursor, docs, hasMore,
+            pageSize: pageSize ?? null,
+            nextCursor: hasMore ? cursor : null
+        };
+    }
+
+
+    /**
+     * عدّاد محاولات دائم ومحدود (SQLite). المفتاح مُهشّر ولا يُخزَّن
+     * بريد/عنوان IP خام. العدّاد يبقى بعد إعادة تشغيل الخدمة.
+     */
+    function hitRateLimit({ scope, identifier, windowMs, max, now = Date.now(), increment = true, maxKeys = 5000 } = {}) {
+        const window = Math.max(1, Number(windowMs) || 0);
+        const limit = Math.max(1, Math.floor(Number(max) || 0));
+        if (!scope) throw badRequest('نطاق حد المحاولات مطلوب');
+        const bucket = hashKey(`${scope}\n${String(identifier ?? '')}`);
+        const at = Number(now);
+
+        const prune = () => {
+            db.prepare('DELETE FROM rate_limits WHERE window_start < ?').run(at - Math.max(window * 2, 60 * 60 * 1000));
+            const total = Number(db.prepare('SELECT COUNT(*) AS n FROM rate_limits').get().n);
+            if (total > maxKeys) {
+                db.prepare(`DELETE FROM rate_limits WHERE bucket IN (
+                    SELECT bucket FROM rate_limits ORDER BY updated_at ASC LIMIT ?
+                )`).run(total - maxKeys);
+            }
+        };
+        if (increment) prune();
+
+        const row = db.prepare('SELECT window_start, count FROM rate_limits WHERE bucket = ?').get(bucket);
+        const sameWindow = row && at >= Number(row.window_start) && at - Number(row.window_start) < window;
+        const count = sameWindow ? Number(row.count) : 0;
+        const allowed = count < limit;
+        const nextCount = increment && allowed ? count + 1 : count;
+        const windowStart = sameWindow ? Number(row.window_start) : at;
+
+        if (increment && allowed) {
+            db.prepare(`INSERT INTO rate_limits(bucket, scope, window_start, count, updated_at)
+                VALUES(?, ?, ?, ?, ?)
+                ON CONFLICT(bucket) DO UPDATE SET
+                    scope = excluded.scope,
+                    window_start = excluded.window_start,
+                    count = excluded.count,
+                    updated_at = excluded.updated_at`)
+                .run(bucket, String(scope), windowStart, nextCount, at);
+            prune();
+        }
+        return {
+            allowed,
+            count: nextCount,
+            remaining: Math.max(0, limit - nextCount),
+            retryAfterMs: allowed ? 0 : Math.max(0, windowStart + window - at)
+        };
+    }
+
+    function resetRateLimit({ scope, identifier } = {}) {
+        db.prepare('DELETE FROM rate_limits WHERE bucket = ?').run(hashKey(`${scope}\n${String(identifier ?? '')}`));
+    }
+
+    function countRateLimits() {
+        return Number(db.prepare('SELECT COUNT(*) AS n FROM rate_limits').get().n);
     }
 
     function getDoc(store, id) {
@@ -793,6 +864,9 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         state,
         getDoc,
         applyCommit,
+        hitRateLimit,
+        resetRateLimit,
+        countRateLimits,
         pendingOps,
         markPushed,
         listAudit,

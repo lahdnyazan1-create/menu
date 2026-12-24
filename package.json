@@ -18,12 +18,15 @@
         "pwa:check": "node tools/build-pwa.mjs --check",
         "platform:cert": "node platform-service/make-cert.mjs",
         "desktop": "electron .",
-        "desktop:pack:win": "electron-packager . \"Lamsa Local\" --platform=win32 --arch=x64 --out=dist --overwrite --asar=false --icon=ops/icons/icon.ico --app-version=1.0.0 --ignore=\"^/(node_modules|functions|tests|docs|platform|r|local|tools|dist|desktop-build|\\.git|\\.github)(/|$)\" --ignore=\"\\.md$\" --ignore=\"^/(admin.html|run-tests.mjs|project_context.txt)$\""
+        "desktop:pack:win": "electron-packager . \"Lamsa Local\" --platform=win32 --arch=x64 --out=dist --overwrite --asar=false --icon=ops/icons/icon.ico --app-version=1.0.0 --ignore=\"^/(node_modules|functions|tests|docs|platform|r|local|tools|dist|desktop-build|\\.git|\\.github)(/|$)\" --ignore=\"\\.md$\" --ignore=\"^/(admin.html|run-tests.mjs|project_context.txt)$\"",
+        "test:rules": "node --test tests/rules-emulator.test.mjs"
     },
     "devDependencies": {
-        "jsdom": "^25.0.1",
+        "@electron/packager": "^20.3.1",
+        "@firebase/rules-unit-testing": "^3.0.4",
         "electron": "^45.8.2",
-        "@electron/packager": "^20.3.1"
+        "firebase": "^10.14.1",
+        "jsdom": "^25.0.1"
     },
     "main": "desktop/main.js"
 }

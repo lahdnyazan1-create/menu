@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     normalizePublicOrder, pricePublicOrder, createPublicOrderService,
-    createPublicOrderHandler, PublicOrderError
+    createPublicOrderHandler, PublicOrderError, LIVE_CATALOG_FALLBACK_UNTIL
 } from '../functions/public-orders.js';
 
 const products = [
@@ -71,14 +71,19 @@ test('public order: تحقق المدخلات والحدود', () => {
     assert.throws(() => normalizePublicOrder({ customerName: 'أحمد', location: '', items: [{ productId: 'p1', qty: 1 }] }), /الموقع/);
 });
 
-function fakeRepo({ rate = { allowed: true }, tenant = { active: true, currency: 'ILS' }, catalog = { products, source: 'published', version: 3 } } = {}) {
+function fakeRepo({
+    rate = { allowed: true },
+    tenant = { active: true, currency: 'ILS' },
+    catalog = { products, source: 'published', version: 3 },
+    settings = { vatRate: 0, taxMode: 'inclusive' }
+} = {}) {
     const orders = new Map();
     const calls = { created: 0, rate: 0 };
     return {
         orders, calls,
         async consumeRateLimit() { calls.rate += 1; return rate; },
         async getTenant() { return tenant; },
-        async getSettings() { return { vatRate: 0, taxMode: 'inclusive' }; },
+        async getSettings() { return settings; },
         async getPublishedCatalog() { return catalog; },
         async getOrder(slug, id) { return orders.get(id) || null; },
         async createOrderIfAbsent(slug, id, record) {
@@ -153,4 +158,61 @@ test('public order: غلاف HTTP يرجع الإجمالي المحسوب لا 
     assert.equal(sent[0].payload.total, 51);
     assert.equal(sent[0].payload.totalMinor, 5100);
     assert.equal(sent[0].payload.duplicate, false);
+});
+
+
+test('public catalog: مفقود/غير منشور/قديم/موقوف لا يتحول بصمت إلى الحي', async () => {
+    const submit = (catalog, settings = { vatRate: 0 }, now = () => new Date()) => createPublicOrderService({
+        repo: fakeRepo({ catalog, settings }), now, logger: silent
+    }).submit({
+        slug: 'demo-restaurant',
+        body: { idempotencyKey: 'catalog-key-0001', order: order([{ productId: 'p1', qty: 1 }]) }
+    });
+
+    await assert.rejects(() => submit(null), error => error.code === 'MENU_UNAVAILABLE');
+    await assert.rejects(() => submit({ products, source: 'published', status: 'draft' }), error => error.code === 'CATALOG_NOT_PUBLISHED');
+    await assert.rejects(() => submit({ products, source: 'published', stale: true }), error => error.code === 'CATALOG_STALE');
+    await assert.rejects(() => submit({ products, source: 'published', active: false }), error => error.code === 'CATALOG_INACTIVE');
+});
+
+test('public catalog: البديل الحي مؤقت ومُسجَّل، وبعد السقف يلزم تفعيل صريح', async () => {
+    const live = { products, source: 'live_fallback', version: null };
+    const before = await createPublicOrderService({
+        repo: fakeRepo({ catalog: live }), logger: silent
+    }).submit({
+        slug: 'demo-restaurant',
+        body: { idempotencyKey: 'catalog-live-0001', order: order([{ productId: 'p1', qty: 1 }]) }
+    });
+    assert.equal(before.order.catalogSource, 'live_fallback');
+    assert.equal(before.order.catalogVersion, null);
+
+    const future = () => new Date(LIVE_CATALOG_FALLBACK_UNTIL + 1000);
+    await assert.rejects(
+        () => createPublicOrderService({
+            repo: fakeRepo({ catalog: live }), now: future, logger: silent
+        }).submit({
+            slug: 'demo-restaurant',
+            body: { idempotencyKey: 'catalog-live-0002', order: order([{ productId: 'p1', qty: 1 }]) }
+        }),
+        error => error.code === 'CATALOG_NOT_PUBLISHED'
+    );
+
+    const explicit = await createPublicOrderService({
+        repo: fakeRepo({ catalog: live, settings: { vatRate: 0, publicMenu: { allowLiveCatalogFallback: true } } }),
+        now: future,
+        logger: silent
+    }).submit({
+        slug: 'demo-restaurant',
+        body: { idempotencyKey: 'catalog-live-0003', order: order([{ productId: 'p1', qty: 1 }]) }
+    });
+    assert.equal(explicit.order.catalogSource, 'live_fallback');
+
+    const published = await createPublicOrderService({
+        repo: fakeRepo({ catalog: { products, source: 'published', version: 7 } }), logger: silent
+    }).submit({
+        slug: 'demo-restaurant',
+        body: { idempotencyKey: 'catalog-live-0004', order: order([{ productId: 'p1', qty: 1 }]) }
+    });
+    assert.equal(published.order.catalogSource, 'published');
+    assert.equal(published.order.catalogVersion, 7);
 });

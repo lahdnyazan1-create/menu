@@ -207,6 +207,29 @@ export function hashRateKey(slug, ip) {
  * repo: getTenant, getSettings, getPublishedCatalog, getOrder,
  *       createOrderIfAbsent, consumeRateLimit
  */
+// سقف زمني للتوافق: بعد هذا التاريخ لا يُسمح بالكتالوج الحيّ إلا بتفعيل صريح.
+export const LIVE_CATALOG_FALLBACK_UNTIL = Date.parse('2027-03-31T00:00:00Z');
+
+function catalogState(catalog) {
+    if (!catalog || typeof catalog !== 'object') {
+        return { source: 'missing', version: null, products: [], usable: false };
+    }
+    const source = String(catalog.source || (catalog.products?.length ? 'published' : 'missing'));
+    const version = catalog.version ?? catalog.versionNo ?? null;
+    if (catalog.active === false) {
+        return { source: 'inactive', version, products: [], usable: false };
+    }
+    if (catalog.unpublished === true || ['draft', 'archived', 'unpublished'].includes(String(catalog.status || ''))) {
+        return { source: 'unpublished', version, products: [], usable: false };
+    }
+    if (catalog.stale === true || catalog.status === 'stale') {
+        return { source: 'stale', version, products: [], usable: false };
+    }
+    const products = Array.isArray(catalog.products) ? catalog.products : [];
+    if (!products.length) return { source, version, products: [], usable: false };
+    return { source, version, products, usable: true };
+}
+
 export function createPublicOrderService({ repo, now = () => new Date(), logger = console } = {}) {
     if (!repo) throw new Error('repo مطلوب');
 
@@ -227,11 +250,33 @@ export function createPublicOrderService({ repo, now = () => new Date(), logger 
         if (!tenant) throw new PublicOrderError('TENANT_NOT_FOUND', 'المطعم غير موجود', 404);
         if (tenant.active === false) throw new PublicOrderError('TENANT_INACTIVE', 'المطعم غير متاح حالياً', 409);
 
-        const catalog = await repo.getPublishedCatalog(tenantId);
-        if (!catalog || !Array.isArray(catalog.products) || !catalog.products.length) {
+        const settings = (await repo.getSettings(tenantId)) || {};
+        const catalog = catalogState(await repo.getPublishedCatalog(tenantId));
+
+        if (catalog.source === 'live_fallback') {
+            // توافق مؤقت فقط: بعد السقف الزمني يلزم نشر كتالوج صريح.
+            const publicMenu = settings.publicMenu || {};
+            const explicit = publicMenu.allowLiveCatalogFallback;
+            const expired = now().getTime() > LIVE_CATALOG_FALLBACK_UNTIL;
+            if (explicit === false || (expired && explicit !== true)) {
+                throw new PublicOrderError('CATALOG_NOT_PUBLISHED', 'لم يُنشر كتالوج المنيو بعد', 409);
+            }
+            if (!catalog.usable) {
+                throw new PublicOrderError('MENU_UNAVAILABLE', 'المنيو غير متاح حالياً', 409);
+            }
+            logger.warn?.('[publicOrder] live catalog fallback', tenantId);
+        } else if (catalog.source === 'stale') {
+            throw new PublicOrderError('CATALOG_STALE', 'نسخة المنيو المنشورة قديمة — يلزم إعادة نشر', 409);
+        } else if (!catalog.usable) {
+            if (catalog.source === 'unpublished') {
+                throw new PublicOrderError('CATALOG_NOT_PUBLISHED', 'المنيو غير منشور', 409);
+            }
+            if (catalog.source === 'inactive') {
+                throw new PublicOrderError('CATALOG_INACTIVE', 'المنيو موقوف', 409);
+            }
             throw new PublicOrderError('MENU_UNAVAILABLE', 'المنيو غير متاح حالياً', 409);
         }
-        const settings = (await repo.getSettings(tenantId)) || {};
+
         const order = normalizePublicOrder(body.order || body);
         const priced = pricePublicOrder(order, {
             products: catalog.products,
@@ -248,8 +293,8 @@ export function createPublicOrderService({ repo, now = () => new Date(), logger 
             orderNumber: `PUB-${orderId.slice(-8).toUpperCase()}`,
             status: 'pending',
             source: 'public_menu',
-            catalogSource: catalog.source || 'live_fallback',
-            catalogVersion: catalog.version || null,
+            catalogSource: catalog.source,
+            catalogVersion: catalog.version,
             customer: order.customer,
             orderType: order.orderType,
             notes: order.notes,
@@ -307,6 +352,8 @@ export function createPublicOrderHandler({ service, logger = console } = {}) {
                 total: result.order.total,
                 totalMinor: result.order.totalMinor,
                 currency: result.order.currency,
+                catalogSource: result.order.catalogSource,
+                catalogVersion: result.order.catalogVersion,
                 items: result.order.items.map(item => ({
                     name: item.name,
                     qty: item.qty,

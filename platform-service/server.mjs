@@ -21,7 +21,7 @@ import crypto from 'node:crypto';
 import { readFileSync, existsSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { networkInterfaces } from 'node:os';
-import { openTenantDatabase, SCHEMA_VERSION } from './db.mjs';
+import { openTenantDatabase, SCHEMA_VERSION, STATE_MAX_PAGE } from './db.mjs';
 import { hashPassword, verifyPassword, issueToken, verifyToken } from './auth.mjs';
 import { verifyTenantConfig, resolveLocalEntitlements, canWriteStore } from './config.mjs';
 import { accessForOperation } from '../js/platform/access-map.js';
@@ -179,6 +179,73 @@ function moneyMinor(value) {
 }
 
 const PAYMENT_METHODS = new Set(['cash', 'card', 'transfer', 'wallet', 'loyalty', 'gift_card']);
+
+/** JSON قانوني (مفاتيح مرتبة) لبصمة الطلب — لا يعتمد على ترتيب الحقول */
+function stableStringify(value) {
+    if (value === null || typeof value !== 'object') return JSON.stringify(value);
+    if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`;
+}
+
+function sha256(text) {
+    return crypto.createHash('sha256').update(text).digest('hex');
+}
+
+function saleIdForToken(token) {
+    return `sale_${sha256(`sale:${token}`).slice(0, 24)}`;
+}
+
+/** بصمة نية البيع: الأسعار التي يرسلها العميل لا تدخل البصمة ولا التسعير */
+function saleRequestFingerprint(body = {}) {
+    const rawLines = Array.isArray(body.lines) ? body.lines : [];
+    const lines = rawLines.map(raw => {
+        const extras = Array.isArray(raw?.extras)
+            ? raw.extras
+            : (Array.isArray(raw?.modifiers) ? raw.modifiers.map(modifier => (typeof modifier === 'string' ? modifier : modifier?.name)) : []);
+        return {
+            productId: String(raw?.productId || ''),
+            qty: Number(raw?.qty) || 0,
+            size: raw?.size == null ? null : String(raw.size),
+            extras: [...new Set(extras.filter(Boolean).map(String))].sort()
+        };
+    });
+    const payments = (Array.isArray(body.payments) ? body.payments : [])
+        .map(payment => ({ method: String(payment?.method || ''), amount: Math.round(Number(payment?.amount) || 0) }))
+        .sort((a, b) => `${a.method}:${a.amount}`.localeCompare(`${b.method}:${b.amount}`));
+    return sha256(stableStringify({
+        branchId: body.branchId == null ? null : String(body.branchId),
+        channel: body.channel || 'dine_in',
+        lines,
+        payments,
+        orderDiscountMinor: Number(body.orderDiscountMinor) || 0,
+        orderDiscountPct: Number(body.orderDiscountPct) || 0,
+        couponCode: body.couponCode ? String(body.couponCode) : null,
+        table: body.table ? String(body.table) : null,
+        customerName: body.customerName ? String(body.customerName) : null,
+        customerPhone: body.customerPhone ? String(body.customerPhone) : null,
+        notes: body.notes ? String(body.notes) : '',
+        allowCredit: body.allowCredit === true
+    }));
+}
+
+/** بصمة نية الاسترداد: المبلغ والأصناف والسبب، بلا مفتاح التكرار */
+function refundRequestFingerprint(saleId, body = {}) {
+    const items = (Array.isArray(body.items) ? body.items : [])
+        .map(item => ({
+            productId: item?.productId == null ? null : String(item.productId),
+            lineIndex: Number.isInteger(item?.lineIndex) ? item.lineIndex : null,
+            qty: Number(item?.qty) || 0,
+            size: item?.size == null ? null : String(item.size)
+        }))
+        .sort((a, b) => stableStringify(a).localeCompare(stableStringify(b)));
+    return sha256(stableStringify({
+        saleId: String(saleId || ''),
+        amount: body.amount == null ? null : Math.round(Number(body.amount)),
+        reason: String(body.reason || '').slice(0, 200),
+        items
+    }));
+}
+
 
 /**
  * بناء مسودة بيع من نية العميل فقط: الأسعار والإضافات والتعديلات تأتي من
@@ -354,7 +421,15 @@ export function createLocalService({
     allowUnsignedConfig = false,
     // اختبارات التخزين فقط: تسمح بكتابة المبيعات عبر /api/commit.
     // الخدمة الحقيقية ترفضها وتُلزم الجميع بـ /api/v1/sales.
-    allowLegacyFinancialWrites = false
+    allowLegacyFinancialWrites = false,
+    // حدود المصادقة قابلة للضبط في الاختبارات فقط؛ القيم الافتراضية إنتاجية.
+    loginWindowMs = LOGIN_WINDOW_MS,
+    loginMaxAttempts = LOGIN_MAX_ATTEMPTS,
+    loginIpWindowMs = LOGIN_WINDOW_MS,
+    loginIpMaxAttempts = 40,
+    deviceFailWindowMs = DEVICE_FAIL_WINDOW_MS,
+    deviceFailMax = DEVICE_FAIL_MAX,
+    rateLimitMaxKeys = 5000
 } = {}) {
     const insecureNetworkAllowed = allowInsecureNetwork === true;
     const desktopEdition = desktopMode === true;
@@ -378,8 +453,6 @@ export function createLocalService({
         }
     }
 
-    const loginAttempts = new Map();
-    const deviceFailures = new Map();
     const tenantSlug = db.tenantId;
 
     function requestHostname(req) {
@@ -414,18 +487,6 @@ export function createLocalService({
         for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
         if (tls) res.setHeader('strict-transport-security', 'max-age=15552000');
         if (html) res.setHeader('content-security-policy', CONTENT_SECURITY_POLICY);
-    }
-
-    function rateLimited(map, key, windowMs, max, { increment = true } = {}) {
-        const now = Date.now();
-        const record = map.get(key);
-        if (!record || now - record.first > windowMs) {
-            if (!increment) return false;
-            map.set(key, { count: 1, first: now });
-            return false;
-        }
-        if (increment) record.count += 1;
-        return record.count > max;
     }
 
     function serveStatic(req, res, url) {
@@ -496,21 +557,6 @@ export function createLocalService({
         }
         return { config, ent: resolveLocalEntitlements(config) };
     }
-
-    function checkLoginRate(key) {
-        const now = Date.now();
-        const record = loginAttempts.get(key);
-        if (!record || now - record.first > LOGIN_WINDOW_MS) {
-            loginAttempts.set(key, { count: 1, first: now });
-            return true;
-        }
-        record.count += 1;
-        if (record.count > LOGIN_MAX_ATTEMPTS) return false;
-        loginAttempts.set(key, record);
-        return true;
-    }
-
-    function resetLoginRate(key) { loginAttempts.delete(key); }
 
     function authenticate(req, device) {
         const header = req.headers.authorization || '';
@@ -771,14 +817,19 @@ export function createLocalService({
             // كل ما يلي يتطلب مفتاح جهاز فعّال (الجهاز مرخّص داخل شبكة المطعم).
             // الأجهزة الملغاة تُرفض هنا قبل أي وصول لبيانات المطعم.
             const provided = req.headers['x-device-key'];
-            const failKey = clientIp(req);
-            if (rateLimited(deviceFailures, failKey, DEVICE_FAIL_WINDOW_MS, DEVICE_FAIL_MAX, { increment: false })) {
+            const failKey = clientIp(req) || 'unknown';
+            const deviceLimit = {
+                scope: 'device-ip', identifier: failKey,
+                windowMs: deviceFailWindowMs, max: deviceFailMax, maxKeys: rateLimitMaxKeys
+            };
+            const deviceState = db.hitRateLimit({ ...deviceLimit, increment: false });
+            if (!deviceState.allowed) {
                 json(res, 429, { ok: false, error: 'TOO_MANY_ATTEMPTS', message: 'محاولات جهاز كثيرة — أعد المحاولة لاحقاً' });
                 return;
             }
             const deviceRow = provided ? db.deviceByKey(String(provided)) : null;
             if (!deviceRow) {
-                rateLimited(deviceFailures, failKey, DEVICE_FAIL_WINDOW_MS, DEVICE_FAIL_MAX);
+                db.hitRateLimit(deviceLimit);
                 json(res, 401, { ok: false, error: 'UNAUTHORIZED', message: 'مفتاح الجهاز غير صالح' });
                 return;
             }
@@ -786,7 +837,7 @@ export function createLocalService({
                 json(res, 403, { ok: false, error: 'DEVICE_REVOKED', message: 'هذا الجهاز ملغى من لوحة المطعم' });
                 return;
             }
-            deviceFailures.delete(failKey);
+            db.resetRateLimit({ scope: 'device-ip', identifier: failKey });
             const device = db.getDevice(deviceRow.id);
             const appVersionHeader = req.headers['x-app-version'] || null;
             const lastSeen = device.lastSeenAt ? new Date(device.lastSeenAt).getTime() : 0;
@@ -807,9 +858,25 @@ export function createLocalService({
             // ---- تسجيل الدخول ----
             if (route === 'POST /api/auth/login') {
                 const body = await readBody(req);
-                const rateKey = `${body.email || ''}|${req.socket.remoteAddress || 'ip'}`;
-                if (!checkLoginRate(rateKey)) {
-                    json(res, 429, { ok: false, error: 'TOO_MANY_ATTEMPTS', message: 'محاولات كثيرة — أعد المحاولة لاحقاً' });
+                const emailKey = String(body.email || '').trim().toLowerCase() || '(blank)';
+                const ipKey = clientIp(req) || 'unknown';
+                const now = Date.now();
+                const byEmail = db.hitRateLimit({
+                    scope: 'login-email', identifier: emailKey,
+                    windowMs: loginWindowMs, max: loginMaxAttempts, now, maxKeys: rateLimitMaxKeys
+                });
+                const byIp = db.hitRateLimit({
+                    scope: 'login-ip', identifier: ipKey,
+                    windowMs: loginIpWindowMs, max: loginIpMaxAttempts, now, maxKeys: rateLimitMaxKeys
+                });
+                if (!byEmail.allowed || !byIp.allowed) {
+                    const retryAfterMs = Math.max(byEmail.retryAfterMs || 0, byIp.retryAfterMs || 0);
+                    res.setHeader('retry-after', String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
+                    json(res, 429, {
+                        ok: false, error: 'TOO_MANY_ATTEMPTS',
+                        message: 'محاولات كثيرة — أعد المحاولة لاحقاً',
+                        retryAfterMs
+                    });
                     return;
                 }
                 const credentials = db.userCredentials(body.email);
@@ -820,7 +887,8 @@ export function createLocalService({
                     json(res, 401, { ok: false, error: 'INVALID_CREDENTIALS', message: 'بيانات دخول غير صحيحة' });
                     return;
                 }
-                resetLoginRate(rateKey);
+                db.resetRateLimit({ scope: 'login-email', identifier: emailKey });
+                db.resetRateLimit({ scope: 'login-ip', identifier: ipKey });
                 const { token, expiresAt } = issueToken({
                     uid: credentials.id,
                     secret: db.serviceSecret(),
@@ -923,10 +991,34 @@ export function createLocalService({
             }
 
             if (route === 'GET /api/state') {
-                const since = Number(url.searchParams.get('since') || url.searchParams.get('cursor') || 0);
+                const rawSince = url.searchParams.get('since');
+                const rawCursor = url.searchParams.get('cursor');
+                if (rawSince != null && rawCursor != null && rawSince !== rawCursor) {
+                    json(res, 400, { ok: false, error: 'INVALID_CURSOR', message: 'since وcursor متعارضان' });
+                    return;
+                }
+                const raw = rawSince ?? rawCursor ?? '0';
+                if (!/^(0|[1-9][0-9]*)$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+                    json(res, 400, { ok: false, error: 'INVALID_CURSOR', message: 'قيمة since/cursor غير صالحة' });
+                    return;
+                }
                 const rawLimit = url.searchParams.get('limit');
-                const limit = rawLimit == null ? null : Number(rawLimit);
-                json(res, 200, { ok: true, ...db.state({ since, limit }) });
+                let limit = STATE_MAX_PAGE;
+                if (rawLimit != null) {
+                    if (!/^[1-9][0-9]*$/.test(rawLimit) || !Number.isSafeInteger(Number(rawLimit)) || Number(rawLimit) > STATE_MAX_PAGE) {
+                        json(res, 400, {
+                            ok: false, error: 'INVALID_LIMIT',
+                            message: `حد الصفحة يجب أن يكون بين 1 و${STATE_MAX_PAGE}`
+                        });
+                        return;
+                    }
+                    limit = Number(rawLimit);
+                }
+                try {
+                    json(res, 200, { ok: true, ...db.state({ since: Number(raw), limit }) });
+                } catch (error) {
+                    json(res, 400, { ok: false, error: 'INVALID_STATE_QUERY', message: error.message || 'استعلام حالة غير صالح' });
+                }
                 return;
             }
 
@@ -952,10 +1044,26 @@ export function createLocalService({
                     json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب (8 أحرف على الأقل)' });
                     return;
                 }
+                const fingerprint = saleRequestFingerprint(draftInput);
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
                 const existing = (current.sales || []).find(sale => sale.saleToken === token);
                 if (existing) {
-                    json(res, 200, { ok: true, duplicate: true, sale: existing, totals: { total: existing.total } });
+                    if (existing.saleFingerprint && existing.saleFingerprint !== fingerprint) {
+                        json(res, 409, {
+                            ok: false,
+                            error: 'IDEMPOTENCY_CONFLICT',
+                            message: 'نفس مفتاح البيع استُخدم لطلب مختلف',
+                            saleId: existing.id
+                        });
+                        return;
+                    }
+                    json(res, 200, {
+                        ok: true, duplicate: true, sale: existing,
+                        totals: {
+                            subtotal: existing.subtotal, discount: existing.discountTotal,
+                            tax: existing.taxTotal, total: existing.total, paid: existing.paid
+                        }
+                    });
                     return;
                 }
 
@@ -964,9 +1072,11 @@ export function createLocalService({
                     && (['owner', 'manager'].includes(String(user.role || ''))
                         || (user.permissions || []).includes('*')
                         || (user.permissions || []).includes('sales.credit'));
+                const saleId = saleIdForToken(token);
                 let draft;
                 try {
                     draft = buildServerSaleDraft(current, draftInput, { allowCredit });
+                    draft.saleId = saleId;
                 } catch (error) {
                     json(res, error.status || 400, { ok: false, error: error.code || 'INVALID_SALE', message: error.message });
                     return;
@@ -985,8 +1095,14 @@ export function createLocalService({
                     return;
                 }
 
-                const sale = { ...result.sale, saleToken: token, source: body.source ? String(body.source).slice(0, 40) : 'pos' };
-                result.state.sales = result.state.sales.map(item => (item.id === sale.id ? sale : item));
+                const sale = {
+                    ...result.sale,
+                    id: saleId,
+                    saleToken: token,
+                    saleFingerprint: fingerprint,
+                    source: body.source ? String(body.source).slice(0, 40) : 'pos'
+                };
+                result.state.sales = result.state.sales.map(item => (item.id === saleId ? sale : item));
                 const operations = diffState(current, result.state);
                 let committed;
                 try {
@@ -1005,8 +1121,35 @@ export function createLocalService({
                     json(res, 409, { ok: false, error: 'CONFLICT', message: 'تعارض في البيانات — أعد المحاولة', conflicts: committed.conflicts });
                     return;
                 }
-                const stored = db.getDoc('sales', sale.id);
-                const saved = stored ? { id: stored.id, ...(stored.data || {}) } : sale;
+
+                // لا نُعلن النجاح إلا إذا وُجدت الفاتورة فعلاً بعد التثبيت.
+                // إعادة إرسال متزامنة تعيد نتيجة العملية الأولى لا عملية جديدة.
+                const appliedSale = (committed.applied || []).some(item => item.store === 'sales' && item.id === saleId);
+                const stored = db.getDoc('sales', saleId);
+                if (!stored) {
+                    if (committed.duplicate) {
+                        json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'المفتاح مرتبط بعملية سابقة غير قابلة للتحقق' });
+                    } else {
+                        json(res, 500, { ok: false, error: 'COMMIT_NOT_VERIFIED', message: 'لم تُثبت الفاتورة — أعد المحاولة' });
+                    }
+                    return;
+                }
+                const saved = { id: stored.id, ...(stored.data || {}) };
+                if (saved.saleFingerprint !== fingerprint) {
+                    json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح البيع استُخدم لطلب مختلف', saleId: saved.id });
+                    return;
+                }
+                if (committed.duplicate || !appliedSale) {
+                    json(res, 200, {
+                        ok: true, duplicate: true, sale: saved,
+                        totals: {
+                            subtotal: saved.subtotal, discount: saved.discountTotal,
+                            tax: saved.taxTotal, total: saved.total, paid: saved.paid
+                        },
+                        cursor: committed.cursor
+                    });
+                    return;
+                }
                 db.audit({ actor: user.email, action: 'sale.v1', detail: `${saved.number || saved.id} • ${((saved.total || 0) / 100).toFixed(2)}` });
                 json(res, 200, {
                     ok: true,
@@ -1038,36 +1181,90 @@ export function createLocalService({
                     json(res, 400, { ok: false, error: 'SALE_ID_REQUIRED', message: 'معرّف الفاتورة مطلوب' });
                     return;
                 }
+                if (body.items != null && !Array.isArray(body.items)) {
+                    json(res, 400, { ok: false, error: 'INVALID_REFUND_ITEMS', message: 'قائمة الأصناف المرتجعة غير صالحة' });
+                    return;
+                }
+                if (Array.isArray(body.items) && body.items.length > 100) {
+                    json(res, 400, { ok: false, error: 'INVALID_REFUND_ITEMS', message: 'عدد الأصناف المرتجعة كبير' });
+                    return;
+                }
+                const fingerprint = refundRequestFingerprint(saleId, body);
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
                 const sale = (current.sales || []).find(item => item.id === saleId);
                 if (!sale) {
                     json(res, 404, { ok: false, error: 'SALE_NOT_FOUND', message: 'الفاتورة غير موجودة' });
                     return;
                 }
-                if (sale.refundToken === token) {
-                    json(res, 200, { ok: true, duplicate: true, sale });
+
+                // مفتاح الاسترداد عالمي: لا يُعاد استخدامه لفاتورة أخرى ولا لطلب مختلف.
+                let tokenOwner = null;
+                for (const candidate of current.sales || []) {
+                    const entry = (candidate.refunds || []).find(refund => refund.token === token);
+                    if (entry) { tokenOwner = { sale: candidate, refund: entry }; break; }
+                    if (candidate.refundToken === token) { tokenOwner = { sale: candidate, refund: null }; break; }
+                }
+                if (tokenOwner) {
+                    const sameSale = tokenOwner.sale.id === saleId;
+                    const sameIntent = !tokenOwner.refund || tokenOwner.refund.fingerprint === fingerprint;
+                    if (!sameSale || !sameIntent) {
+                        json(res, 409, {
+                            ok: false,
+                            error: 'IDEMPOTENCY_CONFLICT',
+                            message: 'مفتاح الاسترداد مرتبط بفاتورة أو طلب مختلف',
+                            saleId: tokenOwner.sale.id
+                        });
+                        return;
+                    }
+                    json(res, 200, {
+                        ok: true,
+                        duplicate: true,
+                        sale: tokenOwner.sale,
+                        refund: tokenOwner.refund,
+                        totals: {
+                            refunded: tokenOwner.refund?.amount || tokenOwner.sale.refund?.amount || 0,
+                            refundedTotal: tokenOwner.sale.refundedTotal || tokenOwner.sale.refund?.amount || 0,
+                            total: tokenOwner.sale.total
+                        }
+                    });
                     return;
                 }
+
                 if (sale.status === 'void') {
                     json(res, 409, { ok: false, error: 'SALE_VOID', message: 'فاتورة ملغاة لا تُسترد' });
                     return;
                 }
-                if (sale.refund) {
-                    json(res, 409, { ok: false, error: 'ALREADY_REFUNDED', message: 'الفاتورة مستردة مسبقاً' });
+                const total = Math.round(Number(sale.total) || 0);
+                const refundedTotal = Math.max(
+                    Number(sale.refundedTotal) || 0,
+                    (sale.refunds || []).reduce((sum, refund) => sum + (Number(refund.amount) || 0), 0),
+                    Number(sale.refund?.amount) || 0
+                );
+                const remaining = total - refundedTotal;
+                if (remaining <= 0) {
+                    json(res, 409, { ok: false, error: 'ALREADY_REFUNDED', message: 'الفاتورة مستردة بالكامل' });
                     return;
                 }
-                const requested = body.amount == null ? sale.total : Math.round(Number(body.amount));
-                if (!Number.isFinite(requested) || requested <= 0 || requested > Number(sale.total || 0)) {
-                    json(res, 400, { ok: false, error: 'INVALID_REFUND_AMOUNT', message: 'قيمة الاسترداد غير صالحة' });
+                const requested = body.amount == null ? remaining : Math.round(Number(body.amount));
+                if (!Number.isFinite(requested) || requested <= 0 || requested > remaining) {
+                    json(res, 400, {
+                        ok: false,
+                        error: 'INVALID_REFUND_AMOUNT',
+                        message: 'قيمة الاسترداد غير صالحة أو تتجاوز المتبقي',
+                        remaining
+                    });
                     return;
                 }
 
                 let result;
                 try {
                     result = refundSaleCompletely(current, saleId, {
-                        amount: requested,
+                        amount: body.amount == null ? null : requested,
                         reason: String(body.reason || '').slice(0, 200),
-                        by: user.email
+                        by: user.email,
+                        items: body.items || null,
+                        token,
+                        fingerprint
                     });
                 } catch (error) {
                     json(res, 400, { ok: false, error: 'REFUND_REJECTED', message: error.message || 'تعذر الاسترداد' });
@@ -1076,7 +1273,16 @@ export function createLocalService({
 
                 const idx = result.state.sales.findIndex(item => item.id === saleId);
                 result.state.sales[idx] = { ...result.state.sales[idx], refundToken: token };
-                const operations = diffState(current, result.state);
+                const currentSaleDoc = db.getDoc('sales', saleId);
+                if (!currentSaleDoc) {
+                    json(res, 409, { ok: false, error: 'SALE_NOT_FOUND', message: 'الفاتورة غير موجودة' });
+                    return;
+                }
+                const operations = diffState(current, result.state).map(op => (
+                    op.store === 'sales' && op.id === saleId
+                        ? { ...op, baseVersion: currentSaleDoc.version }
+                        : op
+                ));
                 let committed;
                 try {
                     committed = db.applyCommit({
@@ -1084,7 +1290,7 @@ export function createLocalService({
                         actor: user.email,
                         ops: operations,
                         atomic: true,
-                        // الاسترداد يحدّث الفاتورة الأصلية (حالة/مبلغ/قيد)
+                        // الاسترداد يحدّث الفاتورة الأصلية (حالة/مبلغ/قيد/كميات)
                         overwriteStores: ['sales']
                     });
                 } catch (error) {
@@ -1093,18 +1299,55 @@ export function createLocalService({
                     return;
                 }
                 if (committed.conflicts?.length) {
-                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تعارض في البيانات — أعد المحاولة', conflicts: committed.conflicts });
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّرت الفاتورة أثناء الاسترداد — أعد المحاولة', conflicts: committed.conflicts });
                     return;
                 }
+
+                // النجاح مشروط بوجود الاسترداد فعلاً في الفاتورة المثبتة.
                 const stored = db.getDoc('sales', saleId);
-                const saved = stored ? { id: stored.id, ...(stored.data || {}) } : result.state.sales[idx];
+                if (!stored) {
+                    json(res, 500, { ok: false, error: 'COMMIT_NOT_VERIFIED', message: 'لم تُثبت الفاتورة — أعد المحاولة' });
+                    return;
+                }
+                const saved = { id: stored.id, ...(stored.data || {}) };
+                const savedRefund = (saved.refunds || []).find(refund => refund.token === token);
+                if (!savedRefund) {
+                    json(res, 500, { ok: false, error: 'COMMIT_NOT_VERIFIED', message: 'لم يُثبت الاسترداد — أعد المحاولة' });
+                    return;
+                }
+                if (savedRefund.fingerprint !== fingerprint) {
+                    json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'مفتاح الاسترداد مرتبط بطلب مختلف' });
+                    return;
+                }
+                const applied = (committed.applied || []).some(item => item.store === 'sales' && item.id === saleId);
+                if (committed.duplicate || !applied) {
+                    json(res, 200, {
+                        ok: true,
+                        duplicate: true,
+                        sale: saved,
+                        refund: savedRefund,
+                        totals: {
+                            refunded: savedRefund.amount,
+                            refundedTotal: saved.refundedTotal,
+                            total: saved.total
+                        },
+                        cursor: committed.cursor
+                    });
+                    return;
+                }
                 db.audit({ actor: user.email, action: 'refund.v1', detail: `${saved.number || saved.id} • ${(requested / 100).toFixed(2)}` });
                 json(res, 200, {
                     ok: true,
                     duplicate: false,
                     sale: saved,
+                    refund: savedRefund,
                     journal: result.journal,
-                    totals: { refunded: requested, total: saved.total },
+                    totals: {
+                        refunded: savedRefund.amount,
+                        refundedTotal: saved.refundedTotal,
+                        remaining: Math.max(0, Math.round(saved.total || 0) - (saved.refundedTotal || 0)),
+                        total: saved.total
+                    },
                     cursor: committed.cursor
                 });
                 return;

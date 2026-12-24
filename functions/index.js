@@ -58,11 +58,19 @@ function publicOrderRepo() {
             const published = await ref.collection('menu_versions').doc('published').get();
             if (published.exists) {
                 const data = published.data() || {};
-                const products = Array.isArray(data.catalog?.products) ? data.catalog.products : [];
-                return { products, source: 'published', version: data.version ?? data.versionNo ?? null };
+                return {
+                    products: Array.isArray(data.catalog?.products) ? data.catalog.products : [],
+                    source: 'published',
+                    version: data.version ?? data.versionNo ?? null,
+                    status: data.status ?? null,
+                    unpublished: data.unpublished === true,
+                    stale: data.stale === true,
+                    active: data.active !== false,
+                    publishedAt: data.publishedAt ?? null
+                };
             }
-            // مرحلة انتقالية: قبل بناء قناة النشر (P2) نقرأ المنيو الحالي.
-            // التسعير يظل على السيرفر، والمصدر يُسجَّل في كل طلب.
+            // توافق مؤقت فقط حتى نشر أول كتالوج. المصدر يُسجَّل في كل طلب
+            // ولا يصبح النشر الحيّ بديلاً دائماً (سقف زمني + علم صريح).
             const live = await ref.collection('products').get();
             return {
                 products: live.docs.map(doc => ({ id: doc.id, ...doc.data() })),
