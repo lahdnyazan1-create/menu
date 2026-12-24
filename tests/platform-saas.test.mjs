@@ -51,6 +51,8 @@ test('saas: الفروع تُتحقق وتُفرض حدود الباقة', async
     await assert.rejects(() => saveBranch({ actor: support, store, tenantId: tenant.id, branch: { name: 'x', code: 'X' } }), /صلاحية|دورك|متاحة/);
     await assert.rejects(() => saveBranch({ actor: owner, store, tenantId: tenant.id, branch: { name: 'فرع', code: 'bad code' } }), /رمز/);
     await assert.rejects(() => saveBranch({ actor: owner, store, tenantId: tenant.id, branch: { name: 'مكرر', code: 'MAIN' } }), /مستخدم مسبقاً/);
+    await deleteBranch({ actor: owner, store, tenantId: tenant.id, branchId: main.id });
+    await assert.rejects(() => deleteBranch({ actor: owner, store, tenantId: tenant.id, branchId: second.id }), /الفرع الوحيد/);
 });
 
 test('saas: المستخدمون والأدوار ومنع إزالة المالك الوحيد', async () => {
@@ -59,6 +61,9 @@ test('saas: المستخدمون والأدوار ومنع إزالة المال
         name: 'سالم', email: 'cashier@example.com', role: 'cashier'
     } });
     assert.equal(cashier.role, 'cashier');
+    await assert.rejects(() => saveMember({ actor: owner, store, tenantId: tenant.id, member: {
+        name: 'مكرر', email: 'cashier@example.com', role: 'manager'
+    } }), /مستخدم مسبقاً/);
     assert.ok(cashier.permissions.includes('sales.create'));
     assert.ok(!cashier.permissions.includes('accounting.view'));
     const members = await listMembers({ actor: owner, store, tenantId: tenant.id });

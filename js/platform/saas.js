@@ -160,6 +160,7 @@ export async function deleteBranch({ actor, store, tenantId, branchId }) {
     const target = branches.find(item => item.id === branchId);
     assertInput(target, 'الفرع غير موجود');
     const remaining = branches.filter(item => item.id !== branchId);
+    assertInput(remaining.length > 0, 'لا يمكن حذف الفرع الوحيد — أضف فرعاً آخر أولاً');
     if (target.isDefault && remaining.length) {
         await store.saveBranch(tenantId, { ...remaining[0], isDefault: true, updatedAt: nowIso() });
     }
@@ -189,6 +190,7 @@ export async function saveMember({ actor, store, tenantId, member = {} }) {
         : validatePermissions(member.permissions !== undefined ? member.permissions : TENANT_ROLES[member.role].permissions);
     const members = await store.listMembers(tenantId);
     const current = member.uid ? members.find(item => item.uid === member.uid) : null;
+    assertInput(!members.some(item => item.email === email && item.uid !== current?.uid), 'البريد مستخدم مسبقاً في هذا المطعم');
     if (!current) {
         const tenant = await loadTenant(store, tenantId);
         const plan = await store.getPlan(tenant.planId);
