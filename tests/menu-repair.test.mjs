@@ -49,6 +49,22 @@ test('إصلاح المنيو: يبني كتالوجاً عاماً من وثا�
     assert.equal(describeCatalog(catalog).fallbackCategory, true);
 });
 
+test('إصلاح المنيو: ينظف آثار المحرر الخارجي من النصوص', () => {
+    const catalog = buildCatalogFromDocs({
+        slug: 'al-arabi',
+        tenant,
+        categories: [{ id: 'c1', name: 'وجبات' }],
+        products: [{
+            id: 'p1',
+            name: 'وجبة باشكا',
+            cat: 'c1',
+            price: 22,
+            desc: 'شاورما مع الصوص  [span_3](start_span)[span_3](end_span).'
+        }]
+    });
+    assert.equal(catalog.products[0].desc, 'شاورما مع الصوص.');
+});
+
 test('إصلاح المنيو: البصمة مستقرة وتتغير بتغيّر السعر', () => {
     const build = price => buildCatalogFromDocs({
         slug: 'al-arabi',
