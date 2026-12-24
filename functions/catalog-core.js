@@ -20,6 +20,24 @@ function text(value, max = 160) {
     return String(value).trim().slice(0, max);
 }
 
+// بعض الوثائق القديمة تحتوي آثار نسخ من محرر خارجي مثل
+// [span_3](start_span) / [span_3](end_span). نزيلها من النص العام.
+function cleanCopy(value, max = 500) {
+    return text(value, max)
+        .replace(/\[\s*span[^\]]*\]\((?:start|end)_span\)/gi, '')
+        .replace(/[ \t]{2,}/g, ' ')
+        .replace(/\s+([،.,!؟:;])/g, '$1')
+        .trim();
+}
+
+const PUBLIC_TEXT_FIELDS = ['name', 'desc', 'description', 'badge'];
+function cleanPublicProduct(product) {
+    for (const field of PUBLIC_TEXT_FIELDS) {
+        if (typeof product[field] === 'string') product[field] = cleanCopy(product[field], field === 'name' ? 120 : 500);
+    }
+    return product;
+}
+
 function numberOr(value, fallback) {
     const num = Number(value);
     return Number.isFinite(num) ? num : fallback;
@@ -51,7 +69,7 @@ export function buildCatalogFromDocs({ slug, tenant = {}, categories = [], produ
         seen.add(id);
         normalizedCategories.push({
             id,
-            name: text(raw.name, 120) || `قسم ${index + 1}`,
+            name: cleanCopy(raw.name, 120) || `قسم ${index + 1}`,
             order: numberOr(raw.order ?? raw.sort, index),
             sort: numberOr(raw.sort ?? raw.order, index),
             badge: text(raw.badge, 20) || null,
@@ -90,7 +108,7 @@ export function buildCatalogFromDocs({ slug, tenant = {}, categories = [], produ
         clean.id = id;
         clean.cat = cat;
         clean.categoryId = cat;
-        normalizedProducts.push(clean);
+        normalizedProducts.push(cleanPublicProduct(clean));
     });
 
     if (orphans > 0 && !categoryIds.has(FALLBACK_CATEGORY_ID)) {
