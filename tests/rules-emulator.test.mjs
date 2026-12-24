@@ -54,6 +54,15 @@ before(async () => {
         await db.doc('tenants/other/members/other-uid').set({
             active: true, role: 'owner', permissions: ['*']
         });
+        await db.doc('users/admin-uid').set({
+            active: true, platformAdmin: true, role: 'owner'
+        });
+        await db.doc('tenants/demo/branding/published').set({
+            templateId: 'legacy', theme: { primary: '#000000' }
+        });
+        await db.doc('tenants/demo/branding/draft').set({
+            templateId: 'legacy', theme: { primary: '#111111' }
+        });
         const storage = context.storage();
         await storage.ref('tenants/demo/products/menu.png').put(new Uint8Array([1, 2, 3]), { contentType: 'image/png' });
         await storage.ref('tenants/demo/private/secret.png').put(new Uint8Array([1, 2, 3]), { contentType: 'image/png' });
@@ -111,6 +120,53 @@ test('rules emulator: Storage عام للصور المنشورة فقط وبصل
     const ownerStorage = testEnv.authenticatedContext('owner-uid').storage();
     await assertSucceeds(ownerStorage.ref('tenants/demo/products/allowed.png').put(new Uint8Array([1]), { contentType: 'image/png' }));
     await assertFails(ownerStorage.ref('tenants/other/products/cross.png').put(new Uint8Array([1]), { contentType: 'image/png' }));
+});
+
+test('rules emulator: لا كتابة من المتصفح على أي مجموعة تشغيلية محلية', when, async () => {
+    const owner = testEnv.authenticatedContext('owner-uid').firestore();
+    const now = new Date();
+    const writes = [
+        ['settings/ops', { currency: 'ILS' }],
+        ['branches/b1', { name: 'فرع' }],
+        ['domains/d1', { host: 'x.test' }],
+        ['zones/z1', { name: 'منطقة' }],
+        ['coupons/c1', { code: 'X', active: true }],
+        ['suppliers/s1', { name: 'مورد' }],
+        ['recipes/r1', { name: 'وصفة' }],
+        ['drivers/dr1', { name: 'سائق' }],
+        ['employees/e1', { name: 'موظف' }],
+        ['sales/s1', { total: 10 }],
+        ['journals/j1', { lines: [] }],
+        ['customers/cu1', { name: 'عميل' }],
+        ['loyalty/l1', { points: 10 }],
+        ['categories/cat1', { name: 'قسم', order: 1 }],
+        ['products/p1', { name: 'صنف', cat: 'cat1', prices: { 'عادي': 5 } }]
+    ];
+    for (const [path, data] of writes) {
+        await assertFails(owner.doc(`tenants/demo/${path}`).set(data), `owner must not write ${path}`);
+    }
+    await assertFails(owner.doc('tenants/demo').update({ name: 'تغيير من المدير' }));
+    await assertFails(owner.doc('tenants/demo').delete());
+});
+
+test('rules emulator: التصميم المنشور يُقرأ فقط، والمسودة غير متاحة', when, async () => {
+    const anon = testEnv.unauthenticatedContext().firestore();
+    const published = await assertSucceeds(anon.doc('tenants/demo/branding/published').get());
+    assert.equal(published.data().templateId, 'legacy');
+    await assertFails(anon.doc('tenants/demo/branding/draft').get());
+    const owner = testEnv.authenticatedContext('owner-uid').firestore();
+    await assertFails(owner.doc('tenants/demo/branding/published').set({ templateId: 'x' }));
+    await assertFails(owner.doc('tenants/demo/branding/draft').set({ templateId: 'x' }));
+});
+
+test('rules emulator: مسؤول المنصة يدير سجل المنصة فقط ولا يحذف المطعم', when, async () => {
+    const admin = testEnv.authenticatedContext('admin-uid', { platformAdmin: true }).firestore();
+    await assertSucceeds(admin.doc('tenants/new-tenant').set({ name: 'مطعم جديد', active: true }));
+    await assertSucceeds(admin.doc('tenants/new-tenant').update({ planId: 'pro' }));
+    await assertSucceeds(admin.doc('users/new-manager').set({ name: 'مدير', role: 'manager', active: true }));
+    await assertFails(admin.doc('tenants/new-tenant').delete());
+    await assertFails(admin.doc('tenants/new-tenant/settings/ops').set({ currency: 'ILS' }));
+    await assertFails(admin.doc('tenants/new-tenant/categories/c1').set({ name: 'قسم' }));
 });
 
 test('rules emulator: عضو مطعم آخر لا يكتب في Storage هذا المطعم', when, async () => {

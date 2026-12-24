@@ -72,14 +72,6 @@ service cloud.firestore {
       return platformAdmin() || memberOf(tenantId) || hasPerm(tenantId, 'settings.view');
     }
 
-    // تعديل إعدادات المطعم البسيطة: صلاحية صريحة أو مالك
-    function canManageTenant(tenantId) {
-      return platformAdmin()
-        || hasPerm(tenantId, 'settings.manage')
-        || memberData(tenantId).role == 'manager'
-        || memberData(tenantId).role == 'owner';
-    }
-
     // ============ سجل المنصة (خاص بمسؤول المنصة) ============
     match /platformTenants/{tenantId} {
       allow read: if platformAdmin();
@@ -111,8 +103,9 @@ service cloud.firestore {
     match /users/{uid} {
       allow get: if platformAdmin() || (signedIn() && request.auth.uid == uid);
       allow list: if platformAdmin();
-      // لا إنشاء ولا تعديل من المتصفح: الحسابات تُنشأ من المنصة (Admin SDK)
-      allow create, update, delete: if false;
+      // الحسابات تُدار من مسؤول المنصة فقط، وليس من صاحب المطعم.
+      allow create, update: if platformAdmin();
+      allow delete: if false;
     }
 
     // ============ المطاعم ============
@@ -121,16 +114,10 @@ service cloud.firestore {
       // المنيو العام يقرأ public/profile (حقول مسموحة) أدناه.
       allow get: if canReadTenant(tenantId);
       allow list: if platformAdmin();
-      allow create, delete: if false; // من المنصة فقط
-
-      // التعديل: مسؤول المنصة، أو إدارة المطعم لبيانات غير حساسة فقط
-      allow update: if platformAdmin() || (
-        canManageTenant(tenantId)
-        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'active', 'status', 'slug', 'plan', 'planId', 'subscription',
-          'license', 'features', 'limits', 'storage', 'version', 'provisioning'
-        ])
-      );
+      // سجل المنصة فقط — البيانات التشغيلية في SQLite المحلية.
+      // الحذف النهائي ممنوع من المتصفح حفاظاً على بيانات المطعم.
+      allow create, update: if platformAdmin();
+      allow delete: if false;
 
       // ---- المنيو: قراءة فقط سحابياً ----
       // V3: مصدر المنيو التشغيلي هو SQLite المحلي، ويُرفع فقط كنسخة منشورة
@@ -171,36 +158,36 @@ service cloud.firestore {
       // ---- إعدادات وبيانات يعدّلها مدير المطعم ----
       match /settings/{docId} {
         allow read: if canReadTenant(tenantId);
-        allow write: if !platformAdmin() && canManageTenant(tenantId);
+        allow write: if false; // V3: local SQLite is the only source
       }
       match /branches/{branchId} {
         allow read: if canReadTenant(tenantId);
-        allow write: if !platformAdmin() && hasPerm(tenantId, 'branches.manage');
+        allow write: if false; // V3: local SQLite is the only source
       }
       match /domains/{domainId} {
         allow read: if canReadTenant(tenantId);
-        allow write: if !platformAdmin() && hasPerm(tenantId, 'domains.manage');
+        allow write: if false; // V3: local SQLite is the only source
       }
       match /zones/{zoneId} {
         allow read: if canReadTenant(tenantId);
-        allow write: if !platformAdmin() && hasPerm(tenantId, 'delivery.assign');
+        allow write: if false; // V3: local SQLite is the only source
       }
       match /coupons/{couponId} {
         allow read: if canReadTenant(tenantId)
           || (resource.data.active == true && tenantActive(tenantId));
-        allow write: if !platformAdmin() && hasPerm(tenantId, 'loyalty.manage');
+        allow write: if false; // V3: local SQLite is the only source
       }
       match /suppliers/{supplierId} {
         allow read: if canReadTenant(tenantId);
-        allow write: if !platformAdmin() && hasPerm(tenantId, 'purchasing.manage');
+        allow write: if false; // V3: local SQLite is the only source
       }
       match /recipes/{recipeId} {
         allow read: if canReadTenant(tenantId);
-        allow write: if !platformAdmin() && hasPerm(tenantId, 'recipes.manage');
+        allow write: if false; // V3: local SQLite is the only source
       }
       match /drivers/{driverId} {
         allow read: if canReadTenant(tenantId);
-        allow write: if !platformAdmin() && hasPerm(tenantId, 'delivery.assign');
+        allow write: if false; // V3: local SQLite is the only source
       }
 
       // ---- مجموعات مالية/مخزنية: قراءة فقط من المتصفح ----
@@ -218,8 +205,39 @@ service cloud.firestore {
       match /sessions/{id}       { allow read: if canReadTenant(tenantId); allow write: if false; }
       match /customers/{id}      { allow read: if hasPerm(tenantId, 'customers.view') || platformAdmin(); allow write: if false; }
       match /auditLog/{id}       { allow read: if hasPerm(tenantId, 'audit.view') || platformAdmin(); allow write: if false; }
-      match /syncKeys/{id}       { allow read, write: if false; }
-      match /meta/{id}           { allow read: if false; allow write: if false; }
+
+      // ---- تصميم منشور: قراءة فقط، ونسخة draft غير متاحة للعميل ----
+      match /branding/{docId} {
+        allow read: if docId == 'published' && (tenantActive(tenantId) || canReadTenant(tenantId));
+        allow write: if false;
+      }
+
+      // ---- أجهزة المطعم: تُدار عبر Cloud Functions فقط ----
+      match /devices/{installationId} {
+        allow read: if platformAdmin();
+        allow write: if false;
+      }
+
+      // ---- مجموعات تشغيلية محلية: لا كتابة سحابية إطلاقاً ----
+      match /employees/{id}        { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /shifts/{id}           { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /attendance/{id}       { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /payroll/{id}          { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /expenses/{id}         { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /supplierPayments/{id} { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /stockCounts/{id}      { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /stockAdjustments/{id} { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /transfers/{id}        { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /fiscalPeriods/{id}    { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /vatReturns/{id}       { allow read: if canReadTenant(tenantId); allow write: if false; }
+      match /loyalty/{id}          { allow read: if hasPerm(tenantId, 'customers.view') || platformAdmin(); allow write: if false; }
+      match /loyaltyLedger/{id}    { allow read: if hasPerm(tenantId, 'customers.view') || platformAdmin(); allow write: if false; }
+      match /loyaltyRewards/{id}   { allow read: if hasPerm(tenantId, 'loyalty.manage') || platformAdmin(); allow write: if false; }
+      match /syncKeys/{id}         { allow read, write: if false; }
+      match /meta/{id}             { allow read: if false; allow write: if false; }
+
+      // افتراضي: أي مجموعة غير مذكورة أعلاه ممنوعة كتابةً وقراءةً من المتصفح.
+      match /{document=**}       { allow read, write: if false; }
     }
 
     // ============ البنية القديمة (ما قبل SaaS) ============

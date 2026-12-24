@@ -888,11 +888,9 @@
     import { toast, copyText, esc, isValidSlug, renderQr, downloadProductsCsv } from "../js/ui-utils.js?v=2";
     import {
         emptyTenant, TENANT_FIELDS, validateTenant, parseImportPayload,
-        saveTenantToDb, saveMenuToDb, createMenuEditor, createTenantInfoEditor, loadMenuFromDb, tenantToJson
+        saveTenantToDb, loadPublishedMenu, tenantToJson
     } from "../js/tenant-editor.js?v=2";
     import { createTemplateManager, canManageTemplates, isPermissionDeniedError } from "../js/admin/template-manager.js";
-    import { initialize as initializeBrandingEditor, canManageBranding } from "../js/branding/branding-editor.js";
-    import { initialize as initializeBrandingPreview } from "../js/branding/branding-preview.js";
     import * as templateRegistry from "../js/templates/template-registry.js";
     import { DESIGN_DEFAULTS } from "../js/templates/template-schema.js";
     import { listFeatures } from "../js/features/feature-registry.js";
@@ -1223,30 +1221,11 @@
 
     // ---------- حذف مطعم ----------
     async function deleteTenant(slug, t) {
-        if (!confirm(`⚠️ حذف مطعم «${t?.name || slug}» نهائياً؟\nسيتم حذف بياناته وأقسامه وأصنافه وحسابات مدرائه المرتبطة به.`)) return;
-        try {
-            // فصل الحسابات المرتبطة بهذا المطعم
-            const q = query(collection(db, "users"), where("tenantId", "==", slug));
-            const usersSnap = await getDocs(q);
-            const detach = [];
-            usersSnap.forEach(d => { if (d.data().role === 'manager') detach.push(updateDoc(d.ref, { tenantId: null, active: false })); });
-            await Promise.all(detach);
-
-            // حذف الأقسام والأصناف ثم بطاقة المطعم
-            const cats = await getDocs(collection(db, "tenants", slug, "categories"));
-            const prods = await getDocs(collection(db, "tenants", slug, "products"));
-            const batch = writeBatch(db);
-            cats.forEach(d => batch.delete(d.ref));
-            prods.forEach(d => batch.delete(d.ref));
-            batch.delete(doc(db, "tenants", slug));
-            await batch.commit();
-
-            window.lamsaNotify && lamsaNotify('حذف مطعم', `تم حذف «${t?.name || slug}»`, 'warning');
-            toast('تم حذف المطعم وكل بياناته');
-            await loadTenants(); loadAccounts();
-        } catch (err) {
-            toast('فشل الحذف: ' + err.message, 'error');
-        }
+        // V3: ممنوع حذف بيانات المطعم من السحابة. التعطيل يتم من سجل المنصة،
+        // والبيانات المحلية تبقى قابلة للقراءة/التصدير/النسخ الاحتياطي.
+        toast('حذف المطعم من السحابة معطّل في V3 — أوقف الترخيص/السجل من المنصة، والبيانات المحلية تبقى محفوظة عند المالك.', 'error');
+        window.lamsaNotify && lamsaNotify('حذف محظور', `لم يتم حذف «${t?.name || slug}»`, 'warning');
+        return;
     }
 
     // ---------- إدارة مطعم ----------
@@ -1330,35 +1309,14 @@
         });
         const saveBtn = mountEl.querySelector('#btnSaveManagerPermissions');
         if (saveBtn) saveBtn.addEventListener('click', async () => {
-            saveBtn.disabled = true;
-            try {
-                const ref = doc(db, 'tenants', slug, 'settings', 'permissions');
-                await setDoc(ref, perms, { merge: true });
-                managerPermissionsBySlug[slug] = perms;
-                toast('تم حفظ صلاحيات المدير في tenants/' + esc(slug) + '/settings/permissions');
-            } catch (err) {
-                if (isPermissionDeniedError(err)) {
-                    toast('تعذر الكتابة الفعلية: قواعد Firestore لا تسمح بـ tenants/' + esc(slug) + '/settings/permissions حالياً (permission-denied) — القيم محفوظة في الذاكرة فقط.', 'error');
-                } else {
-                    toast('فشل الحفظ: ' + (err && err.message ? err.message : 'خطأ غير معروف'));
-                }
-            } finally { saveBtn.disabled = false; }
+            // V3: الصلاحيات جزء من الإعدادات المحلية؛ لا كتابة سحابية متوازية.
+            managerPermissionsBySlug[slug] = perms;
+            toast('صلاحيات المدير تُدار محلياً في Lamsa Local — لم تُكتب أي قيمة في Firestore.', 'error');
         });
     }
 
-    // ---------- محرر تصميم المنيو (المرحلة 5A) ----------
-    // adapter يحوّل واجهة db.doc(...).get()/set() المتوقعة في branding-editor.js
-    // إلى دوال Firestore modular المستخدمة هنا (getDoc/setDoc).
-    const brandingDbAdapter = {
-        doc: (...segments) => {
-            const ref = doc(db, ...segments);
-            return {
-                get: () => getDoc(ref),
-                set: (data, opts) => setDoc(ref, data, opts)
-            };
-        },
-        serverTimestamp: () => serverTimestamp()
-    };
+    // ---------- تصميم المنيو: للقراءة فقط في V3 ----------
+    // لا adapter كتابة ولا تهيئة محرر؛ التحرير في Lamsa Local ثم النشر.
     let brandingEditor = null;
     let brandingEditorSlug = null;
     let brandingPreview = null;
@@ -1384,66 +1342,14 @@
     }
 
     function ensureBrandingEditor(slug) {
-        const mount = $('menuDesignMount');
-        if (!mount || !slug) return null;
-        // حارس الواجهة: محرر التصميم للـمالك فقط (مدير المطعم يُسجَّل خروجه في onAuthStateChanged أصلاً)
-        if (!canManageBranding(currentUserRecord)) {
-            destroyBrandingEditor();
-            mount.innerHTML = `<div class="panel"><div class="empty-state"><i class="fa-solid fa-lock"></i><p>محرر تصميم المنيو متاح لمالك المنصة فقط.</p></div></div>`;
-            return null;
-        }
-        if (brandingEditor && brandingEditorSlug === slug) return brandingEditor;
+        // V3: تصميم المنيو يُعدَّل في Lamsa Local ويُنشر كنسخة موقّعة.
+        // لا محرر تصميم سحابي (draft/published/auditLogs) من المتصفح.
         destroyBrandingEditor();
-        brandingEditorSlug = slug;
-
-        // تهيئة المعاينة المباشرة بجانب المحرر (split view) — منفذ iframe مستقل
-        let preview = null;
-        const previewMount = $('menuPreviewMount');
-        const previewPane = $('menuDesignPreviewPane');
-        if (previewMount) {
-            try {
-                preview = initializeBrandingPreview(previewMount, {
-                    tenantId: slug,
-                    viewUrl: `${publicBase()}/r/index.html`,
-                    panel: previewPane || previewMount,
-                    getDesign: () => (brandingEditor && typeof brandingEditor.getConfig === 'function')
-                        ? brandingEditor.getConfig()
-                        : null
-                });
-                if (preview && typeof preview.setVisible === 'function') preview.setVisible(true);
-                brandingPreview = preview;
-            } catch (previewErr) {
-                preview = null;
-                brandingPreview = null;
-                toast('تعذر تهيئة معاينة التصميم: ' + (previewErr && previewErr.message ? previewErr.message : 'خطأ غير معروف'), 'error');
-            }
+        const mount = $('menuDesignMount');
+        if (mount) {
+            mount.innerHTML = `<div class="panel"><div class="empty-state"><i class="fa-solid fa-laptop"></i><p>تحرير التصميم أصبح محلياً في تطبيق Lamsa Local.</p><p class="hint">عدّل التصميم محلياً ثم انشر المنيو؛ تظهر النسخة المنشورة هنا وفي صفحة العملاء.</p></div></div>`;
         }
-
-        try {
-            // initialize يقرأ branding/published و branding/draft عبر adapter،
-            // يكتب «حفظ مسودة» إلى branding/draft، و«نشر» إلى published + auditLogs،
-            // ويرسل كل تغيير إلى المعاينة عبر preview.sendDesign.
-            brandingEditor = initializeBrandingEditor(mount, {
-                tenantId: slug,
-                db: brandingDbAdapter,
-                templateRegistry,
-                defaults: DESIGN_DEFAULTS,
-                preview,
-                user: currentUserRecord,
-                role: currentUserRecord ? currentUserRecord.role : undefined,
-                userId: currentUserRecord
-                    ? (currentUserRecord.uid || currentUserRecord.email || 'owner')
-                    : 'owner',
-                toast
-            });
-        } catch (err) {
-            brandingEditor = null;
-            brandingEditorSlug = null;
-            destroyBrandingPreview();
-            toast('تعذر تهيئة محرر التصميم: ' + (err && err.message ? err.message : 'خطأ غير معروف'), 'error');
-            return null;
-        }
-        return brandingEditor;
+        return null;
     }
 
     function switchManageTab(name) {
@@ -1635,7 +1541,7 @@
         }
         $('btnExportTenant').onclick = async () => {
             try {
-                const { categories, products } = await loadMenuFromDb(db, slug);
+                const { categories, products } = await loadPublishedMenu(db, slug);
                 const t = tenantsCache.find(x => x.slug === slug) || { slug };
                 const json = tenantToJson({ ...t, slug }, categories, products);
                 const blob = new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' });
@@ -1664,16 +1570,22 @@
         switchManageTab('info');
         renderManageFeatures(slug);
 
-        createTenantInfoEditor($('tenantInfoMount'), {
-            db, tenantSlug: slug, canEditStatus: true,
-            getPublicLink: (s) => `${publicBase()}/r/${s}`,
-            onSaved: () => { loadTenants(); const _pf = document.getElementById('previewFrame'); if (_pf && _pf.src) _pf.src = link + '?_=' + Date.now(); }
-        });
-        createMenuEditor($('menuMount'), {
-            db, tenantSlug: slug,
-            tenantCurrency: t?.currency || '₪',
-            onDirty: () => { loadTenants(); const _pf = document.getElementById('previewFrame'); if (_pf && _pf.src) _pf.src = link + '?_=' + Date.now(); }
-        });
+        const infoMount = $('tenantInfoMount');
+        if (infoMount) {
+            infoMount.innerHTML = `
+                <div class="panel" style="line-height:1.9;">
+                    <h3><i class="fa-solid fa-store"></i> بيانات المطعم — قراءة فقط</h3>
+                    <div><b>الاسم:</b> ${esc(t?.name || slug)}</div>
+                    <div><b>الرابط:</b> <span dir="ltr">/r/${esc(slug)}</span></div>
+                    <div><b>العملة:</b> ${esc(t?.currency || '₪')}</div>
+                    <div><b>الهاتف:</b> ${esc(t?.phone || '—')}</div>
+                    <div class="hint" style="margin-top:10px;">البيانات التشغيلية والمنيو يُعدَّلان في تطبيق Lamsa Local ثم يُنشران للعميل. لا يوجد محرر سحابي متوازٍ.</div>
+                </div>`;
+        }
+        const menuMountEl = $('menuMount');
+        if (menuMountEl) {
+            menuMountEl.innerHTML = `<div class="panel"><div class="empty-state"><i class="fa-solid fa-laptop"></i><p>المنيو التشغيلي محلي في SQLite — لا كتابة سحابية من هذه اللوحة.</p><p class="hint">تُعرض هنا النسخة المنشورة للعميل فقط. عدّل المنيو في Lamsa Local ثم اضغط نشر المنيو.</p></div></div>`;
+        }
         ensureBrandingEditor(slug);
     }
 
@@ -1693,28 +1605,23 @@
             const tenantStats = [];
 
             for (const t of tenants) {
-                const catsSnap = await getDocs(collection(db, "tenants", t.slug, "categories"));
-                const prodsSnap = await getDocs(collection(db, "tenants", t.slug, "products"));
-                let catsCount = 0, prodsCount = 0, badgesCount = 0;
-                // FIX-AUDIT-M2 — ربط الأصناف بقسمها الصحيح عبر cat.id
+                // V3: الإحصاءات من النسخة المنشورة فقط، وليست من نسخة تشغيلية سحابية.
+                const { categories, products } = await loadPublishedMenu(db, t.slug).catch(() => ({ categories: [], products: [] }));
+                let badgesCount = 0;
                 const topCatsMap = new Map();
-                catsSnap.forEach(d => {
-                    catsCount++;
-                    const c = d.data();
-                    topCatsMap.set(d.id, { id: d.id, name: c.name, tenant: t.name || t.slug, count: 0 });
+                categories.forEach(c => {
+                    topCatsMap.set(c.id, { id: c.id, name: c.name, tenant: t.name || t.slug, count: 0 });
                 });
-                prodsSnap.forEach(d => {
-                    prodsCount++;
-                    const p = d.data();
+                products.forEach(p => {
                     if (p.badge) badgesCount++;
-                    const entry = topCatsMap.get(p.cat);
+                    const entry = topCatsMap.get(p.cat || p.categoryId);
                     if (entry) entry.count++;
                 });
                 topCatsMap.forEach(v => topCats.push(v));
-                totalCats += catsCount;
-                totalProds += prodsCount;
+                totalCats += categories.length;
+                totalProds += products.length;
                 totalBadges += badgesCount;
-                tenantStats.push({ name: t.name || t.slug, slug: t.slug, count: prodsCount });
+                tenantStats.push({ name: t.name || t.slug, slug: t.slug, count: products.length });
             }
 
             const active = tenants.filter(t => t.active !== false).length;
@@ -2003,6 +1910,9 @@
 
     $('btnExecuteImport').addEventListener('click', async () => {
         if (!analyzedImport) return;
+        // V3: لا كتابة سحابية للمنيو. الاستيراد يتم محلياً في Lamsa Local.
+        toast('تنفيذ الاستيراد السحابي معطّل في V3 — استورد ملف JSON من تطبيق Lamsa Local ثم انشر المنيو.', 'error');
+        return;
         if (analyzedImport.exists && !$('confirmOverwrite').checked) {
             return toast('يوجد مطعم بنفس الرابط — يجب الموافقة على الاستبدال', 'error');
         }
@@ -2011,7 +1921,8 @@
         try {
             const { tenant, categories, products, exists } = analyzedImport;
             await saveTenantToDb(db, tenant, { isNew: !exists });
-            await saveMenuToDb(db, tenant.slug, categories, products, { replace: exists });
+            // V3: لا كتابة منيو سحابية — تُستورد محلياً في Lamsa Local.
+            throw new Error('CLOUD_WRITES_DISABLED');
             window.lamsaNotify && lamsaNotify('استيراد JSON', `${tenant.name} (${categories.length} قسم / ${products.length} صنف)`, 'success');
             toast(`تم استيراد «${tenant.name}» بنجاح (${categories.length} أقسام / ${products.length} أصناف) ✓`);
             $('importText').value = '';
@@ -2034,6 +1945,9 @@
         const btn = $('btnMigrate');
         const summary = $('migrateSummary');
         summary.className = 'summary-box';
+        summary.classList.add('summary-err');
+        summary.innerHTML = '❌ الترحيل السحابي معطّل في V3 — البيانات القديمة تُقرأ فقط، وأي ترحيل يتم محلياً في Lamsa Local.';
+        return;
 
         const slug = $('migSlug').value.trim().toLowerCase();
         if (!isValidSlug(slug)) return toast('الرابط المختصر غير صالح', 'error');
@@ -2091,7 +2005,8 @@
             if (exists && !confirm('يوجد مطعم بنفس الرابط — سيتم استبدال منيوه بالكامل. متابعة؟')) return;
 
             await saveTenantToDb(db, tenant, { isNew: !exists });
-            await saveMenuToDb(db, slug, categories, products, { replace: exists });
+            // V3: لا كتابة منيو سحابية — الترحيل يتم محلياً.
+            throw new Error('CLOUD_WRITES_DISABLED');
 
             summary.classList.add('summary-ok');
             summary.innerHTML = `✓ تم الترحيل بنجاح — <b>${esc(tenant.name)}</b>

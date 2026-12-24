@@ -13,14 +13,13 @@
 //  ومن حدود الخطة قبل تنفيذ أي عملية.
 // ============================================================
 
-import { onRequest, HttpsError } from 'firebase-functions/v2/https';
+import { onRequest } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
 import { defineSecret } from 'firebase-functions/params';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 
-import { checkLimit, subscriptionState } from './ops/domain/subscription.js';
 import { createPlatformFunctions } from './platform-functions.js';
 import { createPublicOrderService, createPublicOrderHandler } from './public-orders.js';
 import { createPublicProfileSync } from './public-profile.js';
@@ -126,179 +125,6 @@ function secretValue(secretParam) {
         if (value) return value;
     } catch { /* غير مربوط/غير مهيأ */ }
     return null;
-}
-
-// ------------------------------------------------------------------
-//  خريطة المجموعات: مفتاح الحالة ↔ اسم المجموعة في Firestore
-// ------------------------------------------------------------------
-const COLLECTIONS = {
-    branches: 'branches',
-    members: 'members',
-    categories: 'categories',
-    products: 'products',
-    items: 'inventoryItems',
-    levels: 'stockLevels',
-    stockMoves: 'stockMoves',
-    suppliers: 'suppliers',
-    purchaseOrders: 'purchaseOrders',
-    recipes: 'recipes',
-    accounts: 'accounts',
-    journals: 'journals',
-    sales: 'sales',
-    payments: 'payments',
-    refunds: 'refunds',
-    customers: 'customers',
-    coupons: 'coupons',
-    drivers: 'drivers',
-    deliveries: 'deliveries',
-    sessions: 'sessions',
-    zones: 'zones',
-    domains: 'domains',
-    auditLog: 'auditLog'
-};
-
-const DOC_ID_COLLECTIONS = new Set(Object.keys(COLLECTIONS));
-
-function tenantRef(slug) {
-    if (!/^[a-z0-9][a-z0-9-]{1,58}$/.test(String(slug || ''))) {
-        throw new HttpsError('invalid-argument', 'معرّف المطعم غير صالح');
-    }
-    return db.collection('tenants').doc(slug);
-}
-
-/** التحقق من العضوية والدور */
-async function requireMember(uid, slug, roles = ['owner', 'manager', 'cashier', 'accountant', 'storekeeper', 'dispatcher', 'driver']) {
-    const userSnap = await db.collection('users').doc(uid).get();
-    const user = userSnap.exists ? userSnap.data() : null;
-    if (user && user.active === false) throw new HttpsError('permission-denied', 'الحساب موقوف');
-    // عزل صارم: دور owner لا يسري إلا على مطعمه المُعلن (أو كمسؤول منصة)
-    if (user?.role === 'owner' && (user.tenantId === slug || user.platformAdmin === true)) {
-        return { role: 'owner', name: user.name || 'owner', user };
-    }
-
-    // عضو فرع/مطعم مسجّل في members
-    const memberSnap = await tenantRef(slug).collection('members').where('uid', '==', uid).limit(1).get();
-    if (memberSnap.empty) throw new HttpsError('permission-denied', 'لا تملك صلاحية على هذا المطعم');
-    const member = memberSnap.docs[0].data();
-    if (member.active === false) throw new HttpsError('permission-denied', 'العضوية موقوفة');
-    const role = member.role || 'cashier';
-    if (roles.length && !roles.includes(role)) throw new HttpsError('permission-denied', `دورك (${role}) لا يسمح بهذه العملية`);
-    return { role, name: member.name || user?.name || uid, member };
-}
-
-/** تحميل حالة المستأجر كاملة (نفس شكل العميل) */
-async function loadState(slug) {
-    const ref = tenantRef(slug);
-    const tenantSnap = await ref.get();
-    if (!tenantSnap.exists) throw new HttpsError('not-found', 'المطعم غير موجود');
-    const tenant = { slug, ...tenantSnap.data() };
-
-    const settingsSnap = await ref.collection('settings').doc('ops').get().catch(() => null);
-    const settings = settingsSnap?.exists ? settingsSnap.data() : {};
-
-    const loaded = {};
-    await Promise.all(Object.entries(COLLECTIONS).map(async ([key, name]) => {
-        const snap = await ref.collection(name).get();
-        loaded[key] = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    }));
-
-    return {
-        tenant,
-        settings,
-        ...loaded,
-        counters: tenant.counters || {},
-        meta: { version: 1, cloud: true, loadedAt: new Date().toISOString() }
-    };
-}
-
-/**
- * حد الطلبات الشهرية وفق استحقاقات المنصة (وليست نسخة العميل).
- * null/undefined = بلا حد.
- */
-function assertMonthlyLimitFromEntitlements(state, limits = {}) {
-    const limit = limits.monthlyOrders;
-    if (limit === null || limit === undefined) return;
-    const month = new Date().toISOString().slice(0, 7);
-    const used = (state.sales || []).filter(s => String(s.createdAt || '').startsWith(month)).length;
-    if (used + 1 > Number(limit)) {
-        throw new HttpsError('resource-exhausted', `تجاوزت حد الطلبات الشهرية في باقتك (${limit})`);
-    }
-}
-
-/** التأكد من أن الاشتراك نشط وإرجاع معرّف الخطة (للتوافق مع المستأجرين القدامى) */
-function assertSubscription(state) {
-    const sub = subscriptionState(state.subscription || state.tenant.subscription);
-    if (!sub.active) {
-        throw new HttpsError('failed-precondition', `الاشتراك غير نشط (${sub.label || sub.status}) — يرجى التجديد`);
-    }
-    return sub.plan?.id || state.tenant.plan || 'starter';
-}
-
-/** حد الطلبات الشهرية في الخطة */
-function assertMonthlyOrderLimit(state, planId) {
-    const month = new Date().toISOString().slice(0, 7);
-    const used = (state.sales || []).filter(s => String(s.createdAt || '').startsWith(month)).length;
-    const check = checkLimit(planId, 'monthlyOrders', used + 1);
-    if (check.exceeded) {
-        throw new HttpsError('resource-exhausted', `تجاوزت حد الطلبات الشهرية في خطتك (${check.limit})`);
-    }
-}
-
-/** كتابة الفروقات فقط — مع حذف المستندات التي أُزيلت من الحالة */
-async function persistState(slug, before, after, { settings = false, counters = true } = {}) {
-    const ref = tenantRef(slug);
-    let batch = db.batch();
-    let ops = 0;
-    const flush = async () => {
-        if (ops > 0) { await batch.commit(); batch = db.batch(); ops = 0; }
-    };
-    const push = async (docRef, data, { merge = true } = {}) => {
-        batch.set(docRef, data, { merge });
-        ops += 1;
-        if (ops >= 400) await flush();
-    };
-    const remove = async (docRef) => {
-        batch.delete(docRef);
-        ops += 1;
-        if (ops >= 400) await flush();
-    };
-
-    for (const [key, name] of Object.entries(COLLECTIONS)) {
-        if (!DOC_ID_COLLECTIONS.has(key)) continue;
-        const beforeMap = new Map((before[key] || []).map(d => [d.id, d]));
-        const afterMap = new Map((after[key] || []).filter(d => d && d.id).map(d => [d.id, d]));
-        for (const [id, doc] of afterMap) {
-            const previous = beforeMap.get(id);
-            if (!previous || JSON.stringify(previous) !== JSON.stringify(doc)) {
-                await push(ref.collection(name).doc(id), doc);
-            }
-        }
-        for (const id of beforeMap.keys()) {
-            if (!afterMap.has(id)) await remove(ref.collection(name).doc(id));
-        }
-    }
-
-    if (settings) await push(ref.collection('settings').doc('ops'), after.settings || {});
-    if (counters) await push(ref, { counters: after.counters || {} });
-    await flush();
-}
-
-/** تسجيل العملية في سجل التدقيق */
-async function auditLog(slug, { uid, name, action, detail, entityId = null }) {
-    try {
-        await tenantRef(slug).collection('auditLog').add({
-            id: null,
-            at: new Date().toISOString(),
-            action,
-            entity: action,
-            entityId,
-            by: name || uid,
-            detail: detail || '',
-            server: true
-        });
-    } catch (err) {
-        logger.warn('[ops] audit failed', err?.message);
-    }
 }
 
 // ------------------------------------------------------------------
