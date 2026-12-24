@@ -23,6 +23,7 @@
 | 17 | [RUNBOOKS](RUNBOOKS.md) | تشغيل واستجابة |
 | 18 | [LOCAL_SERVICE](LOCAL_SERVICE.md) | الخدمة المحلية |
 | 19 | [CLOUD_PLATFORM](CLOUD_PLATFORM.md) | المنصة السحابية |
+| 20 | [SAAS_PLATFORM](SAAS_PLATFORM.md) | المطاعم والفروع والمستخدمون والاشتراكات والفوترة والقوالب والمنيو والإضافات والإشعارات |
 
 ## مستندات القبول
 

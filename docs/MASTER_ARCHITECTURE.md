@@ -126,3 +126,25 @@
 `LOCAL_SERVICE` · `CLOUD_PLATFORM` · `WINDOWS_INSTALLATION` ·
 `DISASTER_RECOVERY` · `RUNBOOKS` · `FEATURE_COMPLETION_MATRIX` ·
 `IMPLEMENTATION_ROADMAP` · `TEST_REPORT` · `ZERO_COST_ARCHITECTURE`.
+
+## طبقة SaaS (R11–R12)
+
+```
+platform/index.html + js/platform/ui/saas-pages.js (13 مساراً)
+        │  Callable + __LAMSA_PLATFORM_SDK
+        ▼
+functions/platform-functions.js (26 دالة، platformActor + صلاحيات platform.*)
+        │  Admin SDK فقط
+        ▼
+platformTenants/{id} + branches/members + platformInvoices/Templates/Addons/
+Releases/Notifications
+        │  publishMenu
+        ▼
+tenants/{id}/menu_versions/published ← المنيو العام r/
+```
+
+- مصدر الحقيقة للمجال: `js/platform/saas.js`، ويُنسخ إلى `functions/`
+  عند النشر عبر `sync-domain.mjs`.
+- لا كتابة تشغيلية من اللوحة؛ الفروع هنا سجلات إدارية، والتشغيل محلي.
+- كل شاشة تقرأ عبر Callable؛ لا قراءة مباشرة من Firestore في المتصفح.
+- التفاصيل والعقود: `docs/SAAS_PLATFORM.md`.

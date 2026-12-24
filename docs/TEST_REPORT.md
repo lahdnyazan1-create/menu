@@ -3,18 +3,19 @@
 > **التاريخ:** 2026-12-21
 > **الفرع:** `arena/99270195-menu` (PR #15 مفتوح)
 > **البيئة:** Node v22.22.3 · npm 10.9.8 · Linux x86_64 · لا Java
-> **النطاق:** R0→R10 — الهوية، الترخيص، إغلاق السحابة، توقيع الطلبات،
-> idempotency، حذف المسار القديم، واجهة الأجهزة، الحزم، التوثيق.
+> **النطاق:** R0→R12 — الهوية، الترخيص، إغلاق السحابة، توقيع الطلبات،
+> idempotency، حذف المسار القديم، واجهة الأجهزة، الحزم، التوثيق،
+> ثم طبقة SaaS: المطاعم/الفروع/المستخدمون/الاشتراكات/الفوترة/القوالب/المنيو/الإضافات/الإشعارات/الإصدارات/التهيئة.
 
 ## 1. الملخص
 
 | الأمر | النتيجة | ملاحظة |
 |---|---|---|
-| `npm test` | ✅ **378 ناجح / 0 فشل / 8 تخطٍ** (386) | التخطي = rules emulator بلا Java |
+| `npm test` | ✅ **388 ناجح / 0 فشل / 9 تخطٍ** (397) | التخطي = rules emulator بلا Java |
 | `npm run check` | ✅ **14/14** | محاسبة/مخزون/ضريبة/واجهات |
 | `npm run smoke` | ✅ **18/18** | 13 مساراً + بيع + سجل + لا أخطاء JS |
 | `npm run pwa:check` | ✅ 62 أصلاً | آخر تحقق قبل هذه الدورة |
-| `npm run test:rules` | ⚠️ 0 ناجح / 8 تخطٍ محلياً | Java غير مثبت محلياً |
+| `npm run test:rules` | ⚠️ 0 ناجح / 9 تخطٍ محلياً | Java غير مثبت محلياً |
 | PR `emulator` | ✅ pass (56s) | run `51638029411` على GitHub |
 | `node --check` | ✅ | كل الملفات المعدلة/الجديدة |
 | Windows packaged smoke | ✅ CI `51638016961` | الحزمة فقط، **ليس** تثبيت Inno فعلي |
@@ -32,8 +33,10 @@
 | `tests/license-worker.test.mjs` | 3 | تسجيل مرة، تجديد يومي، إلغاء يوقف الكتابة، لا مهام بلا إعداد |
 | `tests/licensing-v1.test.mjs` | 3 | register/refresh/revoke، جهاز غير مسجل، grace |
 | `tests/licensing-heartbeat.test.mjs` | 2 | heartbeat، grace/expired + بقاء القراءة/النسخ ومنع الاستيراد |
-| `tests/rules-security.test.mjs` | 11 | لا كتابة سحابية، read-only، R6 لا قراءة كتالوج قديم |
-| `tests/rules-emulator.test.mjs` | 8 (skip) | قواعد Firestore/Storage — تحتاج Java |
+| `tests/rules-security.test.mjs` | 12 | لا كتابة سحابية، read-only، R6، مجموعات SaaS للمسؤول فقط |
+| `tests/platform-saas.test.mjs` | 8 | فروع/حدود/رموز، أعضاء وصلاحيات مخصّصة، اشتراكات، فواتير، قوالب، منيو، إضافات، إشعارات، إصدارات، تهيئة |
+| `tests/platform-console-saas.test.mjs` | 1 | رسم 13 مساراً في لوحة المنصة ببيانات حقيقية بلا أخطاء |
+| `tests/rules-emulator.test.mjs` | 9 (skip) | قواعد Firestore/Storage — تحتاج Java |
 | `tests/service-devices.test.mjs` | 6 | قائمة/حد/مفتاح/إلغاء/تدوير/كلمة مرور + بيانات الترخيص والسجل |
 | `tests/devices-ui.test.mjs` | 1 | عرض الأجهزة والمطعم والترخيص والتسجيل |
 | `tests/windows-packaging.test.mjs` | 5 | AppId ثابت، عدم حذف بيانات، لا أسرار، SMOKE يكتب SQLite |
@@ -52,7 +55,7 @@
 
 | القيد | الأثر |
 |---|---|
-| Java غير مثبت | 8 اختبارات قواعد Skipped |
+| Java غير مثبت | 9 اختبارات قواعد Skipped |
 | لا Windows | مثبّت Inno لم يُبنَ/يُثبّت هنا |
 | لا Firebase deploy | الدوال مختبرة كوحدات لا على مشروع حي |
 | لا staging | لا قبول إنتاجي |
@@ -62,10 +65,10 @@
 ## 5. سجل العينة
 
 ```text
-# tests 386
-# pass 378
+# tests 397
+# pass 388
 # fail 0
-# skipped 8
+# skipped 9
 
 14/14 فحصاً ناجحاً • 299ms
 18/18 فحص متصفح ناجح

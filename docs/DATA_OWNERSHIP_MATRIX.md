@@ -46,3 +46,20 @@
   العامل عليها؛ هذا ترحيل بيانات لا مصدر جديد.
 - `r/index.html` يقرأ `menu_versions/published` (وإن وُجد `public/profile`)
   فقط. لا fallback إلى `categories/products` الحية.
+
+## مجموعات المنصة SaaS (R11)
+
+| المجموعة | المالك | القراءة | الكتابة | الاحتفاظ |
+|---|---|---|---|---|
+| `platformTenants/{id}` | المنصة | مسؤول المنصة فقط | Admin SDK | دائم |
+| `platformTenants/{id}/branches` | المنصة | مسؤول المنصة فقط | Admin SDK | دائم |
+| `platformTenants/{id}/members` | المنصة | مسؤول المنصة فقط | Admin SDK | دائم |
+| `tenants/{id}/members` | المطعم/المنصة | عضو مصرح | Admin SDK | دائم |
+| `platformInvoices` | المنصة | مسؤول المنصة فقط | Admin SDK | دائم (لا حذف) |
+| `platformTemplates` | المنصة | مسؤول المنصة فقط | Admin SDK | دائم |
+| `platformAddons` | المنصة | مسؤول المنصة فقط | Admin SDK | دائم |
+| `platformReleases` | المنصة | مسؤول المنصة فقط | Admin SDK | دائم |
+| `platformNotifications` | المنصة | مسؤول المنصة فقط | Admin SDK | دائم |
+
+لا تحتوي هذه المجموعات بيانات تشغيل (مبيعات/مخزون)؛ تلك تبقى في SQLite
+المحلية ولا تُرفع إلا في نسخة مشفّرة اختيارية.

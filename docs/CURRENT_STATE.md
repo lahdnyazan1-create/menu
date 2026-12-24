@@ -35,6 +35,9 @@
 | `functions/licensing.js` | register/refresh/revoke موقّع |
 | `functions/index.js` | لا دوال كتابة تشغيلية (`opsCommitSale` وغيرها محذوفة) |
 | `firestore.rules` | سيرفر فقط للبيانات الحساسة، `write:false` للتشغيل |
+| `js/platform/saas.js` | طبقة SaaS: فروع، أعضاء، اشتراكات، فواتير، قوالب، منيو، إضافات، إشعارات، إصدارات، تهيئة |
+| `js/platform/ui/saas-pages.js` | 13 شاشة للوحة المنصة + مسارات `SAAS_ROUTES` |
+| `platform/index.html` | لوحة المنصة: 4 مسارات قديمة + 13 مسار SaaS |
 | `r/index.html` | منيو عام منشور فقط + سلة + طلب + PWA |
 | `admin/index.html` | إدارة منصة للقراءة فقط + ترحيل/استيراد معطّلان |
 | `manager/index.html` | لوحة مدير للقراءة فقط + CSV من النسخة المنشورة |
@@ -101,11 +104,12 @@ signature = HMAC-SHA256(secret, message)
 
 ## 6. الحالة التشغيلية
 
-- `npm test`: **386 اختباراً / 378 ناجح / 0 فشل / 8 تخطٍ** (Java غير متاح).
+- `npm test`: **397 اختباراً / 388 ناجح / 0 فشل / 9 تخطٍ** (Java غير متاح).
 - `npm run check`: **14/14**.
 - `npm run smoke`: **18/18**.
 - Windows packaged smoke: نجح في CI (run `51638016961`، commit `efa5536`)؛ **مثبّت Inno لم يُشغّل فعلياً**.
-- `firestore.rules` emulator: نجح في CI (`emulator` — run `51638029411`)؛ لم يُشغّل محلياً لغياب Java.
+- `firestore.rules` emulator: نجح في CI (`emulator` — run `51638333437`، commit `a20539e`)؛ لم يُشغّل محلياً لغياب Java.
+- طبقة SaaS: `platform-saas` 8/8 و`platform-console-saas` 1/1 (13 مساراً) — محلياً.
 - لا Firebase deploy، لا Billing، لا بيانات إنتاج.
 
 ## 7. الحواجز المتبقية قبل الإنتاج
@@ -115,6 +119,8 @@ signature = HMAC-SHA256(secret, message)
 3. backfill للطلبات السحابية القديمة (`pending` → `pending_delivery`) وتوقيعها.
 4. تشغيل rules emulator في CI والتحقق من `firestore.rules` المنشورة.
 5. موافقة المالك الصريحة على الدمج والنشر.
+6. إغلاق حدود SaaS: بوابة دفع، بريد/Push، تجديد تلقائي، ومزامنة الفروع
+   مع التطبيق المحلي (انظر `SAAS_PLATFORM` §10).
 
 ## 8. المستندات المرجعية
 
@@ -122,4 +128,4 @@ signature = HMAC-SHA256(secret, message)
 `ONLINE_ORDER_DELIVERY` · `BACKUP_AND_RESTORE` · `SECURITY_MODEL` ·
 `ZERO_COST_ARCHITECTURE` · `FEATURE_COMPLETION_MATRIX` · `TEST_REPORT` ·
 `V3_ACCEPTANCE_CHECKLIST` · `V3_FINAL_REPORT` · `WINDOWS_INSTALLATION` ·
-`DEVICE_MANAGEMENT`.
+`DEVICE_MANAGEMENT` · `SAAS_PLATFORM`.

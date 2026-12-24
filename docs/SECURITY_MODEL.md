@@ -98,3 +98,18 @@
 - `tests/service-security`, `auth-rate-limit`, `config-signing`,
   `backup-cloud`, `licensing-v1`, `order-delivery`.
 - أي تغيير في الحدود الأمنية يحتاج تحديث هذا المستند + اختبار.
+
+## طبقة SaaS (R11–R12)
+
+- `platformActor` يتحقق من `platformAdmin === true` من مستند المستخدم/التوكن،
+  ثم يحسب دور المنصة من السيرفر (`token.platformRole || user.platformRole`).
+- 9 صلاحيات `platform.*` جديدة؛ `platform_support` للقراءة فقط
+  (`billing.view`، `devices.view`).
+- `platformListDevices` يتطلب `platform.devices.view`، والإبطال يتطلب
+  `platform.devices.manage`.
+- صلاحيات عضو المطعم تُقرأ من `tenants/{id}/members/{uid}.permissions`،
+  وتُقصّ عبر `validatePermissions`، ويستخدمها `authorizeTenant` بدل الدور وحده.
+- مجموعات SaaS في Firestore: قراءة `platformAdmin` فقط، وكل كتابة
+  `false` من المتصفح؛ الدوال تكتب عبر Admin SDK.
+- دعوة مستخدم: ترفض بريداً مرتبطاً بمطعم آخر، وتعيد رابط تعيين كلمة مرور
+  بدل إرسال كلمة مرور.

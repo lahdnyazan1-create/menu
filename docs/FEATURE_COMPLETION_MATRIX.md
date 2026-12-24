@@ -18,7 +18,9 @@
 | R7 — واجهة الأجهزة | ✅ | `devices-ui`، `service-devices` (6) | UI منصة سحابية |
 | R8 — تكلفة صفرية | ✅ | `ZERO_COST_ARCHITECTURE` | — |
 | R9 — مثبّت ويندوز | 🟡 | `windows-packaging` (5)، CI packaged smoke | تثبيت Inno/UAC على Windows |
-| R10 — بوابات وتوثيق | ✅ | `npm test` 378/0، `check` 14/14، `smoke` 18/18 | staging |
+| R10 — بوابات وتوثيق | ✅ | `npm test` 388/0، `check` 14/14، `smoke` 18/18 | staging |
+| R11 — طبقة SaaS والمطاعم | ✅ | `platform-saas` (8)، `platform-console-saas` (1)، `SAAS_PLATFORM` | مزامنة الفروع المحلية، بوابة دفع |
+| R12 — لوحة المنصة 13 مساراً | ✅ | `platform-console` (2)، CI emulator | staging/نشر |
 
 ## 2. البيانات والتشغيل
 
@@ -118,7 +120,7 @@
 
 | المستند | الحالة |
 |---|---|
-| 11 مستنداً مرجعياً محدّثاً | ✅ |
+| 12 مستنداً مرجعياً محدّثاً | ✅ |
 | `CURRENT_STATE` مطابق للكود | ✅ |
 | تقرير نهائي عربي | ✅ |
 | لا ادعاء نجاح مثبّت/نشر لم يُنفّذ | ✅ |
@@ -128,3 +130,20 @@
 - **الوظائف الأساسية:** مكتملة ومختبرة.
 - **الجاهزية الإنتاجية:** **غير مكتملة** بسبب بنود Windows/staging/backfill/
   rules emulator/موافقة المالك.
+
+## 4. طبقة SaaS (R11–R12)
+
+| الميزة | الحالة | الدليل | المتبقي |
+|---|---|---|---|
+| مطاعم متعددة | ✅ | `platform-saas`، `platformOverview` | — |
+| فروع إدارية | ✅ | `platform-saas`، `platformListBranches` | مزامنة ثنائية مع المحلي |
+| مستخدمون وأدوار | ✅ | `platform-saas`، دعوة Auth | — |
+| صلاحيات مخصّصة | ✅ | `policy.authorizeTenant` + اختبار | — |
+| اشتراكات | ✅ | `setSubscription`، حالات | تجديد تلقائي |
+| فوترة | ✅ | فواتير وحالات | بوابة دفع |
+| قوالب وهوية | ✅ | `saveTemplate`/`assignTemplate` | تطبيق على الواجهة |
+| استوديو منيو | ✅ | `getMenuExperience`/`saveMenuExperience` | نشر من التطبيق |
+| إضافات | ✅ | `setTenantAddon` + `features` | — |
+| إشعارات | ✅ | مركز + تنبيهات مشتقة | بريد/Push |
+| إصدارات | ✅ | `createRelease` + `pushUpdate` | نشر Firebase |
+| تهيئة أولى | ✅ | 8 خطوات محسوبة | — |
