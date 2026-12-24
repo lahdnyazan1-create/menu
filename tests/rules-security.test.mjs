@@ -16,7 +16,8 @@ test('rules: وثيقة المطعم الأم لم تعد مقروءة علنا�
 });
 
 test('rules: الطلبات لا تُكتب من المتصفح، والملف العام يُكتب من السيرفر', () => {
-    const orders = firestore.slice(firestore.indexOf('match /orders/'), firestore.indexOf('match /members/'));
+    const start = firestore.indexOf('match /orders/{orderId}');
+    const orders = firestore.slice(start, firestore.indexOf('match /members/{memberId}', start));
     assert.match(orders, /allow create, update, delete: if false;/);
     assert.match(firestore, /match \/public\/\{docId\} \{[\s\S]*?allow read: if docId == 'profile'/);
     assert.match(firestore, /match \/public\/\{docId\} \{[\s\S]*?allow write: if false;/);
@@ -118,4 +119,15 @@ test('R6: لا مسار قراءة تشغيلي قديم للمنيو من Fires
     assert.ok(!/collection\s*\(\s*db\s*,\s*['"]tenants['"][^)]*['"](categories|products)['"]/.test(publicMenu), 'المنيو العام لا يقرأ الكتالوج التشغيلي');
     assert.match(publicMenu, /menu_versions.*published|published.*menu_versions/);
     assert.match(cloudStore, /CLOUD_STORE_STATUS|disabled/);
+});
+
+test('SaaS: مجموعات المنصة المركزية للقراءة فقط وكتابة السيرفر', async () => {
+    const { readFileSync } = await import('node:fs');
+    const rules = readFileSync(`${process.cwd()}/firestore.rules`, 'utf8');
+    for (const name of ['platformInvoices', 'platformTemplates', 'platformAddons', 'platformReleases', 'platformNotifications']) {
+        assert.ok(rules.includes(`match /${name}/`), `قاعدة مفقودة: ${name}`);
+    }
+    assert.match(rules, /match \/platformTenants\/\{tenantId\}[\s\S]{0,500}match \/branches\//);
+    assert.match(rules, /match \/platformTenants\/\{tenantId\}[\s\S]{0,500}match \/members\//);
+    assert.ok(!/allow write: if true/.test(rules));
 });

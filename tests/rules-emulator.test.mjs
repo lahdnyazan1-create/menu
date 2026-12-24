@@ -174,3 +174,23 @@ test('rules emulator: عضو مطعم آخر لا يكتب في Storage هذا �
     await assertSucceeds(other.ref('tenants/other/products/own.png').put(new Uint8Array([1]), { contentType: 'image/png' }));
     await assertFails(other.ref('tenants/demo/products/cross.png').put(new Uint8Array([1]), { contentType: 'image/png' }));
 });
+
+test('rules emulator: مجموعات SaaS للمسؤول فقط وكتابة السيرفر فقط', when, async () => {
+    await testEnv.withSecurityRulesDisabled(async context => {
+        const db = context.firestore();
+        await db.doc('platformInvoices/inv-1').set({ tenantId: 'demo', amountMinor: 100, status: 'sent' });
+        await db.doc('platformTenants/demo/branches/main').set({ code: 'MAIN', status: 'active' });
+        await db.doc('platformTenants/demo/members/owner-uid').set({ role: 'owner', active: true });
+    });
+    const admin = testEnv.authenticatedContext('admin-uid', { platformAdmin: true }).firestore();
+    const anon = testEnv.unauthenticatedContext().firestore();
+    const owner = testEnv.authenticatedContext('owner-uid').firestore();
+    const invoice = await assertSucceeds(admin.doc('platformInvoices/inv-1').get());
+    assert.equal(invoice.data().status, 'sent');
+    await assertSucceeds(admin.doc('platformTenants/demo/branches/main').get());
+    await assertSucceeds(admin.doc('platformTenants/demo/members/owner-uid').get());
+    await assertFails(anon.doc('platformInvoices/inv-1').get());
+    await assertFails(owner.doc('platformInvoices/inv-1').get());
+    await assertFails(admin.doc('platformInvoices/inv-1').set({ status: 'paid' }));
+    await assertFails(admin.doc('platformTenants/demo/branches/main').set({ code: 'X' }));
+});
