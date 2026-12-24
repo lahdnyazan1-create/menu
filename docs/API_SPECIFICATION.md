@@ -154,12 +154,12 @@ Content-Type: application/json  # للطلبات المتغيرة
 | Recipes | `GET /api/v1/recipes`, `GET /api/v1/recipes/{productId}`, `PUT /api/v1/recipes/{productId}` | تكلفة من مخزون الفرع + Cost snapshot |
 | Accounting | `GET/POST /api/v1/journals`, `GET /api/v1/accounting/trial-balance` | رفض القيد غير المتوازن |
 | VAT | `GET /api/v1/vat/summary`, `POST /api/v1/vat/settlements`, `GET /api/v1/fiscal-periods`, `POST /api/v1/fiscal-periods/{id}/reopen` | إقفال فترة + إعادة فتح بصلاحية |
-| Menu | `POST /api/v1/menu/categories`, `POST /api/v1/menu/products`, `POST /api/v1/menu/publish` | Publish = outbox |
-| Orders | `GET /api/v1/orders/inbox?cursor=`, `POST /api/v1/orders/{id}/ack` | ACK بعد Commit |
-| Devices | `GET/POST/PATCH /api/v1/devices` | — |
+| Menu/Publishing | `GET /api/v1/publishing/preview`, `GET /api/v1/publishing/status`, `POST /api/v1/publishing/menu` | HMAC + Hash idempotent؛ بلا تكلفة/مخزون |
+| Orders | `GET/POST /api/v1/orders/inbox`, `POST /api/v1/orders/inbox/{id}/ack`, `GET /api/v1/events` | ACK صريح بعد Commit + SSE |
+| Devices | `GET/POST/PATCH /api/v1/devices` | تدوير/إبطال موجود |
 | Sync | `GET /api/v1/sync/status`, `POST /api/v1/sync/retry` | — |
 | Backup | `POST /api/backup`, `GET /api/backups`, `POST /api/restore` | `encrypt:true` + `retentionKeep`؛ مفتاح `LAMSA_BACKUP_KEY` |
-| Health | `GET /api/v1/health` | — |
+| Health/License | `GET /api/health`, `GET /api/v1/licensing/status`, `POST /api/v1/licensing/heartbeat` | Grace ثم Read-only + Clock skew |
 | Migration | `platform-service/migrations/index.mjs` | فهارس `sales/journal/stock` مع Rollback |
 
 ### 4.1.1 عقود v1 المنفذة (M1.4–M1.8)

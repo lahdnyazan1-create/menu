@@ -39,6 +39,7 @@ import { purchaseOrders, normalizePurchaseLines, normalizeReceiptLines } from '.
 import { recipeCostView, normalizeRecipeInput } from './domain/recipes.mjs';
 import { journalList, trialBalance, validateJournalInput } from './domain/accounting.mjs';
 import { vatSummary, fiscalPeriods, periodOverlap, validatePeriod } from './domain/vat.mjs';
+import { createPublishingAgent } from './sync/publishing-agent.mjs';
 import { UNITS } from '../js/ops/domain/inventory.js';
 import { stateFromDocs, diffState } from '../js/ops/connect/service-store.js';
 import { resolveRolePermissions, isTenantRole, PLATFORM_ROLES } from '../js/platform/roles.js';
@@ -497,6 +498,14 @@ export function createLocalService({
     }
 
     const tenantSlug = db.tenantId;
+    const eventClients = new Set();
+
+    function broadcastEvent(type, data) {
+        const frame = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+        for (const client of [...eventClients]) {
+            try { client.write(frame); } catch { eventClients.delete(client); }
+        }
+    }
 
     function requestHostname(req) {
         const raw = String(req.headers.host || '').trim().toLowerCase();
@@ -990,6 +999,23 @@ export function createLocalService({
             }
             const user = session.user;
 
+            if (route === 'GET /api/v1/events') {
+                res.writeHead(200, {
+                    'content-type': 'text/event-stream; charset=utf-8',
+                    'cache-control': 'no-cache, no-transform',
+                    connection: 'keep-alive',
+                    'x-accel-buffering': 'no'
+                });
+                res.write(`retry: 3000\nevent: ready\ndata: ${JSON.stringify({ at: new Date().toISOString(), tenantId })}\n\n`);
+                eventClients.add(res);
+                const timer = setInterval(() => {
+                    try { res.write(`event: ping\ndata: ${Date.now()}\n\n`); } catch { /* ignore */ }
+                }, 15000);
+                timer.unref?.();
+                req.on('close', () => { clearInterval(timer); eventClients.delete(res); });
+                return;
+            }
+
             if (route === 'GET /api/me') {
                 const state = entitlements();
                 json(res, 200, {
@@ -1001,6 +1027,180 @@ export function createLocalService({
                         writable: state.ent.writable,
                         storage: state.config?.tenant?.storage || null
                     } : null
+                });
+                return;
+            }
+
+            // ---- صندوق طلبات القنوات السحابية (M2.5) ----
+            const inboxAck = url.pathname.match(/^\/api\/v1\/orders\/inbox\/([A-Za-z0-9:_\-.]+)\/ack$/);
+            if (url.pathname === '/api/v1/orders/inbox' || inboxAck) {
+                if (req.method === 'POST' && inboxAck) {
+                    if (!requirePermission(res, user, 'sales.create')) return;
+                    const row = db.raw.prepare('SELECT * FROM online_order_inbox WHERE id = ?').get(inboxAck[1]);
+                    if (!row) {
+                        json(res, 404, { ok: false, error: 'ORDER_NOT_FOUND', message: 'الطلب غير موجود في الصندوق' });
+                        return;
+                    }
+                    if (row.status === 'acked') {
+                        json(res, 200, { ok: true, duplicate: true, order: { id: row.id, cloudId: row.cloud_id, status: row.status, ackAt: row.ack_at } });
+                        return;
+                    }
+                    const at = new Date().toISOString();
+                    db.raw.prepare("UPDATE online_order_inbox SET status = 'acked', ack_at = ?, ack_by = ? WHERE id = ? AND status = 'pending'")
+                        .run(at, user.email, row.id);
+                    db.audit({ actor: user.email, action: 'order.inbox.ack', detail: row.cloud_id });
+                    broadcastEvent('order.ack', { id: row.id, cloudId: row.cloud_id, status: 'acked', ackAt: at });
+                    json(res, 200, { ok: true, duplicate: false, order: { id: row.id, cloudId: row.cloud_id, status: 'acked', ackAt: at } });
+                    return;
+                }
+                if (req.method === 'GET') {
+                    if (!requirePermission(res, user, 'sales.view')) return;
+                    const rawLimit = url.searchParams.get('limit');
+                    const rawCursor = url.searchParams.get('cursor');
+                    if (rawLimit != null && (!/^[1-9][0-9]*$/.test(rawLimit) || Number(rawLimit) > 100)) {
+                        json(res, 400, { ok: false, error: 'INVALID_LIMIT', message: 'حد الصفحة بين 1 و100' });
+                        return;
+                    }
+                    if (rawCursor != null && !/^(0|[1-9][0-9]*)$/.test(rawCursor)) {
+                        json(res, 400, { ok: false, error: 'INVALID_CURSOR', message: 'cursor غير صالح' });
+                        return;
+                    }
+                    const status = url.searchParams.get('status') || 'pending';
+                    if (!['pending', 'acked', 'all'].includes(status)) {
+                        json(res, 400, { ok: false, error: 'INVALID_STATUS', message: 'حالة غير معروفة' });
+                        return;
+                    }
+                    const limit = Number(rawLimit || 50);
+                    const cursor = Number(rawCursor || 0);
+                    const where = status === 'all' ? '' : 'WHERE status = ?';
+                    const params = status === 'all' ? [] : [status];
+                    const total = Number(db.raw.prepare(`SELECT COUNT(*) AS n FROM online_order_inbox ${where}`).get(...params).n);
+                    const rows = db.raw.prepare(`SELECT * FROM online_order_inbox ${where} ORDER BY received_at DESC, id DESC LIMIT ? OFFSET ?`)
+                        .all(...params, limit, cursor)
+                        .map(row => ({
+                            id: row.id, cloudId: row.cloud_id, source: row.source, status: row.status,
+                            receivedAt: row.received_at, ackAt: row.ack_at, ackBy: row.ack_by,
+                            order: JSON.parse(row.payload)
+                        }));
+                    json(res, 200, {
+                        ok: true, rows, total,
+                        hasMore: cursor + limit < total,
+                        nextCursor: cursor + limit < total ? cursor + limit : null
+                    });
+                    return;
+                }
+                if (req.method === 'POST') {
+                    if (!requirePermission(res, user, 'sales.create')) return;
+                    const body = await readBody(req);
+                    const order = body.order && typeof body.order === 'object' ? body.order : body;
+                    const cloudId = String(body.cloudId || order.id || order.orderId || '').trim();
+                    if (!cloudId || cloudId.length > 120) {
+                        json(res, 400, { ok: false, error: 'CLOUD_ID_REQUIRED', message: 'معرّف الطلب السحابي مطلوب' });
+                        return;
+                    }
+                    const payload = JSON.stringify(order);
+                    if (Buffer.byteLength(payload, 'utf8') > 64 * 1024) {
+                        json(res, 413, { ok: false, error: 'ORDER_TOO_LARGE', message: 'حجم الطلب كبير' });
+                        return;
+                    }
+                    const existing = db.raw.prepare('SELECT * FROM online_order_inbox WHERE cloud_id = ?').get(cloudId);
+                    if (existing) {
+                        json(res, 200, {
+                            ok: true, duplicate: true,
+                            order: { id: existing.id, cloudId: existing.cloud_id, status: existing.status, ackAt: existing.ack_at }
+                        });
+                        return;
+                    }
+                    const id = `ord_${sha256(cloudId).slice(0, 24)}`;
+                    const at = new Date().toISOString();
+                    db.raw.prepare('INSERT INTO online_order_inbox(id, cloud_id, source, payload, status, received_at) VALUES(?,?,?,?,?,?)')
+                        .run(id, cloudId, String(body.source || 'online').slice(0, 40), payload, 'pending', at);
+                    db.audit({ actor: user.email, action: 'order.inbox.receive', detail: cloudId });
+                    broadcastEvent('order.inbox', { id, cloudId, status: 'pending', receivedAt: at });
+                    json(res, 200, { ok: true, duplicate: false, order: { id, cloudId, status: 'pending', receivedAt: at, order } });
+                    return;
+                }
+                json(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
+                return;
+            }
+
+            if (url.pathname === '/api/v1/publishing/preview' || url.pathname === '/api/v1/publishing/status' || url.pathname === '/api/v1/publishing/menu') {
+                if (req.method === 'GET' && url.pathname === '/api/v1/publishing/preview') {
+                    if (!requirePermission(res, user, 'settings.view')) return;
+                    const agent = createPublishingAgent({ db, endpoint: process.env.LAMSA_PUBLISH_URL || null, secret: process.env.LAMSA_PUBLISH_SECRET || null });
+                    const { catalog, hash } = agent.snapshot({ tenantId });
+                    json(res, 200, { ok: true, hash, catalog });
+                    return;
+                }
+                if (req.method === 'GET' && url.pathname === '/api/v1/publishing/status') {
+                    if (!requirePermission(res, user, 'settings.view')) return;
+                    const agent = createPublishingAgent({ db, endpoint: process.env.LAMSA_PUBLISH_URL || null, secret: process.env.LAMSA_PUBLISH_SECRET || null });
+                    json(res, 200, { ok: true, ...agent.status() });
+                    return;
+                }
+                if (req.method === 'POST' && url.pathname === '/api/v1/publishing/menu') {
+                    if (!requirePermission(res, user, 'settings.manage')) return;
+                    const body = await readBody(req);
+                    const endpoint = process.env.LAMSA_PUBLISH_URL || null;
+                    const secret = process.env.LAMSA_PUBLISH_SECRET || null;
+                    if (!endpoint || !secret) {
+                        json(res, 503, { ok: false, error: 'PUBLISH_NOT_CONFIGURED', message: 'LAMSA_PUBLISH_URL/SECRET غير مهيأين' });
+                        return;
+                    }
+                    const agent = createPublishingAgent({ db, endpoint, secret });
+                    try {
+                        const result = await agent.publish({ tenantId, force: body.force === true, actor: user.email });
+                        json(res, 200, { ok: true, ...result });
+                    } catch (error) {
+                        json(res, error?.code === 'PUBLISH_NOT_CONFIGURED' ? 503 : 502, { ok: false, error: error?.code || 'PUBLISH_FAILED', message: error?.message || 'فشل النشر' });
+                    }
+                    return;
+                }
+                json(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
+                return;
+            }
+
+            if (route === 'GET /api/v1/licensing/status' || route === 'POST /api/v1/licensing/heartbeat') {
+                const state = entitlements();
+                const last = db.raw.prepare('SELECT value FROM meta WHERE key = ?').get('last_heartbeat_at');
+                const license = state?.ent?.license || null;
+                if (route === 'POST /api/v1/licensing/heartbeat') {
+                    const body = await readBody(req);
+                    const at = new Date().toISOString();
+                    const clock = body.clock ? new Date(body.clock) : null;
+                    const skewSeconds = clock && Number.isFinite(clock.getTime())
+                        ? Math.round((Date.now() - clock.getTime()) / 1000) : 0;
+                    db.raw.prepare('INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+                        .run('last_heartbeat_at', at);
+                    db.raw.prepare('INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+                        .run('last_heartbeat_meta', JSON.stringify({
+                            at, by: user.email, appVersion: String(body.appVersion || '').slice(0, 40),
+                            platform: String(body.platform || '').slice(0, 40), clockSkewSeconds: skewSeconds
+                        }));
+                    db.audit({ actor: user.email, action: 'license.heartbeat', detail: String(body.appVersion || '') });
+                    json(res, 200, {
+                        ok: true,
+                        at,
+                        clockSkewSeconds: skewSeconds,
+                        clockSkewSuspicious: Math.abs(skewSeconds) > 300,
+                        installationId: db.installationId(),
+                        tenantId,
+                        status: state?.ent?.status || null,
+                        license,
+                        writable: state?.ent?.writable !== false
+                    });
+                    return;
+                }
+                json(res, 200, {
+                    ok: true,
+                    installationId: db.installationId(),
+                    tenantId,
+                    status: state?.ent?.status || null,
+                    license,
+                    features: state?.ent?.enabled || [],
+                    limits: state?.ent?.limits || {},
+                    writable: state?.ent?.writable !== false,
+                    lastHeartbeatAt: last?.value || null
                 });
                 return;
             }

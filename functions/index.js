@@ -34,6 +34,7 @@ import { createOpsSync } from './ops-sync.js';
 import { createPlatformFunctions } from './platform-functions.js';
 import { createPublicOrderService, createPublicOrderHandler } from './public-orders.js';
 import { createPublicProfileSync } from './public-profile.js';
+import { createPublishHandler } from './publishing.js';
 
 initializeApp();
 const db = getFirestore();
@@ -126,6 +127,7 @@ export const syncPublicProfile = createPublicProfileSync({ logger });
 
 // أسرار الإنتاج: يحقنها Secret Manager في بيئة الدالة فقط عند ربطها
 const platformSigningKeySecret = defineSecret('PLATFORM_SIGNING_KEY');
+const publishSecret = defineSecret('PUBLISH_SECRET');
 
 function secretValue(secretParam) {
     try {
@@ -427,6 +429,8 @@ export const opsRunOperation = onCall({ region: 'europe-west1', memory: '512MiB'
 // ------------------------------------------------------------------
 //  مزامنة السحابة ووظائف المنصة — نفس طبقة القواعد المختبَرة
 // ------------------------------------------------------------------
+export const publishMenu = createPublishHandler({ db, getSecret: () => secretValue(publishSecret) });
+
 const opsSync = createOpsSync({ db, access: tenantAccess });
 export const opsSyncPush = opsSync.opsSyncPush;
 export const opsSyncPull = opsSync.opsSyncPull;

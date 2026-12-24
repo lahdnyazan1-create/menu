@@ -140,6 +140,12 @@ service cloud.firestore {
         allow write: if !platformAdmin() && hasPerm(tenantId, 'menu.manage');
       }
 
+      // ---- إصدارات المنيو المنشورة: الكتابة من Cloud Function فقط ----
+      match /menu_versions/{versionId} {
+        allow read: if versionId == 'published' || canReadTenant(tenantId);
+        allow write: if false;
+      }
+
       // ---- الملف العام: حقول مسموحة فقط، يُكتب من Cloud Function ----
       match /public/{docId} {
         allow read: if docId == 'profile';

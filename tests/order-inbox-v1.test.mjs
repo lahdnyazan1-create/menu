@@ -1,0 +1,92 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { bootTenant } from './support/tenant-fixture.mjs';
+
+const order = (id = 'cloud-order-1') => ({
+    id,
+    customerName: 'سامي',
+    location: 'رام الله',
+    items: [{ productId: 'p1', qty: 2 }],
+    total: 2000,
+    createdAt: new Date().toISOString()
+});
+
+test('order inbox v1: استقبال idempotent وقائمة وACK بعد التثبيت', async () => {
+    const t = await bootTenant();
+    try {
+        const first = await t.call('POST', '/api/v1/orders/inbox', { order: order() });
+        assert.equal(first.status, 200, JSON.stringify(first.body));
+        assert.equal(first.body.duplicate, false);
+        assert.equal(first.body.order.status, 'pending');
+        assert.match(first.body.order.id, /^ord_/);
+
+        const replay = await t.call('POST', '/api/v1/orders/inbox', { order: order() });
+        assert.equal(replay.body.duplicate, true);
+        assert.equal(replay.body.order.id, first.body.order.id);
+
+        const list = await t.call('GET', '/api/v1/orders/inbox?limit=10');
+        assert.equal(list.body.total, 1);
+        assert.equal(list.body.rows[0].order.customerName, 'سامي');
+        assert.equal(list.body.rows[0].status, 'pending');
+
+        const ack = await t.call('POST', `/api/v1/orders/inbox/${first.body.order.id}/ack`, {});
+        assert.equal(ack.status, 200);
+        assert.equal(ack.body.order.status, 'acked');
+        const again = await t.call('POST', `/api/v1/orders/inbox/${first.body.order.id}/ack`, {});
+        assert.equal(again.body.duplicate, true);
+
+        assert.equal((await t.call('GET', '/api/v1/orders/inbox')).body.total, 0, 'المؤكد خارج pending');
+        assert.equal((await t.call('GET', '/api/v1/orders/inbox?status=acked')).body.total, 1);
+        assert.equal((await t.call('GET', '/api/v1/orders/inbox?status=all')).body.total, 1);
+    } finally { await t.stop(); }
+});
+
+test('order inbox v1: رفض المعرّف الناقص والحدود والحالة غير المعروفة', async () => {
+    const t = await bootTenant();
+    try {
+        assert.equal((await t.call('POST', '/api/v1/orders/inbox', { customerName: 'x' })).status, 400);
+        assert.equal((await t.call('GET', '/api/v1/orders/inbox?limit=0')).status, 400);
+        assert.equal((await t.call('GET', '/api/v1/orders/inbox?limit=101')).status, 400);
+        assert.equal((await t.call('GET', '/api/v1/orders/inbox?status=bad')).status, 400);
+        assert.equal((await t.call('POST', '/api/v1/orders/inbox/ghost/ack', {})).status, 404);
+    } finally { await t.stop(); }
+});
+
+test('order inbox v1: صفحات وترتيب الأحدث أولاً', async () => {
+    const t = await bootTenant();
+    try {
+        for (let index = 0; index < 5; index += 1) {
+            const received = await t.call('POST', '/api/v1/orders/inbox', { order: order(`cloud-order-${index}`) });
+            assert.equal(received.status, 200);
+            await new Promise(resolve => setTimeout(resolve, 3));
+        }
+        const first = await t.call('GET', '/api/v1/orders/inbox?limit=2');
+        assert.equal(first.body.rows.length, 2);
+        assert.equal(first.body.hasMore, true);
+        assert.equal(first.body.nextCursor, 2);
+        const second = await t.call('GET', `/api/v1/orders/inbox?limit=2&cursor=${first.body.nextCursor}`);
+        assert.equal(second.body.rows.length, 2);
+        const page = [...first.body.rows, ...second.body.rows];
+        assert.equal(new Set(page.map(row => row.id)).size, 4);
+        assert.equal(first.body.rows[0].cloudId, 'cloud-order-4', 'الأحدث أولاً');
+    } finally { await t.stop(); }
+});
+
+test('order inbox v1: صلاحيات الكاشير والمدير', async () => {
+    const t = await bootTenant();
+    try {
+        const created = await t.call('POST', '/api/users', { name: 'كاشير', email: 'cashier-inbox@example.com', role: 'cashier', password: 'cashier-pass-1234' });
+        assert.ok([200, 201].includes(created.status));
+        const login = await t.rawCall('POST', '/api/auth/login', { email: 'cashier-inbox@example.com', password: 'cashier-pass-1234' });
+        t.setToken(login.body.token);
+        assert.equal((await t.call('POST', '/api/v1/orders/inbox', { order: order('cashier-order') })).status, 200);
+        assert.equal((await t.call('GET', '/api/v1/orders/inbox')).status, 200);
+
+        await t.login();
+        const viewer = await t.call('POST', '/api/users', { name: 'محاسب', email: 'accountant-inbox@example.com', role: 'accountant', password: 'accountant-pass-1234' });
+        assert.ok([200, 201].includes(viewer.status));
+        const accountant = await t.rawCall('POST', '/api/auth/login', { email: 'accountant-inbox@example.com', password: 'accountant-pass-1234' });
+        t.setToken(accountant.body.token);
+        assert.equal((await t.call('POST', '/api/v1/orders/inbox', { order: order('accountant-order') })).status, 403);
+    } finally { await t.stop(); }
+});

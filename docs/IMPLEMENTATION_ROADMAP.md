@@ -74,13 +74,13 @@ M1.9 (`tests/service-cutover.test.mjs`، 2)، M1.10 (كل الإجراءات ا�
 
 | # | المهمة | الملفات | الاعتماديات | المخاطر | الاختبار | القبول | Rollback |
 |---|---|---|---|---|---|---|---|
-| M2.1 | `menu_versions` + `published_state` سحابياً | `functions/publishing.js` (جديد), `firestore.rules` | M1.11 | تسريب حقول | اختبار Schema | Public بلا تكلفة/مخزون | حذف Collection |
-| M2.2 | `POST /api/v1/publishing/menu` + Sync Agent محلي | `platform-service/sync/agent.mjs` (جديد), `js/platform/sync.js` | M2.1 | فشل صامت | اختبار Hash/تكرار | Publish Idempotent | إيقاف Agent |
+| M2.1 | `menu_versions` + `published_state` سحابياً ✅ 2026-12-21 | `functions/publishing-core.js`, `publishing.js`, `firestore.rules` | M1.11 | تسريب حقول | `tests/publishing-core.test.mjs` (3) | Public بلا تكلفة/مخزون | حذف Collection |
+| M2.2 | `POST /api/v1/publishing/menu` + Sync Agent محلي ✅ 2026-12-21 | `platform-service/sync/publishing-agent.mjs` | M2.1 | فشل صامت | `tests/publishing-v1.test.mjs` (5) | Publish Idempotent + HMAC | إيقاف Agent |
 | M2.3 | Public Menu يقرأ المنشور لا الحي | `r/index.html`, `r/app.js` | M2.2 | رابط قديم | E2E نشر | يعرض Published فقط | إرجاع القراءة الحية |
 | M2.4 | `POST /api/v1/orders/{slug}` سحابياً | `functions/orders.js` (جديد) | M2.2 | أسعار مزيفة | اختبار Total | يعيد الحساب | تعطيل Endpoint |
-| M2.5 | Order Inbox محلي + ACK بعد Commit | `sync/inbox.mjs`, `db.mjs` | M2.4, M1.1 | طلب مكرر | اختبار ACK ضائع | لا تكرار | مسح Inbox |
-| M2.6 | Realtime/SSE لإشعار الطلبات | `platform-service/events.mjs` | M2.5 | حمل | اختبار اتصال | إشعار فوري | Polling |
-| M2.7 | Heartbeat + License Refresh + Installation | `sync/heartbeat.mjs`, `config.mjs` | M0.6 | Clock skew | اختبار Grace | Grace ثم Read-only | تعطيل Heartbeat |
+| M2.5 | Order Inbox محلي + ACK بعد Commit ✅ 2026-12-21 | `migrations/002-online-order-inbox.mjs`, `server.mjs` | M2.4, M1.1 | طلب مكرر | `tests/order-inbox-v1.test.mjs` (4) | لا تكرار + ACK صريح | مسح Inbox |
+| M2.6 | Realtime/SSE لإشعار الطلبات ✅ 2026-12-21 (محلي) | `server.mjs` (`/api/v1/events`) | M2.5 | حمل | اختبار اتصال | إشعار فوري | Polling |
+| M2.7 | Heartbeat + License Refresh + Installation ✅ محلي 2026-12-21 | `server.mjs` (`/api/v1/licensing/*`), `config.mjs` | M0.6 | Clock skew | `tests/licensing-heartbeat.test.mjs` (2) | Grace ثم Read-only | تعطيل Heartbeat؛ Refresh السحابي عبر config الموقّع |
 | M2.8 | Device registration/revocation | `server.mjs`, `functions/` | M2.7 | قفل مستخدم | اختبار حد | حد مطبق | إعادة تفعيل يدوي |
 
 ---
