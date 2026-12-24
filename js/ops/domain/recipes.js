@@ -9,6 +9,7 @@ import { convertQty, roundQty, findLevel } from './inventory.js';
 
 export function createRecipe(input = {}) {
     return {
+        id: input.id || input.productId || null,
         productId: input.productId || null,
         name: input.name || '',
         // مكونات الوصفة: كمية بوحدة الصنف نفسه (أو محوّلة)

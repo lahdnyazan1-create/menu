@@ -27,10 +27,18 @@ import { verifyTenantConfig, resolveLocalEntitlements, canWriteStore } from './c
 import { accessForOperation } from '../js/platform/access-map.js';
 import {
     commitSale, refundSaleCompletely, openShift, closeShift,
-    receiveDirect, recordWaste, stockCount, transferStock, addInventoryItem
+    receiveDirect, recordWaste, stockCount, transferStock, addInventoryItem,
+    createPurchaseOrder, sendPurchaseOrder, receivePurchaseOrder
 } from '../js/ops/domain/operations.js';
 import { shiftTotals } from '../js/ops/domain/sales.js';
+import { createRecipe } from '../js/ops/domain/recipes.js';
+import { createJournal, journalForVatSettlement } from '../js/ops/domain/ledger.js';
+import { sequenceRef } from '../js/ops/core/id.js';
 import { inventoryBalances, inventoryMovements, normalizeInventoryLines } from './domain/inventory.mjs';
+import { purchaseOrders, normalizePurchaseLines, normalizeReceiptLines } from './domain/purchasing.mjs';
+import { recipeCostView, normalizeRecipeInput } from './domain/recipes.mjs';
+import { journalList, trialBalance, validateJournalInput } from './domain/accounting.mjs';
+import { vatSummary, fiscalPeriods, periodOverlap, validatePeriod } from './domain/vat.mjs';
 import { UNITS } from '../js/ops/domain/inventory.js';
 import { stateFromDocs, diffState } from '../js/ops/connect/service-store.js';
 import { resolveRolePermissions, isTenantRole, PLATFORM_ROLES } from '../js/platform/roles.js';
@@ -393,10 +401,14 @@ export function stateForServerSale(docs, tenantId) {
     const journalSequences = (state.journals || [])
         .map(journal => Number(String(journal.id || '').split('-').pop()))
         .filter(Number.isFinite);
+    const purchaseSequences = (state.purchaseOrders || [])
+        .map(order => Number(String(order.number || '').split('-').pop()))
+        .filter(Number.isFinite);
     state.counters = {
         ...(state.counters || {}),
         sales: sequences.length ? Math.max(...sequences) : 0,
-        journal: journalSequences.length ? Math.max(...journalSequences) : 0
+        journal: journalSequences.length ? Math.max(...journalSequences) : 0,
+        purchase: purchaseSequences.length ? Math.max(...purchaseSequences) : 0
     };
     return state;
 }
@@ -1381,6 +1393,582 @@ export function createLocalService({
                         total: saved.total
                     },
                     cursor: committed.cursor
+                });
+                return;
+            }
+
+            // ---- المحاسبة: قيود متوازنة وميزان مراجعة (M1.7) ----
+            if (req.method === 'GET' && (url.pathname === '/api/v1/journals' || url.pathname === '/api/v1/accounting/trial-balance')) {
+                if (!requirePermission(res, user, 'accounting.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const branchId = url.searchParams.get('branchId');
+                if (branchId && !(current.branches || []).some(branch => branch.id === branchId)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                if (url.pathname === '/api/v1/accounting/trial-balance') {
+                    json(res, 200, { ok: true, branchId: branchId || null, ...trialBalance(current, { branchId: branchId || null }) });
+                    return;
+                }
+                const rawLimit = url.searchParams.get('limit');
+                const rawCursor = url.searchParams.get('cursor');
+                if (rawLimit != null && (!/^[1-9][0-9]*$/.test(rawLimit) || Number(rawLimit) > 200)) {
+                    json(res, 400, { ok: false, error: 'INVALID_LIMIT', message: 'حد الصفحة بين 1 و200' });
+                    return;
+                }
+                if (rawCursor != null && !/^(0|[1-9][0-9]*)$/.test(rawCursor)) {
+                    json(res, 400, { ok: false, error: 'INVALID_CURSOR', message: 'cursor غير صالح' });
+                    return;
+                }
+                json(res, 200, {
+                    ok: true,
+                    branchId: branchId || null,
+                    ...journalList(current, {
+                        branchId: branchId || null,
+                        from: url.searchParams.get('from') || null,
+                        to: url.searchParams.get('to') || null,
+                        limit: Number(rawLimit || 50),
+                        cursor: Number(rawCursor || 0)
+                    })
+                });
+                return;
+            }
+
+            if (req.method === 'POST' && url.pathname === '/api/v1/journals') {
+                if (!requirePermission(res, user, 'accounting.journal')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const fingerprint = sha256(stableStringify({ ...body, idempotencyKey: undefined }));
+                const idempotencyKey = `journal:create:${token}:${fingerprint.slice(0, 16)}`;
+                const priorKey = db.raw.prepare('SELECT key FROM ops_log WHERE key LIKE ? LIMIT 1').get(`journal:create:${token}:%`);
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                if (priorKey) {
+                    if (priorKey.key !== idempotencyKey) {
+                        json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح القيد استُخدم لطلب مختلف' });
+                        return;
+                    }
+                    const stored = db.raw.prepare('SELECT result FROM ops_log WHERE key = ?').get(idempotencyKey);
+                    json(res, 200, { ok: true, duplicate: true, result: stored ? JSON.parse(stored.result || '{}') : null });
+                    return;
+                }
+                const branchId = body.branchId ? String(body.branchId) : null;
+                if (branchId && !(current.branches || []).some(branch => branch.id === branchId)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                let normalized;
+                try {
+                    normalized = validateJournalInput(current, { ...body, branchId });
+                } catch (error) {
+                    json(res, error?.status || 400, {
+                        ok: false, error: error?.code || 'JOURNAL_REJECTED',
+                        message: error?.message || 'قيد غير صالح',
+                        debit: error?.debit, credit: error?.credit
+                    });
+                    return;
+                }
+                const number = Math.max(0, Number(current.counters?.journal) || 0) + 1;
+                const journal = createJournal({
+                    date: new Date(`${normalized.date}T12:00:00.000Z`),
+                    memo: normalized.memo,
+                    lines: normalized.lines,
+                    refType: 'manual',
+                    refId: null,
+                    branchId,
+                    createdBy: user.email
+                });
+                journal.id = sequenceRef('JV', number, Number(normalized.date.slice(0, 4)));
+                const next = { ...current, journals: [...(current.journals || []), journal] };
+                const ops = diffState(current, next);
+                let committed;
+                try {
+                    committed = db.applyCommit({ idempotencyKey, actor: user.email, ops, atomic: true });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت القيد' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تعارض في القيود', conflicts: committed.conflicts });
+                    return;
+                }
+                db.audit({ actor: user.email, action: 'journal.create.v1', detail: `${journal.id} • ${normalized.debit}` });
+                json(res, 200, {
+                    ok: true,
+                    duplicate: Boolean(committed.duplicate),
+                    journal,
+                    trialBalance: trialBalance({ ...next, journals: [...(current.journals || []), journal] }, { branchId })
+                });
+                return;
+            }
+
+            // ---- ضريبة القيمة المضافة والفترات المالية (M1.8) ----
+            if (req.method === 'GET' && (url.pathname === '/api/v1/vat/summary' || url.pathname === '/api/v1/fiscal-periods')) {
+                if (!requirePermission(res, user, 'accounting.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const branchId = url.searchParams.get('branchId');
+                if (branchId && !(current.branches || []).some(branch => branch.id === branchId)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                if (url.pathname === '/api/v1/fiscal-periods') {
+                    json(res, 200, { ok: true, periods: fiscalPeriods(current) });
+                    return;
+                }
+                json(res, 200, {
+                    ok: true,
+                    ...vatSummary(current, {
+                        from: url.searchParams.get('from') || null,
+                        to: url.searchParams.get('to') || null,
+                        branchId: branchId || null
+                    })
+                });
+                return;
+            }
+
+            if (req.method === 'POST' && url.pathname === '/api/v1/vat/settlements') {
+                if (!requirePermission(res, user, 'accounting.vat')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const fingerprint = sha256(stableStringify({ ...body, idempotencyKey: undefined }));
+                const idempotencyKey = `vat:settle:${token}:${fingerprint.slice(0, 16)}`;
+                const priorKey = db.raw.prepare('SELECT key FROM ops_log WHERE key LIKE ? LIMIT 1').get(`vat:settle:${token}:%`);
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                if (priorKey) {
+                    if (priorKey.key !== idempotencyKey) {
+                        json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح الإقفال استُخدم لطلب مختلف' });
+                        return;
+                    }
+                    const stored = db.raw.prepare('SELECT result FROM ops_log WHERE key = ?').get(idempotencyKey);
+                    json(res, 200, { ok: true, duplicate: true, result: stored ? JSON.parse(stored.result || '{}') : null });
+                    return;
+                }
+                const branchId = body.branchId ? String(body.branchId) : null;
+                if (branchId && !(current.branches || []).some(branch => branch.id === branchId)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                let period;
+                try {
+                    period = validatePeriod(body);
+                } catch (error) {
+                    json(res, error.status || 400, { ok: false, error: error.code || 'INVALID_PERIOD', message: error.message });
+                    return;
+                }
+                const closed = periodOverlap(fiscalPeriods(current), { ...period, branchId });
+                if (closed) {
+                    json(res, 409, {
+                        ok: false, error: 'PERIOD_CLOSED',
+                        message: 'الفترة مقفلة مسبقاً', period: closed
+                    });
+                    return;
+                }
+                const summary = vatSummary(current, { ...period, branchId });
+                if (summary.outputVat === 0 && summary.inputVat === 0) {
+                    json(res, 422, { ok: false, error: 'NO_VAT', message: 'لا توجد ضريبة لإقفالها في الفترة' });
+                    return;
+                }
+                const number = Math.max(0, Number(current.counters?.journal) || 0) + 1;
+                const journal = createJournal({
+                    date: new Date(`${period.to}T12:00:00.000Z`),
+                    memo: `إقفال ضريبة القيمة المضافة ${period.from} → ${period.to}`,
+                    lines: journalForVatSettlement({ outputVat: summary.outputVat, inputVat: summary.inputVat }),
+                    refType: 'vat_settlement',
+                    refId: null,
+                    branchId,
+                    createdBy: user.email
+                });
+                journal.id = sequenceRef('JV', number, Number(period.to.slice(0, 4)));
+                const record = {
+                    id: `vat_${sha256(`${token}:${period.from}:${period.to}`).slice(0, 20)}`,
+                    from: period.from,
+                    to: period.to,
+                    branchId,
+                    status: 'closed',
+                    journalId: journal.id,
+                    outputVat: summary.outputVat,
+                    inputVat: summary.inputVat,
+                    due: summary.due,
+                    closedAt: new Date().toISOString(),
+                    closedBy: user.email
+                };
+                const next = {
+                    ...current,
+                    journals: [...(current.journals || []), journal],
+                    settings: {
+                        ...(current.settings || {}),
+                        fiscalPeriods: [...fiscalPeriods(current), record]
+                    }
+                };
+                const ops = diffState(current, next);
+                let committed;
+                try {
+                    committed = db.applyCommit({ idempotencyKey, actor: user.email, ops, atomic: true });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر إقفال الضريبة' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّرت القيود أثناء الإقفال', conflicts: committed.conflicts });
+                    return;
+                }
+                db.audit({ actor: user.email, action: 'vat.settle.v1', detail: `${period.from}→${period.to} • ${summary.due}` });
+                json(res, 200, {
+                    ok: true, duplicate: Boolean(committed.duplicate),
+                    journal, period: record, summary
+                });
+                return;
+            }
+
+            const reopenPath = url.pathname.match(/^\/api\/v1\/fiscal-periods\/([A-Za-z0-9:_\-.]+)\/reopen$/);
+            if (req.method === 'POST' && reopenPath) {
+                if (!requirePermission(res, user, 'settings.manage')) return;
+                const periodId = reopenPath[1];
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const period = fiscalPeriods(current).find(entry => entry.id === periodId);
+                if (!period) {
+                    json(res, 404, { ok: false, error: 'PERIOD_NOT_FOUND', message: 'الفترة غير موجودة' });
+                    return;
+                }
+                if (period.status !== 'closed') {
+                    json(res, 200, { ok: true, duplicate: true, period });
+                    return;
+                }
+                const reopened = { ...period, status: 'reopened', reopenedAt: new Date().toISOString(), reopenedBy: user.email };
+                const next = {
+                    ...current,
+                    settings: {
+                        ...(current.settings || {}),
+                        fiscalPeriods: fiscalPeriods(current).map(entry => entry.id === periodId ? reopened : entry)
+                    }
+                };
+                const ops = diffState(current, next);
+                const committed = db.applyCommit({ idempotencyKey: `vat:reopen:${periodId}`, actor: user.email, ops, atomic: true });
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تعارض أثناء إعادة الفتح' });
+                    return;
+                }
+                db.audit({ actor: user.email, action: 'vat.reopen.v1', detail: periodId });
+                json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), period: reopened });
+                return;
+            }
+
+            // ---- الوصفات والتكلفة: سلطة السيرفر (M1.6) ----
+            if (req.method === 'GET' && (url.pathname === '/api/v1/recipes' || url.pathname.startsWith('/api/v1/recipes/'))) {
+                if (!requirePermission(res, user, 'recipes.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const branchId = url.searchParams.get('branchId');
+                if (branchId && !(current.branches || []).some(branch => branch.id === branchId)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                const id = url.pathname === '/api/v1/recipes' ? null : url.pathname.slice('/api/v1/recipes/'.length).replace(/\/cost$/, '');
+                if (id) {
+                    const recipe = (current.recipes || []).find(entry => entry.productId === id || entry.id === id);
+                    if (!recipe) {
+                        json(res, 404, { ok: false, error: 'RECIPE_NOT_FOUND', message: 'الوصفة غير موجودة' });
+                        return;
+                    }
+                    json(res, 200, { ok: true, recipe: recipeCostView(current, recipe, { branchId: branchId || null }) });
+                    return;
+                }
+                json(res, 200, {
+                    ok: true,
+                    branchId: branchId || null,
+                    recipes: (current.recipes || []).map(recipe => recipeCostView(current, recipe, { branchId: branchId || null }))
+                });
+                return;
+            }
+
+            const recipePath = url.pathname.match(/^\/api\/v1\/recipes\/([A-Za-z0-9:_\-.]{1,120})$/);
+            if (req.method === 'PUT' && recipePath) {
+                if (!requirePermission(res, user, 'recipes.manage')) return;
+                const productId = recipePath[1];
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const fingerprint = sha256(stableStringify({ productId, ...body, idempotencyKey: undefined }));
+                const idempotencyKey = `recipe:save:${productId}:${token}:${fingerprint.slice(0, 16)}`;
+                const priorKey = db.raw.prepare('SELECT key FROM ops_log WHERE key LIKE ? LIMIT 1').get(`recipe:save:${productId}:${token}:%`);
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                if (priorKey) {
+                    if (priorKey.key !== idempotencyKey) {
+                        json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح الوصفة استُخدم لطلب مختلف' });
+                        return;
+                    }
+                    const recipe = (current.recipes || []).find(entry => entry.productId === productId);
+                    json(res, 200, { ok: true, duplicate: true, recipe: recipeCostView(current, recipe, { branchId: body.branchId || null }) });
+                    return;
+                }
+                const product = (current.products || []).find(entry => entry.id === productId);
+                if (!product) {
+                    json(res, 404, { ok: false, error: 'PRODUCT_NOT_FOUND', message: 'الصنف غير موجود' });
+                    return;
+                }
+                let normalized;
+                try {
+                    normalized = normalizeRecipeInput(current, body);
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'RECIPE_REJECTED', message: error?.message || 'وصفة غير صالحة' });
+                    return;
+                }
+                const branchId = body.branchId ? String(body.branchId) : (current.branches?.[0]?.id || null);
+                if (branchId && !(current.branches || []).some(branch => branch.id === branchId)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                const recipe = createRecipe({ ...normalized, productId, id: productId, name: product.name || productId });
+                const cost = recipeCostView(current, recipe, { branchId });
+                recipe.costSnapshot = {
+                    at: new Date().toISOString(),
+                    branchId,
+                    materialPerPortion: cost.cost.materialPerPortion,
+                    laborPerPortion: cost.cost.laborPerPortion,
+                    overheadPerPortion: cost.cost.overheadPerPortion,
+                    totalCostPerPortion: cost.cost.totalCostPerPortion
+                };
+                const next = {
+                    ...current,
+                    recipes: [...(current.recipes || []).filter(entry => entry.productId !== productId), recipe],
+                    products: (current.products || []).map(entry => entry.id === productId
+                        ? { ...entry, hasRecipe: true, recipeUpdatedAt: recipe.updatedAt }
+                        : entry)
+                };
+                const ops = diffState(current, next);
+                let committed;
+                try {
+                    committed = db.applyCommit({ idempotencyKey, actor: user.email, ops, atomic: true });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت الوصفة' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّرت الوصفة — أعد المحاولة', conflicts: committed.conflicts });
+                    return;
+                }
+                db.audit({ actor: user.email, action: 'recipe.save.v1', detail: `${productId} • تكلفة ${cost.cost.totalCostPerPortion}` });
+                json(res, 200, {
+                    ok: true,
+                    duplicate: Boolean(committed.duplicate),
+                    recipe: recipeCostView(next, recipe, { branchId }),
+                    costSnapshot: recipe.costSnapshot
+                });
+                return;
+            }
+
+            // ---- المشتريات: أوامر شراء واستلام جزئي/كامل (M1.5) ----
+            if (req.method === 'GET' && url.pathname === '/api/v1/purchase-orders') {
+                if (!requirePermission(res, user, 'purchasing.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const branchId = url.searchParams.get('branchId');
+                if (branchId && !(current.branches || []).some(branch => branch.id === branchId)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                const rawLimit = url.searchParams.get('limit');
+                const rawCursor = url.searchParams.get('cursor');
+                if (rawLimit != null && (!/^[1-9][0-9]*$/.test(rawLimit) || Number(rawLimit) > 200)) {
+                    json(res, 400, { ok: false, error: 'INVALID_LIMIT', message: 'حد الصفحة بين 1 و200' });
+                    return;
+                }
+                if (rawCursor != null && !/^(0|[1-9][0-9]*)$/.test(rawCursor)) {
+                    json(res, 400, { ok: false, error: 'INVALID_CURSOR', message: 'cursor غير صالح' });
+                    return;
+                }
+                json(res, 200, {
+                    ok: true,
+                    ...purchaseOrders(current, {
+                        branchId: branchId || null,
+                        status: url.searchParams.get('status') || null,
+                        supplierId: url.searchParams.get('supplierId') || null,
+                        limit: Number(rawLimit || 50),
+                        cursor: Number(rawCursor || 0)
+                    })
+                });
+                return;
+            }
+
+            if (req.method === 'POST' && url.pathname === '/api/v1/purchase-orders') {
+                if (!requirePermission(res, user, 'purchasing.manage')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب (8 أحرف على الأقل)' });
+                    return;
+                }
+                const fingerprint = sha256(stableStringify({ ...body, idempotencyKey: undefined }));
+                const idempotencyKey = `purchase:create:${token}:${fingerprint.slice(0, 16)}`;
+                const priorKey = db.raw.prepare('SELECT key FROM ops_log WHERE key LIKE ? LIMIT 1').get(`purchase:create:${token}:%`);
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                if (priorKey) {
+                    if (priorKey.key !== idempotencyKey) {
+                        json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح أمر الشراء استُخدم لطلب مختلف' });
+                        return;
+                    }
+                    const stored = db.raw.prepare('SELECT result FROM ops_log WHERE key = ?').get(idempotencyKey);
+                    json(res, 200, { ok: true, duplicate: true, idempotencyKey, result: stored ? JSON.parse(stored.result || '{}') : null });
+                    return;
+                }
+                let result;
+                try {
+                    const branchId = body.branchId ? String(body.branchId) : (current.branches?.[0]?.id || null);
+                    if (!branchId || !(current.branches || []).some(branch => branch.id === branchId)) {
+                        throw Object.assign(new Error('الفرع غير معروف'), { status: 400, code: 'UNKNOWN_BRANCH' });
+                    }
+                    const supplierId = body.supplierId ? String(body.supplierId) : null;
+                    if (supplierId && !(current.suppliers || []).some(supplier => supplier.id === supplierId)) {
+                        throw Object.assign(new Error('المورد غير معروف'), { status: 400, code: 'UNKNOWN_SUPPLIER' });
+                    }
+                    const lines = normalizePurchaseLines(current, { lines: body.lines, branchId });
+                    result = createPurchaseOrder(current, {
+                        supplierId, branchId, lines,
+                        notes: String(body.notes || '').slice(0, 500),
+                        createdBy: user.email
+                    });
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'PURCHASE_REJECTED', message: error?.message || 'تعذر إنشاء أمر الشراء' });
+                    return;
+                }
+                const ops = diffState(current, result.state);
+                let committed;
+                try {
+                    committed = db.applyCommit({ idempotencyKey, actor: user.email, ops, atomic: true });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت أمر الشراء' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تعارض في البيانات', conflicts: committed.conflicts });
+                    return;
+                }
+                db.audit({ actor: user.email, action: 'purchase.create.v1', detail: result.purchaseOrder.number });
+                json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), purchaseOrder: result.purchaseOrder });
+                return;
+            }
+
+            const purchasePath = url.pathname.match(/^\/api\/v1\/purchase-orders\/([A-Za-z0-9:_\-.]{1,120})\/(send|receive)$/);
+            if (purchasePath && req.method === 'POST') {
+                if (!requirePermission(res, user, 'purchasing.manage')) return;
+                const poId = purchasePath[1];
+                const action = purchasePath[2];
+                const body = await readBody(req);
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const order = (current.purchaseOrders || []).find(item => item.id === poId);
+                if (!order) {
+                    json(res, 404, { ok: false, error: 'PURCHASE_NOT_FOUND', message: 'أمر الشراء غير موجود' });
+                    return;
+                }
+                if (action === 'send') {
+                    if (order.status === 'received') {
+                        json(res, 409, { ok: false, error: 'PURCHASE_RECEIVED', message: 'أمر الشراء مستلم' });
+                        return;
+                    }
+                    if (order.status === 'sent' || order.status === 'partially_received') {
+                        json(res, 200, { ok: true, duplicate: true, purchaseOrder: order });
+                        return;
+                    }
+                    let result;
+                    try {
+                        result = sendPurchaseOrder(current, poId, user.email);
+                    } catch (error) {
+                        json(res, 400, { ok: false, error: 'PURCHASE_REJECTED', message: error.message });
+                        return;
+                    }
+                    const ops = diffState(current, result.state);
+                    const committed = db.applyCommit({
+                        idempotencyKey: `purchase:send:${poId}`, actor: user.email, ops, atomic: true,
+                        overwriteStores: ['purchaseOrders']
+                    });
+                    if (committed.conflicts?.length) {
+                        json(res, 409, { ok: false, error: 'CONFLICT', message: 'تعارض في أمر الشراء', conflicts: committed.conflicts });
+                        return;
+                    }
+                    db.audit({ actor: user.email, action: 'purchase.send.v1', detail: order.number });
+                    json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), purchaseOrder: result.purchaseOrder });
+                    return;
+                }
+
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const fingerprint = sha256(stableStringify({ poId, ...body, idempotencyKey: undefined }));
+                const idempotencyKey = `purchase:receive:${poId}:${token}:${fingerprint.slice(0, 16)}`;
+                const priorKey = db.raw.prepare('SELECT key FROM ops_log WHERE key LIKE ? LIMIT 1').get(`purchase:receive:${poId}:${token}:%`);
+                if (priorKey) {
+                    if (priorKey.key !== idempotencyKey) {
+                        json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح الاستلام استُخدم لطلب مختلف' });
+                        return;
+                    }
+                    const currentOrder = (stateForServerSale(db.state({ since: 0 }).docs, tenantSlug).purchaseOrders || []).find(item => item.id === poId);
+                    json(res, 200, { ok: true, duplicate: true, purchaseOrder: currentOrder });
+                    return;
+                }
+                let result;
+                try {
+                    const requested = normalizeReceiptLines(order, {
+                        lines: body.receivedLines || body.lines || order.lines.map(line => ({
+                            itemId: line.itemId,
+                            qty: Math.max(0, (Number(line.qty) || 0) - (Number(line.receivedQty) || 0)),
+                            unitCost: line.unitCost
+                        })).filter(line => line.qty > 0)
+                    });
+                    const paid = body.paid == null ? 0 : Number(body.paid);
+                    if (!Number.isInteger(paid) || paid < 0 || paid > 100_000_000) {
+                        throw Object.assign(new Error('المبلغ المدفوع غير صالح'), { status: 400, code: 'INVALID_PAID' });
+                    }
+                    const method = body.paymentMethod == null ? 'cash' : String(body.paymentMethod);
+                    if (!['cash', 'card', 'transfer', 'wallet', 'credit'].includes(method)) {
+                        throw Object.assign(new Error('طريقة الدفع غير مدعومة'), { status: 400, code: 'INVALID_PAYMENT_METHOD' });
+                    }
+                    result = receivePurchaseOrder(current, poId, {
+                        receivedLines: requested,
+                        paid, paymentMethod: method,
+                        invoiceNo: String(body.invoiceNo || '').slice(0, 80),
+                        by: user.email
+                    });
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'PURCHASE_RECEIPT_REJECTED', message: error?.message || 'تعذر الاستلام' });
+                    return;
+                }
+                const ops = diffState(current, result.state);
+                let committed;
+                try {
+                    committed = db.applyCommit({
+                        idempotencyKey, actor: user.email, ops, atomic: true,
+                        overwriteStores: ['purchaseOrders']
+                    });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت الاستلام' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّر أمر الشراء أثناء الاستلام', conflicts: committed.conflicts });
+                    return;
+                }
+                db.audit({
+                    actor: user.email,
+                    action: 'purchase.receive.v1',
+                    detail: `${order.number} • ${result.receipt.fullyReceived ? 'كامل' : 'جزئي'}`,
+                    meta: { subtotal: result.receipt.subtotal, total: result.receipt.total }
+                });
+                json(res, 200, {
+                    ok: true,
+                    duplicate: Boolean(committed.duplicate),
+                    purchaseOrder: result.purchaseOrder,
+                    receipt: result.receipt,
+                    balances: inventoryBalances(result.state, { branchId: order.branchId })
                 });
                 return;
             }

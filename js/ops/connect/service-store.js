@@ -278,6 +278,129 @@ export function createServiceStore({
             return result;
         },
 
+        // ---------------- المحاسبة والضريبة الخادمية (M1.7/M1.8) ----------------
+        async journals({ branchId = null, from = null, to = null, limit = 50, cursor = 0 } = {}) {
+            if (!transport?.request) throw new Error('القيود تتطلب خدمة مطعم محلية');
+            const params = new URLSearchParams({ limit: String(limit), cursor: String(cursor) });
+            if (branchId) params.set('branchId', branchId);
+            if (from) params.set('from', from);
+            if (to) params.set('to', to);
+            return transport.request('GET', `/api/v1/journals?${params.toString()}`);
+        },
+
+        async addJournal({ date, memo = '', lines = [], branchId = null } = {}) {
+            if (!transport?.request) throw new Error('ترحيل القيد يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `journal-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/journals', {
+                idempotencyKey, date, memo, lines, branchId
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async trialBalance(branchId = null) {
+            if (!transport?.request) throw new Error('ميزان المراجعة يتطلب خدمة مطعم محلية');
+            const params = branchId ? `?branchId=${encodeURIComponent(branchId)}` : '';
+            return transport.request('GET', `/api/v1/accounting/trial-balance${params}`);
+        },
+
+        async vatSummary({ from = null, to = null, branchId = null } = {}) {
+            if (!transport?.request) throw new Error('ملخص الضريبة يتطلب خدمة مطعم محلية');
+            const params = new URLSearchParams();
+            if (from) params.set('from', from);
+            if (to) params.set('to', to);
+            if (branchId) params.set('branchId', branchId);
+            return transport.request('GET', `/api/v1/vat/summary${params.toString() ? `?${params}` : ''}`);
+        },
+
+        async settleVat({ from, to, branchId = null } = {}) {
+            if (!transport?.request) throw new Error('إقفال الضريبة يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `vat-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/vat/settlements', {
+                idempotencyKey, from, to, branchId
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async fiscalPeriods() {
+            if (!transport?.request) throw new Error('الفترات المالية تتطلب خدمة مطعم محلية');
+            return transport.request('GET', '/api/v1/fiscal-periods');
+        },
+
+        async reopenFiscalPeriod(periodId) {
+            if (!transport?.request) throw new Error('إعادة فتح الفترة تتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', `/api/v1/fiscal-periods/${encodeURIComponent(periodId)}/reopen`, {});
+            await reloadState({ full: true });
+            return result;
+        },
+
+        // ---------------- الوصفات الخادمية (M1.6) ----------------
+        async recipes(branchId = null) {
+            if (!transport?.request) throw new Error('الوصفات تتطلب خدمة مطعم محلية');
+            const params = branchId ? `?branchId=${encodeURIComponent(branchId)}` : '';
+            return transport.request('GET', `/api/v1/recipes${params}`);
+        },
+
+        async saveRecipe(productId, draft = {}) {
+            if (!transport?.request) throw new Error('حفظ الوصفة يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `recipe-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('PUT', `/api/v1/recipes/${encodeURIComponent(productId)}`, {
+                idempotencyKey,
+                lines: draft.lines || [],
+                yieldQty: draft.yieldQty,
+                packagingItemId: draft.packagingItemId,
+                packagingQty: draft.packagingQty,
+                laborMinutes: draft.laborMinutes,
+                laborRatePerHour: draft.laborRatePerHour,
+                overheadPct: draft.overheadPct,
+                targetMarginPct: draft.targetMarginPct,
+                branchId: draft.branchId || null
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        // ---------------- المشتريات الخادمية (M1.5) ----------------
+        async purchaseOrders({ branchId = null, status = null, supplierId = null, limit = 50, cursor = 0 } = {}) {
+            if (!transport?.request) throw new Error('أوامر الشراء تتطلب خدمة مطعم محلية');
+            const params = new URLSearchParams({ limit: String(limit), cursor: String(cursor) });
+            if (branchId) params.set('branchId', branchId);
+            if (status) params.set('status', status);
+            if (supplierId) params.set('supplierId', supplierId);
+            return transport.request('GET', `/api/v1/purchase-orders?${params.toString()}`);
+        },
+
+        async createPurchaseOrder(draft = {}) {
+            if (!transport?.request) throw new Error('إنشاء أمر الشراء يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `po-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/purchase-orders', { idempotencyKey, ...draft });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async sendPurchaseOrder(poId) {
+            if (!transport?.request) throw new Error('إرسال أمر الشراء يتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', `/api/v1/purchase-orders/${encodeURIComponent(poId)}/send`, {});
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async receivePurchaseOrder(poId, { receivedLines = null, paid = 0, paymentMethod = 'cash', invoiceNo = '' } = {}) {
+            if (!transport?.request) throw new Error('استلام أمر الشراء يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `po-receive-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/purchase-orders/${encodeURIComponent(poId)}/receive`, {
+                idempotencyKey, receivedLines, paid, paymentMethod, invoiceNo
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
         // ---------------- المخزون الخادمي (M1.4) ----------------
         async inventoryBalances(branchId = null, { lowOnly = false } = {}) {
             if (!transport?.request) throw new Error('أرصدة المخزون تتطلب خدمة مطعم محلية');

@@ -49,18 +49,19 @@
 | M1.2 | `POST /api/v1/sales/{id}/refund` | `domain/sales.mjs` | M1.1 | استرداد مزدوج | اختبار Idempotency | لا استرداد > المدفوع | تعطيل المسار |
 | M1.3 | Cash Sessions + Z-report ✅ 2026-12-21 | `platform-service/server.mjs`, `js/ops/domain/operations.js` | M1.1 | فروقات درج | `tests/cash-v1.test.mjs` (6) | تقرير مطابق + منع ورديتين | إرجاع الحقل |
 | M1.4 | Inventory Movements + Balances ✅ 2026-12-21 | `platform-service/domain/inventory.mjs`, `server.mjs` | M1.1 | رصيد سالب | `tests/inventory-v1.test.mjs` (8) | رصيد دقيق + مستندات مثبتة | تعطيل التحقق |
-| M1.5 | Purchasing/Receive | `domain/purchasing.mjs` | M1.4 | مخزون مزدوج | اختبار استلام جزئي | GRN صحيح | — |
-| M1.6 | Recipes + Costing | `domain/recipes.mjs` | M1.4 | تكلفة قديمة | اختبار تعديل سعر | Cost snapshot | — |
-| M1.7 | Accounting Journal متوازن | `domain/accounting.mjs` | M1.1–M1.6 | قيد غير متوازن | اختبار مجموع=0 | رفض غير المتوازن | — |
-| M1.8 | VAT Settlement + Fiscal Periods | `domain/vat.mjs` | M1.7 | فترة مفتوحة | اختبار إغلاق | تقرير ضريبي | إعادة فتح بصلاحية |
+| M1.5 | Purchasing/Receive ✅ 2026-12-21 | `domain/purchasing.mjs`, `server.mjs` | M1.4 | مخزون مزدوج | `tests/purchasing-v1.test.mjs` (5) | GRN جزئي/كامل صحيح | تعطيل المسار |
+| M1.6 | Recipes + Costing ✅ 2026-12-21 | `domain/recipes.mjs`, `server.mjs` | M1.4 | تكلفة قديمة | `tests/recipes-v1.test.mjs` (5) | Cost snapshot ثابت | إرجاع الحساب المحلي |
+| M1.7 | Accounting Journal متوازن ✅ 2026-12-21 | `domain/accounting.mjs`, `server.mjs` | M1.1–M1.6 | قيد غير متوازن | `tests/accounting-v1.test.mjs` (5) | رفض غير المتوازن | تعطيل المسار |
+| M1.8 | VAT Settlement + Fiscal Periods ✅ 2026-12-21 | `domain/vat.mjs`, `server.mjs` | M1.7 | فترة مفتوحة | `tests/vat-v1.test.mjs` (5) | إقفال/إعادة فتح موثق | إعادة فتح بصلاحية |
 | M1.9 | تحويل `service-store` لاستخدام v1 | `js/ops/connect/service-store.js`, `local-transport.js` | M1.1 | ازدواج طلبات | E2E كامل | كل الشاشات تعمل | flag للقديم |
 | M1.10 | تعطيل `js/ops/**` كحساب مصدر | `js/ops/data/*`, `views/*` | M1.9 | شاشات تعتمد عليه | `npm test` | لا كتابة تشغيلية من المتصفح | إرجاع الحساب |
 | M1.11 | ترحيل بيانات `docs` إلى جداول | `platform-service/migrations/*` | M1.7 | فقدان/تعارض | Migration + Rollback | عدد السجلات مطابق | Backup قبل الترحيل |
 
-**الحالة (2026-12-21):** M1.1/M1.2 كانا مكتملين سابقاً؛ M1.3 أُنجز بمسارات
-`/api/v1/shifts` وربط البيع بالوردية وتقرير Z (`tests/cash-v1.test.mjs`).
-M1.4 أُنجز: أرصدة/حركات/استلام/تالف/جرد/تحويل/إضافة صنف
-(`tests/inventory-v1.test.mjs`). M1.5 لم تبدأ.
+**الحالة (2026-12-21):** M1.1–M1.8 مكتملة ومختبرة. M1.3 (`tests/cash-v1.test.mjs`،
+6 اختبارات)، M1.4 (`tests/inventory-v1.test.mjs`، 8)، M1.5
+(`tests/purchasing-v1.test.mjs`، 5)، M1.6 (`tests/recipes-v1.test.mjs`، 5)،
+M1.7 (`tests/accounting-v1.test.mjs`، 5)، M1.8 (`tests/vat-v1.test.mjs`، 5).
+M1.9/M1.10/M1.11 (cutover/migration) ما زالت مفتوحة.
 
 **ملاحظة:** M1 هو أكبر عمل. يجب تقسيمه إلى PRs صغيرة، كل واحد مع Migration
 اختبارية ونسخة احتياطية إلزامية.

@@ -91,7 +91,11 @@ function cloneState(state) {
         deliveries: [...(state.deliveries || [])],
         sessions: (state.sessions || []).map(session => ({ ...session })),
         drivers: [...(state.drivers || [])],
-        purchaseOrders: [...(state.purchaseOrders || [])],
+        purchaseOrders: (state.purchaseOrders || []).map(order => ({
+            ...order,
+            lines: (order.lines || []).map(line => ({ ...line })),
+            receipts: (order.receipts || []).map(receipt => ({ ...receipt, lines: (receipt.lines || []).map(line => ({ ...line })) }))
+        })),
         domains: [...(state.domains || [])],
         auditLog: [...(state.auditLog || [])],
         counters: { ...(state.counters || {}) }
@@ -665,17 +669,27 @@ export function receivePurchaseOrder(state, poId, { receivedLines = null, paid =
     const po = next.purchaseOrders.find(p => p.id === poId);
     if (!po) throw new Error('أمر الشراء غير موجود');
     if (po.status === 'received') throw new Error('تم استلام أمر الشراء مسبقاً');
+    if (po.status === 'cancelled') throw new Error('أمر الشراء ملغى');
 
-    const lines = receivedLines || po.lines.map(l => ({ itemId: l.itemId, qty: l.qty, unitCost: l.unitCost }));
+    const requested = receivedLines || po.lines.map(l => ({ itemId: l.itemId, qty: l.qty - (l.receivedQty || 0), unitCost: l.unitCost }));
+    if (!Array.isArray(requested) || !requested.length) throw new Error('سطور الاستلام مطلوبة');
+    if (requested.length > 200) throw new Error('عدد سطور الاستلام كبير');
+
+    const receiptLines = [];
     let subtotal = 0;
-    for (const line of lines) {
+    for (const line of requested) {
+        const poLine = po.lines.find(item => item.itemId === line.itemId);
+        if (!poLine) throw new Error('سطر استلام لا يخص أمر الشراء');
         const qty = roundQty(line.qty);
         if (qty <= 0) continue;
-        const unitCost = Math.max(0, Math.round(Number(line.unitCost) || 0));
+        const remaining = roundQty((Number(poLine.qty) || 0) - (Number(poLine.receivedQty) || 0));
+        if (qty > remaining) throw new Error('كمية الاستلام تتجاوز المتبقي من أمر الشراء');
+        const unitCost = Math.max(0, Math.round(Number(line.unitCost ?? poLine.unitCost) || 0));
         const level = getLevel(next, po.branchId, line.itemId) || newLevel(po.branchId, line.itemId, 0, unitCost);
         const res = receive(level, { qty, unitCost, at: now });
         upsertLevel(next, res.level);
         subtotal += res.value;
+        receiptLines.push({ itemId: line.itemId, qty, unitCost, value: res.value });
         next.stockMoves.push(createMove({
             itemId: line.itemId,
             branchId: po.branchId,
@@ -690,7 +704,9 @@ export function receivePurchaseOrder(state, poId, { receivedLines = null, paid =
             at: now,
             balanceAfter: res.level.qty
         }));
+        poLine.receivedQty = roundQty((Number(poLine.receivedQty) || 0) + qty);
     }
+    if (!receiptLines.length) throw new Error('لا توجد كميات للاستلام');
 
     const vat = pct(subtotal, settingsOf(next).vatRate);
     const total = subtotal + vat;
@@ -709,18 +725,27 @@ export function receivePurchaseOrder(state, poId, { receivedLines = null, paid =
     journal.id = sequenceRef('JV', next.counters.journal, new Date(now).getFullYear());
     next.journals.push(journal);
 
-    po.status = 'received';
-    po.receivedAt = new Date(now).toISOString();
-    po.receivedLines = lines;
-    po.subtotal = subtotal;
-    po.vat = vat;
-    po.total = total;
-    po.paid = paidMinor;
-    po.invoiceNo = invoiceNo;
+    const fullyReceived = po.lines.every(line => roundQty((Number(line.receivedQty) || 0) - (Number(line.qty) || 0)) >= 0);
+    po.status = fullyReceived ? 'received' : 'partially_received';
+    po.receivedAt = fullyReceived ? new Date(now).toISOString() : po.receivedAt || null;
+    po.receivedLines = receiptLines;
+    po.receipts = [...(po.receipts || []), {
+        at: new Date(now).toISOString(),
+        lines: receiptLines,
+        subtotal, vat, total,
+        paid: paidMinor,
+        invoiceNo,
+        journalId: journal.id
+    }];
+    po.subtotal = po.receipts.reduce((sumValue, entry) => sumValue + entry.subtotal, 0);
+    po.vat = po.receipts.reduce((sumValue, entry) => sumValue + entry.vat, 0);
+    po.total = po.receipts.reduce((sumValue, entry) => sumValue + entry.total, 0);
+    po.paid = po.receipts.reduce((sumValue, entry) => sumValue + entry.paid, 0);
+    if (invoiceNo) po.invoiceNo = invoiceNo;
     po.journalId = journal.id;
 
-    audit(next, { action: 'po.receive', entity: 'purchaseOrder', entityId: po.id, by, detail: `${po.number} • ${(total / 100).toFixed(2)}` });
-    return { state: next, purchaseOrder: po, journal };
+    audit(next, { action: 'po.receive', entity: 'purchaseOrder', entityId: po.id, by, detail: `${po.number} • ${(total / 100).toFixed(2)}${fullyReceived ? '' : ' • جزئي'}` });
+    return { state: next, purchaseOrder: po, journal, receipt: { lines: receiptLines, subtotal, vat, total, fullyReceived } };
 }
 
 /** استلام مباشر بلا أمر شراء (فاتورة مورد سريعة) */

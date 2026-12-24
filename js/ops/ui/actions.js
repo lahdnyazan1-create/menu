@@ -239,7 +239,18 @@ export function createActions(app) {
             }, 'تم تحديث بيانات المادة', { silent: true });
         },
 
-        createPO(draft) {
+        async createPO(draft) {
+            if (app.store.mode === 'service' && app.store.createPurchaseOrder) {
+                try {
+                    const result = await app.store.createPurchaseOrder(draft);
+                    ok('تم إنشاء أمر الشراء على السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.createPurchaseOrder(get(), draft);
@@ -250,7 +261,18 @@ export function createActions(app) {
             );
         },
 
-        sendPO(poId) {
+        async sendPO(poId) {
+            if (app.store.mode === 'service' && app.store.sendPurchaseOrder) {
+                try {
+                    const result = await app.store.sendPurchaseOrder(poId);
+                    ok('تم إرسال أمر الشراء على السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.sendPurchaseOrder(get(), poId, app.user?.name);
@@ -261,7 +283,18 @@ export function createActions(app) {
             );
         },
 
-        receivePO(poId, { receivedLines, paid, paymentMethod, invoiceNo }) {
+        async receivePO(poId, { receivedLines, paid, paymentMethod, invoiceNo }) {
+            if (app.store.mode === 'service' && app.store.receivePurchaseOrder) {
+                try {
+                    const result = await app.store.receivePurchaseOrder(poId, { receivedLines, paid, paymentMethod, invoiceNo });
+                    ok('تم الاستلام على السيرفر وتحديث المخزون والقيود');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.receivePurchaseOrder(get(), poId, {
@@ -282,7 +315,18 @@ export function createActions(app) {
         },
 
         // ---------------- الوصفات ----------------
-        saveRecipe(recipeDraft) {
+        async saveRecipe(recipeDraft) {
+            if (app.store.mode === 'service' && app.store.saveRecipe && recipeDraft?.productId) {
+                try {
+                    const result = await app.store.saveRecipe(recipeDraft.productId, recipeDraft);
+                    ok('تم حفظ الوصفة على السيرفر وإعادة حساب التكلفة');
+                    app.rerender();
+                    return result?.recipe || result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const recipe = createRecipe(recipeDraft);
@@ -317,7 +361,18 @@ export function createActions(app) {
         },
 
         // ---------------- المحاسبة ----------------
-        addJournal({ date, memo, lines }) {
+        async addJournal({ date, memo, lines }) {
+            if (app.store.mode === 'service' && app.store.addJournal) {
+                try {
+                    const result = await app.store.addJournal({ date, memo, lines });
+                    ok('تم ترحيل القيد على السيرفر');
+                    app.rerender();
+                    return result?.journal || result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const state = get();
@@ -337,7 +392,21 @@ export function createActions(app) {
             );
         },
 
-        settleVat() {
+        async settleVat(options = {}) {
+            if (app.store.mode === 'service' && app.store.settleVat) {
+                const today = new Date().toISOString().slice(0, 10);
+                const from = options.from || `${today.slice(0, 7)}-01`;
+                const to = options.to || today;
+                try {
+                    const result = await app.store.settleVat({ from, to, branchId: options.branchId || app.state?.branchId || null });
+                    ok('تم إقفال ضريبة القيمة المضافة على السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.settleVat(get(), { by: app.user?.name || 'accountant' });
