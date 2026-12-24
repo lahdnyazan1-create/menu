@@ -1,0 +1,7 @@
+qrcode-generator
+Copyright (c) 2009 Kazuhiko Arase
+https://github.com/kazuhikoarase/qrcode-generator
+Licensed under the MIT License: https://opensource.org/licenses/MIT
+
+Vendored as shared/vendor/qrcode-generator.js (version 1.4.4) so admin and
+manager QR codes keep working without a CDN or network connection.

@@ -4,48 +4,220 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noindex, nofollow">
+    <meta name="theme-color" content="#121a21">
     <title>تجهيز النظام — Lamsa Menu</title>
-    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="icon" type="image/svg+xml" href="/r/icon.svg">
+    <link rel="stylesheet" href="/ops/vendor/cairo/cairo.css">
+    <link rel="stylesheet" href="/ops/vendor/fa/all.min.css">
     <style>
-        :root { --gold:#b38f4f; --dark:#1e272e; --bg:#f5f6fa; --gray:#7f8c8d; --success:#008450; }
-        * { box-sizing:border-box; font-family:'Cairo',sans-serif; margin:0; }
-        body { background:var(--bg); color:var(--dark); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; }
-        .card { background:#fff; max-width:560px; width:100%; border-radius:26px; padding:38px 32px; box-shadow:0 15px 40px rgba(0,0,0,0.07); }
-        .logo { width:74px; height:74px; border-radius:22px; background:var(--dark); color:var(--gold); display:flex; align-items:center; justify-content:center; font-size:1.9rem; margin:0 auto 18px; }
-        h1 { font-size:1.25rem; text-align:center; margin-bottom:8px; }
-        .sub { text-align:center; color:#8a8e9b; font-size:0.85rem; font-weight:600; line-height:1.9; margin-bottom:22px; }
-        ol { padding-inline-start:20px; display:flex; flex-direction:column; gap:12px; font-size:0.87rem; line-height:1.9; font-weight:600; }
-        code { direction:ltr; display:inline-block; background:#f1f3f7; padding:2px 8px; border-radius:6px; font-size:0.8rem; }
-        .note { margin-top:22px; background:#fdf7ea; border:1px solid #f0e0b8; color:#8a6a20; border-radius:14px; padding:14px 16px; font-size:0.8rem; font-weight:700; line-height:1.9; }
-        .links { display:flex; gap:10px; margin-top:24px; }
-        .links a { flex:1; text-align:center; text-decoration:none; background:var(--dark); color:#fff; padding:13px; border-radius:13px; font-weight:700; font-size:0.85rem; }
-        .links a.ghost { background:#edf2f7; color:var(--dark); }
-        .status { margin-top:18px; font-size:0.8rem; font-weight:700; text-align:center; color:var(--gray); }
-        .status.ok { color:var(--success); }
+        :root {
+            --ink: #121a21;
+            --ink-2: #25313b;
+            --muted: #6f7b86;
+            --line: #e6e3dc;
+            --paper: #f7f4ee;
+            --gold: #b38f4f;
+            --gold-deep: #8c6d31;
+            --gold-soft: #f2e8d4;
+            --ok: #147a58;
+        }
+        * { box-sizing: border-box; margin: 0; }
+        body {
+            min-height: 100vh; padding: 28px 18px;
+            display: flex; align-items: center; justify-content: center;
+            background:
+                radial-gradient(900px 520px at 88% -10%, rgba(179, 143, 79, .22), transparent 68%),
+                radial-gradient(700px 420px at 4% 100%, rgba(40, 88, 112, .18), transparent 70%),
+                #101820;
+            color: var(--ink);
+            font-family: 'Cairo', system-ui, sans-serif;
+            line-height: 1.8;
+            -webkit-font-smoothing: antialiased;
+        }
+        body::before {
+            content: ''; position: fixed; inset: 0; pointer-events: none; opacity: .4;
+            background-image:
+                linear-gradient(rgba(255,255,255,.05) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(255,255,255,.05) 1px, transparent 1px);
+            background-size: 48px 48px;
+            mask-image: radial-gradient(700px 500px at 50% 30%, #000, transparent 80%);
+            -webkit-mask-image: radial-gradient(700px 500px at 50% 30%, #000, transparent 80%);
+        }
+        a { color: inherit; text-decoration: none; }
+        .shell { position: relative; z-index: 1; width: 100%; max-width: 880px; }
+        .top-brand { display: flex; align-items: center; justify-content: center; gap: 11px; margin-bottom: 18px; color: #fff; }
+        .brand-mark {
+            width: 40px; height: 40px; border-radius: 13px;
+            background: linear-gradient(145deg, var(--gold), var(--gold-deep));
+            display: grid; place-items: center; color: #fff; font-size: .95rem;
+            box-shadow: 0 10px 24px rgba(179, 143, 79, .3);
+        }
+        .top-brand b { font-size: .95rem; font-weight: 900; }
+        .top-brand small { color: #94a1ac; font-size: .64rem; font-weight: 700; }
+
+        .card {
+            background: #fff; border-radius: 30px; overflow: hidden;
+            box-shadow: 0 40px 100px rgba(0, 0, 0, .38);
+            display: grid; grid-template-columns: 300px minmax(0, 1fr);
+        }
+        .aside {
+            position: relative; padding: 34px 26px; overflow: hidden;
+            background:
+                radial-gradient(300px 220px at 20% 0%, rgba(179, 143, 79, .32), transparent 70%),
+                linear-gradient(160deg, #1b252e, #0f161c);
+            color: #fff; display: flex; flex-direction: column;
+        }
+        .aside-logo {
+            width: 58px; height: 58px; border-radius: 18px; display: grid; place-items: center;
+            background: rgba(255, 255, 255, .10); border: 1px solid rgba(255, 255, 255, .14);
+            color: #eacb8a; font-size: 1.3rem; margin-bottom: 20px;
+            backdrop-filter: blur(10px);
+        }
+        .aside h1 { font-size: 1.2rem; font-weight: 900; line-height: 1.5; }
+        .aside p { margin-top: 10px; color: #a9b5bf; font-size: .74rem; font-weight: 600; line-height: 1.95; }
+        .aside-points { margin: 22px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 12px; }
+        .aside-points li { display: flex; align-items: flex-start; gap: 9px; color: #c3ccd4; font-size: .7rem; font-weight: 600; line-height: 1.75; }
+        .aside-points i {
+            width: 20px; height: 20px; flex: 0 0 auto; margin-top: 3px;
+            display: grid; place-items: center; border-radius: 50%;
+            background: rgba(179, 143, 79, .18); color: #eacb8a; font-size: .5rem;
+        }
+        .aside-foot { margin-top: auto; padding-top: 22px; border-top: 1px solid rgba(255, 255, 255, .09); }
+        .aside-foot span { display: block; color: #7e8b96; font-size: .62rem; font-weight: 600; }
+
+        .main { padding: 34px 32px 28px; }
+        .status-pill {
+            display: inline-flex; align-items: center; gap: 7px;
+            padding: 5px 11px; border-radius: 99px; background: #f3f1ec;
+            color: var(--muted); font-size: .64rem; font-weight: 800;
+        }
+        .status-pill i { color: var(--gold-deep); font-size: .62rem; }
+        .status-pill.ok { background: #e7f4ee; color: var(--ok); }
+        .status-pill.ok i { color: var(--ok); }
+        .status-pill.err { background: #fbeceb; color: #a8392f; }
+        .status-pill.err i { color: #a8392f; }
+        .main h2 { margin: 14px 0 0; font-size: 1.4rem; font-weight: 900; letter-spacing: -.02em; line-height: 1.45; }
+        .main .lead { margin-top: 8px; color: var(--muted); font-size: .8rem; font-weight: 600; line-height: 1.95; }
+
+        .steps { margin-top: 22px; display: flex; flex-direction: column; gap: 10px; }
+        .step {
+            display: flex; align-items: flex-start; gap: 12px;
+            padding: 13px 14px; border-radius: 15px;
+            background: #faf8f4; border: 1px solid #eeebe4;
+        }
+        .step-num {
+            width: 26px; height: 26px; flex: 0 0 auto; display: grid; place-items: center;
+            border-radius: 9px; background: var(--gold-soft); color: var(--gold-deep);
+            font-size: .66rem; font-weight: 900;
+        }
+        .step b { display: block; font-size: .78rem; font-weight: 900; }
+        .step p { margin-top: 2px; color: var(--muted); font-size: .68rem; font-weight: 600; line-height: 1.8; }
+        code {
+            direction: ltr; display: inline-block; background: #efede7; color: #4b5560;
+            padding: 1px 6px; border-radius: 6px; font-size: .64rem; font-weight: 700;
+        }
+
+        .notice {
+            display: flex; align-items: flex-start; gap: 10px;
+            margin-top: 16px; padding: 12px 14px; border-radius: 14px;
+            background: #fdf7ea; border: 1px solid #f0e0b8; color: #7d6224;
+            font-size: .7rem; font-weight: 700; line-height: 1.85;
+        }
+        .notice i { margin-top: 3px; color: var(--gold-deep); }
+
+        .status-line {
+            display: flex; align-items: center; gap: 7px;
+            margin-top: 18px; color: var(--muted); font-size: .7rem; font-weight: 700;
+        }
+        .status-line.ok { color: var(--ok); }
+        .links { display: flex; gap: 8px; margin-top: 20px; flex-wrap: wrap; }
+        .btn {
+            flex: 1 1 auto; min-height: 46px; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+            padding: 11px 18px; border-radius: 13px; border: 1px solid transparent;
+            font-family: inherit; font-size: .78rem; font-weight: 800; cursor: pointer;
+            transition: transform .2s, background .2s, box-shadow .2s;
+        }
+        .btn:active { transform: translateY(1px); }
+        .btn-primary { background: var(--ink); color: #fff; box-shadow: 0 12px 26px rgba(18, 26, 33, .18); }
+        .btn-primary:hover { background: #1d2a33; }
+        .btn-ghost { background: #f0eee8; color: var(--ink-2); }
+        .btn-ghost:hover { background: #e8e5dd; }
+        .fineprint { margin-top: 14px; color: #9a968e; font-size: .6rem; font-weight: 600; text-align: center; }
+
+        @media (max-width: 760px) {
+            body { padding: 16px 12px; align-items: flex-start; }
+            .card { grid-template-columns: 1fr; border-radius: 24px; }
+            .aside { padding: 24px 22px; }
+            .aside-points { display: none; }
+            .aside-foot { margin-top: 18px; }
+            .main { padding: 24px 20px 22px; }
+            .main h2 { font-size: 1.2rem; }
+            .links .btn { flex: 1 1 100%; }
+        }
     </style>
 </head>
 <body>
-    <div class="card">
-        <div class="logo"><i class="fa-solid fa-shield-halved"></i></div>
-        <h1>التجهيز يتم من لوحة المنصة فقط</h1>
-        <p class="sub">
-            لا يوجد تسجيل ذاتي في Lamsa Menu. حسابات المنصة وحسابات المطاعم
-            تُنشأ بواسطة مالك المنصة أثناء تجهيز المطعم، عبر لوحة المنصة أو أداة التجهيز الموثوقة.
-        </p>
-        <ol>
-            <li>يُنشئ مالك المنصة المطعم من <code>/platform/</code> ويضبط الباقة والترخيص والميزات ووضع التخزين.</li>
-            <li>يُجهّز أول حساب مالك للمطعم من جهاز المطعم عبر أداة التجهيز الموثوقة (كلمة مرور مؤقتة تُعرض مرة واحدة).</li>
-            <li>يدخل المالك إلى لوحة المطعم ويُنشئ بقية الفريق بصلاحيات محددة.</li>
-        </ol>
-        <div class="note">
-            <i class="fa-solid fa-circle-info" style="margin-left:6px;"></i>
-            لا توجد مفاتيح إعداد سرية في هذه الصفحة ولا في قواعد الأمان. أي محاولة لإنشاء حساب من المتصفح مرفوضة من السيرفر.
+    <div class="shell">
+        <div class="top-brand">
+            <span class="brand-mark"><i class="fa-solid fa-utensils"></i></span>
+            <span><b>Lamsa Menu</b><small> منصة المطاعم العربية</small></span>
         </div>
-        <div class="status" id="status">جارٍ فحص حالة التجهيز…</div>
-        <div class="links">
-            <a href="/platform/">لوحة المنصة</a>
-            <a class="ghost" href="/admin/">لوحة المطعم</a>
+
+        <div class="card">
+            <aside class="aside">
+                <div class="aside-logo"><i class="fa-solid fa-shield-halved"></i></div>
+                <h1>التجهيز يتم من لوحة المنصة</h1>
+                <p>لا يوجد تسجيل ذاتي. حسابات المنصة والمطاعم تُنشأ بواسطة مالك المنصة أثناء التهيئة، عبر لوحة المنصة أو أداة التجهيز الموثوقة.</p>
+                <ul class="aside-points">
+                    <li><i class="fa-solid fa-check"></i> صلاحيات تُفحص على السيرفر، لا في المتصفح.</li>
+                    <li><i class="fa-solid fa-check"></i> كلمة مرور مؤقتة تُعرض مرة واحدة فقط.</li>
+                    <li><i class="fa-solid fa-check"></i> لا مفاتيح سرية في هذه الصفحة أو في قواعد الأمان.</li>
+                </ul>
+                <div class="aside-foot"><span>جزء من Lamsa Menu Platform — Yazan 2026</span></div>
+            </aside>
+
+            <main class="main">
+                <span class="status-pill" id="statusPill"><i class="fa-solid fa-circle-notch fa-spin"></i> جارٍ فحص الحالة</span>
+                <h2>ثلاث خطوات لبدء مطعمك</h2>
+                <p class="lead">تتم التهيئة مرة واحدة لكل مطعم. بعدها يدير المالك فريقه ومنيوه من لوحته دون تدخل تقني.</p>
+
+                <div class="steps">
+                    <div class="step">
+                        <span class="step-num">01</span>
+                        <div>
+                            <b>إنشاء المطعم من لوحة المنصة</b>
+                            <p>اضبط الباقة والترخيص والميزات ووضع التخزين من <code>/platform/</code>.</p>
+                        </div>
+                    </div>
+                    <div class="step">
+                        <span class="step-num">02</span>
+                        <div>
+                            <b>تجهيز أول حساب مالك</b>
+                            <p>من جهاز المطعم عبر أداة التجهيز الموثوقة؛ تُعرض كلمة المرور المؤقتة مرة واحدة.</p>
+                        </div>
+                    </div>
+                    <div class="step">
+                        <span class="step-num">03</span>
+                        <div>
+                            <b>بناء الفريق والمنيو</b>
+                            <p>يدخل المالك إلى لوحة المطعم، ينشئ بقية الفريق بصلاحيات محددة، ثم ينشر المنيو.</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="notice">
+                    <i class="fa-solid fa-circle-info"></i>
+                    <span>أي محاولة لإنشاء حساب من المتصفح مرفوضة من السيرفر. هذه الصفحة للتوضيح وفحص حالة التجهيز فقط.</span>
+                </div>
+
+                <div class="status-line" id="status" role="status" aria-live="polite">جارٍ فحص حالة التجهيز…</div>
+
+                <div class="links">
+                    <a class="btn btn-primary" href="/platform/"><i class="fa-solid fa-shield-halved"></i> لوحة المنصة</a>
+                    <a class="btn btn-ghost" href="/admin/"><i class="fa-solid fa-store"></i> لوحة المطعم</a>
+                </div>
+                <p class="fineprint">لن تُطلب منك أي بيانات سرية في هذه الصفحة.</p>
+            </main>
         </div>
     </div>
 
@@ -56,16 +228,23 @@
 
     const db = getFirestore(initializeApp(firebaseConfig));
     const status = document.getElementById('status');
+    const pill = document.getElementById('statusPill');
     try {
         const snap = await getDoc(doc(db, 'config', 'bootstrap'));
         if (snap.exists()) {
             status.textContent = 'النظام مُجهّز مسبقاً — الدخول من لوحة المطعم أو المنصة.';
             status.classList.add('ok');
+            pill.className = 'status-pill ok';
+            pill.innerHTML = '<i class="fa-solid fa-circle-check"></i> النظام جاهز';
         } else {
             status.textContent = 'لم يُجهّز مطعم بعد على هذه البيئة.';
+            pill.className = 'status-pill';
+            pill.innerHTML = '<i class="fa-solid fa-circle-dot"></i> بانتظار التجهيز';
         }
     } catch (err) {
         status.textContent = 'تعذّر قراءة حالة التجهيز — تحقق من اتصال Firebase.';
+        pill.className = 'status-pill err';
+        pill.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> تعذّر الفحص';
     }
 </script>
 </body>

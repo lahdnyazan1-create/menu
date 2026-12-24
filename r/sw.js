@@ -1,12 +1,27 @@
 // Lamsa Menu — Service Worker (offline support)
-const CACHE_NAME = 'lamsa-menu-v3';
+const CACHE_NAME = 'lamsa-menu-v4';
 const SHELL_URLS = [
   '/r/',
   '/r/index.html',
   '/r/icon.svg',
   '/r/manifest.json',
   '/js/firebase-config.js',
-  '/404.html'
+  '/404.html',
+  // أصول محلية حتى يعمل المنيو بهويته الكاملة دون إنترنت
+  '/ops/vendor/cairo/cairo.css',
+  '/ops/vendor/cairo/cairo-arabic-400-normal.woff2',
+  '/ops/vendor/cairo/cairo-arabic-600-normal.woff2',
+  '/ops/vendor/cairo/cairo-arabic-700-normal.woff2',
+  '/ops/vendor/cairo/cairo-arabic-800-normal.woff2',
+  '/ops/vendor/cairo/cairo-arabic-900-normal.woff2',
+  '/ops/vendor/cairo/cairo-latin-400-normal.woff2',
+  '/ops/vendor/cairo/cairo-latin-600-normal.woff2',
+  '/ops/vendor/cairo/cairo-latin-700-normal.woff2',
+  '/ops/vendor/cairo/cairo-latin-800-normal.woff2',
+  '/ops/vendor/cairo/cairo-latin-900-normal.woff2',
+  '/ops/vendor/fa/all.min.css',
+  '/ops/vendor/fa/webfonts/fa-solid-900.woff2',
+  '/ops/vendor/fa/webfonts/fa-regular-400.woff2'
 ];
 
 self.addEventListener('install', (event) => {
