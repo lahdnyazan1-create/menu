@@ -89,7 +89,8 @@
 - [x] Inno Setup script.
 - [x] PowerShell build script.
 - [x] npm script.
-- [ ] بناء/تثبيت فعلي على Windows.
+- [x] بناء التطبيق الحزم وsmoke على Windows (CI).
+- [ ] تثبيت Inno Setup فعلي على Windows.
 - [ ] اختبار UAC/Defender.
 
 ## H. الاختبارات والتوثيق
