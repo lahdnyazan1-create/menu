@@ -54,7 +54,6 @@ import { UNITS } from '../js/ops/domain/inventory.js';
 import { stateFromDocs, diffState } from '../js/ops/connect/service-store.js';
 import { resolveRolePermissions, isTenantRole, PLATFORM_ROLES } from '../js/platform/roles.js';
 import { TENANT_ROLES } from '../js/platform/roles.js';
-import { SYSTEM_IDS } from '../js/platform/catalog.js';
 import { validateImport, IMPORT_SCHEMA, IMPORT_MAX_BYTES } from '../js/ops/domain/import-schema.js';
 
 const MAX_BODY = 2 * 1024 * 1024;
@@ -492,8 +491,8 @@ export function createLocalService({
 } = {}) {
     const insecureNetworkAllowed = allowInsecureNetwork === true;
     const desktopEdition = desktopMode === true;
-    const unsignedConfigAllowed = allowUnsignedConfig === true || desktopEdition;
-    const configRequired = requireConfig && !desktopEdition;
+    const unsignedConfigAllowed = allowUnsignedConfig === true;
+    const configRequired = requireConfig === true;
     if (!tenantId) throw new Error('tenantId مطلوب');
     if (!dataDir) throw new Error('dataDir مطلوب');
     const allowedOriginsList = parseOrigins(allowedOrigins);
@@ -673,23 +672,7 @@ export function createLocalService({
 
     function entitlements() {
         const config = db.getConfig();
-        if (!config) {
-            if (!desktopEdition) return null;
-            // نسخة سطح المكتب: كل الأنظمة مفعّلة دائماً، بلا اشتراك أو إعداد موقّع.
-            const features = Object.fromEntries(SYSTEM_IDS.map(id => [id, true]));
-            return {
-                config: null,
-                ent: {
-                    tenantId,
-                    status: 'active',
-                    license: { state: 'active', active: true, writable: true, label: 'نسخة سطح المكتب', planId: 'desktop' },
-                    features,
-                    enabled: SYSTEM_IDS,
-                    limits: {},
-                    writable: true
-                }
-            };
-        }
+        if (!config) return null;
         const ent = resolveLocalEntitlements(config);
         let cloud = null;
         try { cloud = JSON.parse(db.raw.prepare('SELECT value FROM meta WHERE key = ?').get('license_cloud')?.value || 'null'); } catch { cloud = null; }
@@ -877,6 +860,52 @@ export function createLocalService({
         return true;
     }
 
+    function isLoopbackRequest(req) {
+        const address = String(req.socket.remoteAddress || '');
+        const isLoopback = address === '::1' || address === '127.0.0.1' || address.endsWith('127.0.0.1');
+        if (!isLoopback) return false;
+        const originHost = (() => {
+            try { return req.headers.origin ? new URL(req.headers.origin).hostname : null; }
+            catch { return 'invalid'; }
+        })();
+        return !originHost || originHost === '127.0.0.1' || originHost === '::1' || originHost === 'localhost';
+    }
+
+    async function applyPlatformConfig(req, res) {
+        const body = await readBody(req);
+        const config = body.config;
+        if (!config || config.tenantId !== tenantSlug) {
+            json(res, 400, { ok: false, error: 'INVALID_CONFIG', message: 'إعداد لمطعم آخر أو ناقص' });
+            return;
+        }
+        if (platformPublicKey) {
+            if (!config.signature) {
+                json(res, 403, { ok: false, error: 'BAD_SIGNATURE', reason: 'UNSIGNED_CONFIG', message: 'الإعداد غير موقّع — مطلوب توقيع المنصة' });
+                return;
+            }
+            const verdict = verifyTenantConfigWithKeys(config, Array.isArray(platformPublicKey) ? platformPublicKey : [platformPublicKey]);
+            if (!verdict.ok) {
+                json(res, 403, { ok: false, error: 'BAD_SIGNATURE', message: 'توقيع الإعداد غير صالح', reason: verdict.reason });
+                return;
+            }
+        } else if (!unsignedConfigAllowed) {
+            json(res, 503, {
+                ok: false,
+                error: 'SIGNING_KEY_REQUIRED',
+                message: 'لا يمكن التحقق من الإعداد: مفتاح المنصة العام غير مضبوط. اضبط --public-key قبل تطبيق أي إعداد.'
+            });
+            return;
+        }
+        const current = db.getConfig();
+        if (current?.issuedAt && config.issuedAt && new Date(config.issuedAt) < new Date(current.issuedAt)) {
+            json(res, 409, { ok: false, error: 'STALE_CONFIG', message: 'إعداد أقدم من المطبّق حالياً — رفض لإعادة التراجع' });
+            return;
+        }
+        db.setConfig(config);
+        const state = entitlements();
+        json(res, 200, { ok: true, license: state.ent.license.state, features: state.ent.enabled.length });
+    }
+
     const requestHandler = async (req, res) => {
         let route = `${req.method} ${String(req.url || '').split('?')[0]}`;
         try {
@@ -940,14 +969,7 @@ export function createLocalService({
             // جلسة سطح المكتب: تُصدر تلقائياً لطلبات loopback فقط.
             // لا تُتاح هذه النقطة في وضع الشبكة العادي إطلاقاً.
             if (desktopEdition && route === 'POST /api/local/session') {
-                const address = String(req.socket.remoteAddress || '');
-                const isLoopback = address === '::1' || address === '127.0.0.1' || address.endsWith('127.0.0.1');
-                const originHost = (() => {
-                    try { return req.headers.origin ? new URL(req.headers.origin).hostname : null; }
-                    catch { return 'invalid'; }
-                })();
-                const originAllowed = !originHost || originHost === '127.0.0.1' || originHost === '::1' || originHost === 'localhost';
-                if (!isLoopback || !originAllowed) {
+                if (!isLoopbackRequest(req)) {
                     json(res, 403, { ok: false, error: 'LOOPBACK_ONLY', message: 'جلسة سطح المكتب متاحة على هذا الجهاز فقط' });
                     return;
                 }
@@ -956,6 +978,13 @@ export function createLocalService({
                 const owner = db.listUsers().find(u => u.role === 'owner' && u.active !== false);
                 if (!row || row.status !== 'active' || !owner) {
                     json(res, 503, { ok: false, error: 'DESKTOP_NOT_READY', message: 'نسخة سطح المكتب لم تُجهّز بعد' });
+                    return;
+                }
+                if (!db.getConfig()) {
+                    json(res, 503, {
+                        ok: false, error: 'LICENSE_REQUIRED',
+                        message: 'يلزم تطبيق إعداد ترخيص موقّع من المنصة قبل بدء الجلسة'
+                    });
                     return;
                 }
                 const device = db.getDevice(row.id);
@@ -968,6 +997,13 @@ export function createLocalService({
                 });
                 db.audit({ actor: owner.email, action: 'login', detail: 'جلسة سطح مكتب تلقائية' });
                 json(res, 200, { ok: true, token, expiresAt, user: owner, tenantId: tenantSlug, deviceKey: key, edition: 'desktop' });
+                return;
+            }
+
+            // استيراد الترخيص في نسخة سطح المكتب يسبق وجود جلسة أو جهاز مرخّص:
+            // الملف موقّع من المنصة ويُتحقق منه بالمفتاح العام، ولا يُقبل من خارج loopback.
+            if (desktopEdition && route === 'POST /api/platform/config' && isLoopbackRequest(req)) {
+                await applyPlatformConfig(req, res);
                 return;
             }
 
@@ -1061,38 +1097,7 @@ export function createLocalService({
 
             // ---- تطبيق إعداد المنصة الموقّع ----
             if (route === 'POST /api/platform/config') {
-                const body = await readBody(req);
-                const config = body.config;
-                if (!config || config.tenantId !== tenantSlug) {
-                    json(res, 400, { ok: false, error: 'INVALID_CONFIG', message: 'إعداد لمطعم آخر أو ناقص' });
-                    return;
-                }
-                if (platformPublicKey) {
-                    if (!config.signature) {
-                        json(res, 403, { ok: false, error: 'BAD_SIGNATURE', reason: 'UNSIGNED_CONFIG', message: 'الإعداد غير موقّع — مطلوب توقيع المنصة' });
-                        return;
-                    }
-                    const verdict = verifyTenantConfigWithKeys(config, Array.isArray(platformPublicKey) ? platformPublicKey : [platformPublicKey]);
-                    if (!verdict.ok) {
-                        json(res, 403, { ok: false, error: 'BAD_SIGNATURE', message: 'توقيع الإعداد غير صالح', reason: verdict.reason });
-                        return;
-                    }
-                } else if (!unsignedConfigAllowed) {
-                    json(res, 503, {
-                        ok: false,
-                        error: 'SIGNING_KEY_REQUIRED',
-                        message: 'لا يمكن التحقق من الإعداد: مفتاح المنصة العام غير مضبوط. اضبط --public-key قبل تطبيق أي إعداد.'
-                    });
-                    return;
-                }
-                const current = db.getConfig();
-                if (current?.issuedAt && config.issuedAt && new Date(config.issuedAt) < new Date(current.issuedAt)) {
-                    json(res, 409, { ok: false, error: 'STALE_CONFIG', message: 'إعداد أقدم من المطبّق حالياً — رفض لإعادة التراجع' });
-                    return;
-                }
-                db.setConfig(config);
-                const state = entitlements();
-                json(res, 200, { ok: true, license: state.ent.license.state, features: state.ent.enabled.length });
+                await applyPlatformConfig(req, res);
                 return;
             }
 

@@ -7,27 +7,33 @@ import crypto from 'node:crypto';
 import { openTenantDatabase } from '../platform-service/db.mjs';
 import { provisionOwner } from '../platform-service/auth.mjs';
 import { createLocalService } from '../platform-service/server.mjs';
+import { generatePlatformKeyPair, signTenantConfig } from '../platform-service/config.mjs';
+import { tenantConfig } from './support/tenant-fixture.mjs';
 
 const DEVICE_KEY = crypto.randomBytes(32).toString('base64url');
+const TENANT_ID = 'rest-desktop-test';
 
 async function bootDesktop() {
     const dataDir = mkdtempSync(path.join(tmpdir(), 'lamsa-desktop-'));
-    const db = openTenantDatabase({ dataDir, tenantId: 'desktop', deviceKey: DEVICE_KEY });
+    const db = openTenantDatabase({ dataDir, tenantId: TENANT_ID, deviceKey: DEVICE_KEY });
     await provisionOwner({ db, email: 'owner@desktop.local', name: 'Owner', password: 'DesktopPass12345' });
     db.applyCommit({
         idempotencyKey: 'desktop-seed-v1',
         actor: 'desktop',
         ops: [
-            { type: 'set', store: 'tenant', id: 'ops', payload: { name: 'مطعمي', slug: 'desktop', currency: 'ILS', plan: 'pro' } },
+            { type: 'set', store: 'tenant', id: 'ops', payload: { name: 'مطعمي', slug: TENANT_ID, currency: 'ILS', plan: 'pro' } },
             { type: 'set', store: 'categories', id: 'cat_main', payload: { name: 'الأطباق الرئيسية', order: 1 } },
             { type: 'set', store: 'branches', id: 'br_main', payload: { name: 'الفرع الرئيسي', code: 'MAIN', active: true } }
         ]
     });
+    const keys = generatePlatformKeyPair();
+    db.setConfig(signTenantConfig(tenantConfig({ tenantId: TENANT_ID }), keys.privateKey));
     db.close();
     const service = createLocalService({
-        tenantId: 'desktop', dataDir, deviceKey: DEVICE_KEY,
+        tenantId: TENANT_ID, dataDir, deviceKey: DEVICE_KEY,
         desktopMode: true, desktopDeviceKey: DEVICE_KEY,
-        requireConfig: false, serveOps: true, staticDir: path.resolve('.'),
+        requireConfig: true, platformPublicKey: keys.publicKey,
+        serveOps: true, staticDir: path.resolve('.'),
         allowedHosts: '127.0.0.1,localhost',
         logger: { log() {}, warn() {}, error() {} }
     });
@@ -35,7 +41,7 @@ async function bootDesktop() {
     return { dataDir, service, base: `http://127.0.0.1:${address.port}` };
 }
 
-test('سطح المكتب: جلسة تلقائية من loopback وكل الميزات مفعّلة', async () => {
+test('سطح المكتب: جلسة تلقائية من loopback مع ترخيص موقّع', async () => {
     const desktop = await bootDesktop();
     try {
         const health = await (await fetch(`${desktop.base}/health`)).json();
@@ -50,7 +56,7 @@ test('سطح المكتب: جلسة تلقائية من loopback وكل المي
         const session = await sessionResponse.json();
         assert.equal(sessionResponse.status, 200);
         assert.ok(session.token);
-        assert.equal(session.tenantId, 'desktop');
+        assert.equal(session.tenantId, TENANT_ID);
         assert.equal(session.deviceKey, DEVICE_KEY);
 
         const headers = {
@@ -61,7 +67,7 @@ test('سطح المكتب: جلسة تلقائية من loopback وكل المي
         const me = await (await fetch(`${desktop.base}/api/me`, { headers })).json();
         assert.equal(me.entitlements.writable, true);
         assert.ok(me.entitlements.features.length >= 12);
-        assert.equal(me.entitlements.license.label, 'نسخة سطح المكتب');
+        assert.equal(me.entitlements.license.state, 'active');
 
         const state = await (await fetch(`${desktop.base}/api/state?since=0`, { headers })).json();
         const stores = state.docs.map(doc => `${doc.store}:${doc.id}`);
