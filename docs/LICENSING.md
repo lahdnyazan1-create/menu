@@ -9,7 +9,8 @@
 |---|---|---|
 | توقيع الإعداد | `platform-service/config.mjs` | تحقق Ed25519 واستحقاقات |
 | سياسة الترخيص | `js/platform/licensing.js` | الحالات/السماح/الحدود/السماح المؤقت |
-| وكيل محلي | `platform-service/sync/license-agent.mjs` | تسجيل/تجديد/تخزين الحالة |
+| وكيل محلي | `platform-service/sync/license-agent.mjs` | تسجيل/تجديد/تخزين الحالة وجدولة المهام |
+| صادر | `platform-service/sync/outbox.mjs` | تسجيل مرة واحدة وتجديد يومي متين |
 | سحابة | `functions/licensing.js` + `licensing-core.js` | جهاز + حالة المطعم |
 | إدارة | `platformListDevices` / `platformRevokeDevice` | إلغاء جهاز |
 
@@ -78,9 +79,12 @@ Body مشترك:
 1. مسؤول المنصة يستدعي `platformRevokeDevice`.
 2. تُحدّث وثيقة الجهاز `status=revoked`.
 3. عند أول `refresh` محلي تُكتب `license_cloud` في SQLite.
-4. `entitlements()` تقرأ الحالة وتجعل الكتابة ممنوعة:
-   `LICENSE_INACTIVE 403`.
-5. القراءة والتقارير تبقى متاحة.
+4. بوابة عامة قبل كل مسار غير `GET/HEAD` تمنع الكتابة:
+   `LICENSE_INACTIVE 403` أو `TENANT_INACTIVE 403` عند إيقاف المطعم.
+5. تبقى متاحة: الدخول، القراءة، التصدير، النسخ الاحتياطي المحلي
+   (`/api/backup`, `/api/backups*`, `/api/v1/backups*`)، ووكيل الترخيص
+   (`/api/v1/licensing*`)، وصندوق المهام (`/api/v1/outbox*`).
+6. لا يوجد مسار استيراد أو بيع أو كتالوج يتجاوز البوابة.
 
 ## 5. فترة السماح
 
@@ -108,6 +112,12 @@ LAMSA_LICENSE_SECRET=<سر قوي>
 - بلا إعداد: `503 LICENSE_NOT_CONFIGURED`.
 - استجابة بتوقيع خاطئ: `502 BAD_LICENSE_RESPONSE_SIGNATURE`.
 - كل نتيجة تُخزّن في `meta.license_cloud` مع وقت/نوع العملية.
+- عند توفر الإعداد يبدأ المجدول تلقائياً بعد `outbox.start()`:
+  - `license.register:<tenant>:<installationId>` مرة واحدة لكل تثبيت.
+  - `license.refresh:<tenant>:<YYYY-MM-DD>` مرة يومياً (UTC).
+  - يتوقف مع `close()` ويُعاد تشغيله بعد `rebindAfterRestore()`.
+- فشل التسجيل/التجديد لا يُبتلع: الوكيل يرمي الخطأ ليُعاد في outbox.
+- `autoLicenseAgent:false` للاختبارات فقط.
 
 ## 8. الأمان
 
@@ -121,13 +131,24 @@ LAMSA_LICENSE_SECRET=<سر قوي>
 
 `tests/licensing-v1.test.mjs` (3):
 
-1. توقيع الطلب/الاستجابة.
+1. توقيع الطلب/الاستجابة وفترة السماح.
 2. register → refresh → revoke → `403 LICENSE_INACTIVE`.
-3. جهاز غير مسجل → `404`.
+3. جهاز غير مسجل → `404` (بلا مسجّل تلقائي).
+
+`tests/license-worker.test.mjs` (3):
+
+1. تسجيل مرة واحدة + تجديد يومي بلا تكرار.
+2. استجابة الإلغاء توقف الكتابة محلياً.
+3. لا مهام عند غياب الإعداد.
+
+`tests/licensing-heartbeat.test.mjs` (2): الحالة/النبضة، وgrace ثم الانتهاء
+مع بقاء القراءة والنسخ المحلي ومنع الاستيراد.
 
 ## 10. قيود حالية
 
 - الإلغاء يحتاج اتصالاً واحداً على الأقل ليصل Local.
-- لا توجد واجهة منصة لعرض الأجهزة بعد (الدوال موجودة).
+- واجهة الأجهزة المحلية تعرض المطعم/الترخيص/التسجيل/آخر اتصال/الإلغاء
+  وسجل الإجراءات؛ لا تعدّل الترخيص. واجهة المنصة السحابية للأجهزة خارج
+  هذه الدورة (الدوال موجودة).
 - `installationId` واحد لكل قاعدة مطعم؛ الأجهزة المتعددة تُدار بجدول
   `devices` منفصل.

@@ -33,7 +33,10 @@ POST action=ack { ids } → deliveryStatus=acknowledged
 - الترويسات: `x-lamsa-timestamp`, `x-lamsa-signature`.
 - التوقيع: `HMAC-SHA256(secret, timestamp\ncanonicalJson(body))`.
 - فرق الوقت المسموح ±300 ثانية.
-- كل Order يحمل `signature` = HMAC على `tenantId\ncloudId\norder`.
+- كل Order يحمل `signature` = HMAC v2 على
+  `tenantId\ncloudId\nversion\nsignedAt\ncanonicalJson(order)`،
+  مع `signatureVersion:2` و`signedAt`؛ التوقيع إلزامي للطلبات الجديدة.
+- صلاحية التوقيع: 10 دقائق في الماضي، ودقيقتان في المستقبل كحد أقصى.
 
 ## 3. العامل المحلي
 
@@ -45,8 +48,9 @@ POST action=ack { ids } → deliveryStatus=acknowledged
 | حجم الدفعة | 25 |
 | مهلة الشبكة | 15 ثانية |
 | التخزين | `online_order_inbox` (`cloud_id UNIQUE`) |
-| المؤشر | `meta.order_delivery_cursor` |
+| المؤشر | `meta.order_delivery_cursor` (`createdAtIso|cloudId`) |
 | آخر نتيجة | `meta.order_delivery_last` |
+| عدّاد الفشل | `failures` في حالة العامل |
 
 ### قواعد الأمان
 
@@ -55,6 +59,10 @@ POST action=ack { ids } → deliveryStatus=acknowledged
 3. ACK لا يُرسل إلا للطلبات المثبتة أو الموجودة مسبقاً.
 4. فشل ACK لا يقدّم المؤشر؛ تُعاد المحاولة.
 5. لا حذف للطلبات المكررة؛ UNIQUE يكفي.
+6. ACK يتطلب تطابق مجموعة المعرفات المرسلة مع المثبتة (`ACK_MISMATCH`)،
+   فلا تأكيد جزئي يخفي طلباً.
+7. أي رفض توقيع/تحقق يجمّد المؤشر (`ORDER_REJECTED`) ويُعيد الدفعة لاحقاً.
+8. الدفعات مرتبة بـ`createdAtIso` ثم `documentId`، فلا تفويت عند تساوي الوقت.
 
 ## 4. نقاط النهاية المحلية
 
@@ -95,15 +103,17 @@ LAMSA_DELIVERY_SECRET=<سر عشوائي قوي>
 
 ## 8. الاختبارات
 
-`tests/order-delivery.test.mjs` (3):
-
-1. توقيع الطلب/الاستجابة ورفض الوقت القديم.
-2. تثبيت مرة واحدة + ACK + عدم التكرار.
-3. توقيع طلب تالف لا يُخزّن ولا يُقر.
+- `tests/order-delivery.test.mjs` (7): توقيع v2، رفض القديم/المستقبلي،
+  تثبيت مرة واحدة، ACK صارم، ترقيم 26 طلباً بنفس الوقت (25+1)، تعافي المؤشر.
+- `tests/order-inbox-v1.test.mjs` (5): الصندوق، idempotency، ACK، الحالات.
+- `tests/public-order.test.mjs` (9): التسعير، المنشور فقط،
+  `deliveryStatus=pending_delivery` و`createdAtIso`.
 
 ## 9. مخاطر معروفة
 
 - `deliveryStatus` يخص الطلبات الجديدة؛ الطلبات القديمة تحتاج backfill
   (`pending` → `pending_delivery`) قبل تفعيل العامل.
+- الطلبات القديمة قد تحمل توقيعاً v1؛ worker v2 يرفضها عمداً كـ
+  `UNSUPPORTED_SIGNATURE_VERSION`، ولا تُعاد كتابتها سحابياً.
 - لا توجد حاليًا قائمة سحابية لعرض الطلبات المعلّقة في لوحة المنصة؛
   التشخيص عبر Firestore/Logs أو Worker status.

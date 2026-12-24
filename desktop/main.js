@@ -222,6 +222,23 @@ async function runSmoke(port) {
     });
     const me = await meResponse.json();
     if (!meResponse.ok || me.entitlements?.writable !== true) throw new Error('جلسة سطح المكتب غير قابلة للكتابة');
+    // كتابة حقيقية في SQLite المحلية — تثبت أن التثبيت النظيف ينشئ بيانات ويعمل.
+    const write = await fetch(`${base}/api/v1/categories`, {
+        method: 'POST',
+        headers: {
+            'content-type': 'application/json',
+            'x-lamsa-client': 'ops',
+            'x-device-key': session.deviceKey,
+            authorization: `Bearer ${session.token}`
+        },
+        body: JSON.stringify({ name: 'قسم اختبار التثبيت', active: true, idempotencyKey: 'smoke-category-1' })
+    });
+    if (!write.ok) throw new Error(`تعذّرت الكتابة المحلية في SMOKE (${write.status})`);
+    const dbFile = path.join(dataDir, String(health.tenantId || ''), 'tenant.db');
+    if (!fs.existsSync(dbFile)) throw new Error(`لم تُنشأ قاعدة SQLite: ${dbFile}`);
+    const stat = fs.statSync(dbFile);
+    if (stat.size <= 0) throw new Error('قاعدة SQLite فارغة');
+    log(`SMOKE_DB tenant=${health.tenantId} bytes=${stat.size}`);
     log(`SMOKE_OK edition=${health.edition} features=${me.entitlements.features.length} tenant=${me.user?.name || ''}`);
 }
 

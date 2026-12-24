@@ -424,16 +424,12 @@ async function main() {
         saveDraftFn.length > 0 &&
         saveDraftFn.includes('EDITOR_BRANDING_MODES.DRAFT') &&
         !saveDraftFn.includes('PUBLISHED'));
-    check('admin يستورد initialize من branding-editor.js مع templateRegistry و DESIGN_DEFAULTS',
-        html.includes('from "../js/branding/branding-editor.js"') &&
-        html.includes('initializeBrandingEditor(') &&
-        html.includes('tenantId: slug') &&
-        html.includes('db: brandingDbAdapter') &&
-        html.includes('templateRegistry') &&
-        html.includes('DESIGN_DEFAULTS'));
-    check('admin يعرّف adapter عبر getDoc/setDoc ويهيئ/ينظف المحرر مع صفحة المطعم',
-        adminScript.includes('get: () => getDoc(ref)') &&
-        adminScript.includes('set: (data, opts) => setDoc(ref, data, opts)') &&
+    check('admin لا يستورد/يشغّل محرر التصميم السحابي ويعرض بديل Lamsa Local',
+        !html.includes('initializeBrandingEditor(') &&
+        !html.includes('from "../js/branding/branding-editor.js"') &&
+        html.includes('تحرير التصميم أصبح محلياً'));
+    check('admin لا يعرّف adapter كتابة للتصميم وينظّف الحالة عند تبديل المطعم',
+        !adminScript.includes('set: (data, opts) => setDoc(ref, data, opts)') &&
         adminScript.includes('ensureBrandingEditor(slug)') &&
         adminScript.includes('destroyBrandingEditor()'));
     check('admin يحذر من مغادرة تبويب التصميم عند وجود تغييرات غير محفوظة',
@@ -471,15 +467,10 @@ async function main() {
         previewSource.includes("PREVIEW_READY_MESSAGE_TYPE = 'ready'") &&
         previewSource.includes('postMessage(buildDesignUpdateMessage') &&
         previewSource.includes('isPreviewReadyMessage(event.data)'));
-    check('admin يستورد ويهيّئ المعاينة بجانب المحرر (split view) ويمرر preview/userId للمحرر',
-        html.includes('from "../js/branding/branding-preview.js"') &&
-        html.includes('initializeBrandingPreview(previewMount') &&
-        html.includes('tenantId: slug') &&
-        html.includes('viewUrl: `${publicBase()}/r/index.html`') &&
-        html.includes('panel: previewPane') &&
-        adminScript.includes('getDesign:') &&
-        adminScript.includes('preview,') &&
-        adminScript.includes('userId: currentUserRecord') &&
+    check('admin لا يهيّئ معاينة التصميم السحابية (المصدر هو النسخة المنشورة)',
+        !html.includes('from "../js/branding/branding-preview.js"') &&
+        !html.includes('initializeBrandingPreview(previewMount') &&
+        html.includes('تحرير التصميم أصبح محلياً') &&
         adminScript.includes('ensureBrandingEditor(currentManageSlug)') &&
         adminScript.includes('brandingPreview.setVisible(true)') &&
         adminScript.includes('destroyBrandingPreview()'));
@@ -537,8 +528,8 @@ async function main() {
         style.includes('.tpl-local-badge') && style.includes('html[data-theme="dark"] .tpl-local-badge'));
 
     // ================= 7.3) المرحلة 5C: حراسة الصلاحيات ومنع مدير المطعم =================
-    check('admin يستورد canManageBranding من branding-editor.js',
-        /import\s*\{[^}]*canManageBranding[^}]*\}\s*from\s*["']\.\.\/js\/branding\/branding-editor\.js["']/.test(html));
+    check('admin لا يستورد any branding editor/preview في V3',
+        !/import\s*\{[^}]*\}\s*from\s*["']\.\.\/js\/branding\/(branding-editor|branding-preview)\.js["']/.test(html));
     const ensureBrandingSlice = (() => {
         const start = adminScript.indexOf('function ensureBrandingEditor');
         const end = adminScript.indexOf('function switchManageTab');
@@ -547,16 +538,15 @@ async function main() {
     const ensureGuardIdx = ensureBrandingSlice.indexOf('if (!canManageBranding(currentUserRecord))');
     const ensurePreviewInitIdx = ensureBrandingSlice.indexOf('initializeBrandingPreview(');
     const ensureEditorInitIdx = ensureBrandingSlice.indexOf('initializeBrandingEditor(');
-    check('ensureBrandingEditor يحرس بصلاحية المالك قبل تهيئة المعاينة/المحرر ويعيد null',
-        ensureGuardIdx >= 0 &&
-        ensurePreviewInitIdx > ensureGuardIdx &&
-        ensureEditorInitIdx > ensureGuardIdx &&
-        /if \(!canManageBranding\(currentUserRecord\)\) \{[\s\S]{0,400}return null;/.test(ensureBrandingSlice) &&
-        ensureBrandingSlice.includes('محرر تصميم المنيو متاح لمالك المنصة فقط.'));
-    check('ensureBrandingEditor يمرر user/role/userId إلى initializeBrandingEditor',
-        ensureBrandingSlice.includes('user: currentUserRecord') &&
-        ensureBrandingSlice.includes('role: currentUserRecord ? currentUserRecord.role : undefined') &&
-        ensureBrandingSlice.includes('userId: currentUserRecord'));
+    check('ensureBrandingEditor معطّل في V3 ويعيد null بلا أي تهيئة',
+        ensureBrandingSlice.includes('destroyBrandingEditor()') &&
+        ensureBrandingSlice.includes('تحرير التصميم أصبح محلياً') &&
+        /return null;/.test(ensureBrandingSlice) &&
+        !ensureBrandingSlice.includes('initializeBrandingEditor(') &&
+        !ensureBrandingSlice.includes('initializeBrandingPreview('));
+    check('ensureBrandingEditor لا يمرر مستخدماً/كتابة إلى أي محرر سحابي',
+        !ensureBrandingSlice.includes('user: currentUserRecord') &&
+        !ensureBrandingSlice.includes('userId: currentUserRecord'));
     const authStateSlice = (() => {
         const start = adminScript.indexOf('onAuthStateChanged(auth, async (user)');
         const end = adminScript.indexOf('function showLoginError');
@@ -597,9 +587,9 @@ async function main() {
         /async function getTenantDesignFromBranding[\s\S]{0,700}const brandingDbAdapter = \{[\s\S]{0,250}doc: \(\.\.\.segments\) => \{[\s\S]{0,200}return \{ get: \(\) => getDoc\(ref\) \};[\s\S]{0,100}readBranding\(brandingDbAdapter, tenantId, 'published'\)/.test(rIndexSource) &&
         !/readBranding\([^)]*'draft'/.test(rIndexSource) &&
         !rIndexSource.includes("'branding', 'draft'"));
-    check('admin يعرض تنبيهاً أن المحرر والمعاينة للمالك فقط',
-        html.includes('محرر التصميم والمعاينة المباشرة متاحان لمالك المنصة فقط.') &&
-        adminScript.includes('محرر تصميم المنيو متاح لمالك المنصة فقط.'));
+    check('admin يعرض تنبيهاً أن تحرير التصميم أصبح محلياً',
+        html.includes('تحرير التصميم أصبح محلياً') &&
+        adminScript.includes('لا محرر تصميم سحابي'));
 
     // فحص أن الملفات المحظورة لم تُعدّل بمحتوى المرحلة 4/5A
     const rules = fs.readFileSync(path.join(repoRoot, 'firestore.rules'), 'utf8');

@@ -45,5 +45,5 @@ Name: "{autodesktop}\Lamsa Local"; Filename: "{app}\Lamsa Local.exe"; Tasks: des
 [Run]
 Filename: "{app}\Lamsa Local.exe"; Description: "تشغيل Lamsa Local"; Flags: nowait postinstall skipifsilent
 
-[UninstallDelete]
-Type: filesandordirs; Name: "{app}\resources\app\platform-service\data"
+; لا نحذف بيانات المطعم عند إلغاء التثبيت.
+; البيانات في %LOCALAPPDATA%\Lamsa Desktop\data وتبقى للنسخ/الاستعادة.

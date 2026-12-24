@@ -1,83 +1,92 @@
 # تقرير الاختبارات — V3
 
 > **التاريخ:** 2026-12-21
-> **الفرع:** `arena/99270195-menu`
-> **البيئة:** Node v22.22.3 · Linux x86_64 · npm 10.9.8
-> **النطاق:** V3 Local-First Hybrid — الكتالوج، النشر، الطلبات، الترخيص،
-> النسخ، الصادر، إزالة المسارات القديمة.
+> **الفرع:** `arena/99270195-menu` (PR #15 مفتوح)
+> **البيئة:** Node v22.22.3 · npm 10.9.8 · Linux x86_64 · لا Java
+> **النطاق:** R0→R10 — الهوية، الترخيص، إغلاق السحابة، توقيع الطلبات،
+> idempotency، حذف المسار القديم، واجهة الأجهزة، الحزم، التوثيق.
 
 ## 1. الملخص
 
-| الأمر | النتيجة | الملاحظات |
+| الأمر | النتيجة | ملاحظة |
 |---|---|---|
-| `npm test` | ✅ **347 ناجح / 0 فشل / 5 تخطٍ** (352 إجمالاً) | Java غير متاح محلياً |
+| `npm test` | ✅ **378 ناجح / 0 فشل / 8 تخطٍ** (386) | التخطي = rules emulator بلا Java |
 | `npm run check` | ✅ **14/14** | محاسبة/مخزون/ضريبة/واجهات |
 | `npm run smoke` | ✅ **18/18** | 13 مساراً + بيع + سجل + لا أخطاء JS |
-| `npm run pwa:check` | ✅ **62 أصلاً** | `e1f5642883f7` |
-| `npm run test:rules` | ⚠️ 0 ناجح / 5 تخطٍ | Emulator يحتاج Java؛ CI يشغّله |
-| `node --check` | ✅ | كل الملفات الجديدة/المعدلة |
-| Windows packaged smoke | ✅ | CI run `51627955012` بعد إصلاح اعتماديات الحزمة |
+| `npm run pwa:check` | ✅ 62 أصلاً | آخر تحقق قبل هذه الدورة |
+| `npm run test:rules` | ⚠️ 0 ناجح / 8 تخطٍ | Java غير مثبت؛ CI يشغّله |
+| `node --check` | ✅ | كل الملفات المعدلة/الجديدة |
+| Windows packaged smoke | ✅ سابقاً (CI) | **ليس** تثبيت Inno فعلي |
 
-**الحكم:** لا فشل محلي. القواعد لم تُختبر محلياً بسبب Java.
+**الحكم:** لا فشل محلي. لا ادعاء باختبار قواعد Firestore محلياً أو مثبّت ويندوز.
 
-## 2. اختبارات V3 الجديدة
+## 2. اختبارات هذه الدورة
 
 | الملف | العدد | يثبت |
 |---|---|---|
-| `tests/catalog-v1.test.mjs` | 4 | CRUD، تسعير البيع، صلاحيات، idempotency، `410` للـcommit |
-| `tests/publishing-v1.test.mjs` | 6 | تنقية، HMAC، منع التكرار، 502/503، history/rollback |
-| `tests/order-delivery.test.mjs` | 3 | توقيع، تثبيت مرة واحدة، ACK، رفض توقيع تالف |
-| `tests/licensing-v1.test.mjs` | 3 | register، refresh، revocation، منع الكتابة |
-| `tests/outbox-v1.test.mjs` | 2 | idempotency، retry، استئناف بعد restart |
-| `tests/backup-cloud.test.mjs` | 5 | رفع/تنزيل/استعادة مشفرة |
-| `tests/public-order.test.mjs` | 9 | المنشور فقط، رفض fallback، تسعير، كتالوج |
+| `tests/order-delivery.test.mjs` | 7 | توقيع v2، رفض v1/قديم/مستقبلي، ACK صارم، 26 طلباً بنفس الوقت، تجميد المؤشر |
+| `tests/order-inbox-v1.test.mjs` | 5 | التثبيت idempotent، ACK، الحالات، عدم التكرار |
+| `tests/public-order.test.mjs` | 9 | المنشور فقط، إعادة التسعير، `pending_delivery`، `createdAtIso` |
+| `tests/outbox-v1.test.mjs` | 3 | idempotency، `payloadFingerprint`، 409، recover stale |
+| `tests/license-worker.test.mjs` | 3 | تسجيل مرة، تجديد يومي، إلغاء يوقف الكتابة، لا مهام بلا إعداد |
+| `tests/licensing-v1.test.mjs` | 3 | register/refresh/revoke، جهاز غير مسجل، grace |
+| `tests/licensing-heartbeat.test.mjs` | 2 | heartbeat، grace/expired + بقاء القراءة/النسخ ومنع الاستيراد |
+| `tests/rules-security.test.mjs` | 11 | لا كتابة سحابية، read-only، R6 لا قراءة كتالوج قديم |
+| `tests/rules-emulator.test.mjs` | 8 (skip) | قواعد Firestore/Storage — تحتاج Java |
+| `tests/service-devices.test.mjs` | 6 | قائمة/حد/مفتاح/إلغاء/تدوير/كلمة مرور + بيانات الترخيص والسجل |
+| `tests/devices-ui.test.mjs` | 1 | عرض الأجهزة والمطعم والترخيص والتسجيل |
+| `tests/windows-packaging.test.mjs` | 5 | AppId ثابت، عدم حذف بيانات، لا أسرار، SMOKE يكتب SQLite |
+| `tests/tenant-identity.test.mjs` | 6 | هوية التثبيت |
+| `tests/desktop-license.test.mjs` | 5 | ترخيص إلزامي للديسكتوب |
 
-## 3. ماذا يغطي `npm test`
+## 3. ما يغطيه `npm test`
 
-- Auth، أجهزة، صلاحيات، rate limit، config موقّع، تدوير مفاتيح.
+- Auth، أجهزة، صلاحيات، rate limit، إعداد موقّع، تدوير مفاتيح.
 - مبيعات/مخزون/شراء/وصفات/محاسبة/ضريبة/ورديات.
 - كتالوج v1، نشر، طلبات، ترخيص، صادر، نسخ.
 - Service store، sync، desktop، PWA، رسم الواجهات.
 - لا اختبار متصفح E2E حقيقي غير smoke (jsdom).
 
-## 4. القيود والبيئة
+## 4. القيود
 
 | القيد | الأثر |
 |---|---|
-| Java غير مثبت | 5 اختبارات قواعد Skipped |
-| لا Windows | مثبّت Inno لم يُبنَ فعلياً |
+| Java غير مثبت | 8 اختبارات قواعد Skipped |
+| لا Windows | مثبّت Inno لم يُبنَ/يُثبّت هنا |
 | لا Firebase deploy | الدوال مختبرة كوحدات لا على مشروع حي |
 | لا staging | لا قبول إنتاجي |
 | لا جهاز POS فعلي | لا اختبار طباعة/ماسح |
+| لا بيانات مطاعم حقيقية | لا اختبار ترحيل إنتاجي |
 
-## 5. سجلات عينة
+## 5. سجل العينة
 
 ```text
-# tests 352
-# pass 347
+# tests 386
+# pass 378
 # fail 0
-# skipped 5
+# skipped 8
 
-14/14 فحصاً ناجحاً
+14/14 فحصاً ناجحاً • 299ms
 18/18 فحص متصفح ناجح
-PWA متزامن: 62 أصلاً • إصدار e1f5642883f7
 ```
 
-## 6. مخاطر غير مغطاة باختبار آلي
+## 6. مخاطر غير مغطاة آلياً
 
-- انقطاع كهرباء فعلي أثناء الكتابة (اختبار Transaction فقط).
-- ساعة نظام خاطئة بشدة (اختبار skew فقط).
+- انقطاع كهرباء فعلي أثناء الكتابة (يُختبر Transaction فقط).
+- ساعة نظام خاطئة بشدة (يُختبر skew فقط).
 - تعارض نسخ متزامنة على LAN.
-- استعادة مفتاح تشفير مفقود (غير ممكن رياضياً).
-- هجمات شبكة حقيقية/MITM خارج نطاق CI.
-- مثبّت ويندوز/صلاحيات UAC.
+- استعادة بمفتاح تشفير مفقود (غير ممكن رياضياً).
+- MITM/هجمات شبكة حقيقية.
+- UAC/Defender/توقيع كود على Windows.
+- ترحيل طلبات قديمة موقّعة v1.
 
 ## 7. معايير القبول
 
 - [x] 0 فشل في `npm test`.
-- [x] كل مسار جديد له اختبار.
-- [x] لا TODO على ميزة أساسية.
+- [x] كل مسار جديد في هذه الدورة له اختبار.
 - [x] لا كتابة تشغيلية سحابية.
-- [ ] قواعد Firestore/Storage في CI مع Java (مُهيأ، لم يُشغّل هنا).
-- [ ] بناء مثبّت Windows على Windows.
+- [x] لا TODO في ميزة أساسية.
+- [x] `check` و`smoke` ناجحان.
+- [ ] rules emulator محلياً (Java) — CI مهيأ.
+- [ ] تثبيت Windows فعلي + UAC.
 - [ ] staging + موافقة مالك.

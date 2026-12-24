@@ -1,139 +1,123 @@
 # التقرير النهائي — V3 Local-First Hybrid Cloud SaaS
 
-> **الفرع:** `arena/99270195-menu`
-> **التاريخ:** 2026-12-21
-> **المرجع:** توجيه المالك «Local-First Hybrid Cloud SaaS» بدون إعادة بناء.
-> **القاعدة:** SQLite المحلية مصدر التشغيل الوحيد؛ السحابة عرض/استقبال/ترخيص
-> ونسخ اختيارية فقط.
+> **الفرع:** `arena/99270195-menu` · **PR:** #15 (مفتوح، غير مدمج)
+> **القاعدة:** `main` · **التاريخ:** 2026-12-21
+> **النطاق:** توجيه «LAMSA V3 — CRITICAL REMEDIATION & PRE-MERGE ENGINEERING»
+> **القاعدة الحاكمة:** SQLite المحلية مصدر التشغيل الوحيد؛ السحابة عرض/استقبال/
+> ترخيص/نسخ اختيارية فقط، بلا كتابة تشغيلية من المتصفح.
 
 ---
 
 ## 1. الخلاصة التنفيذية
 
-تم تنفيذ V3 عبر ثماني مراحل دون إعادة كتابة المنصة. النتيجة:
+نُفّذت المراحل R0→R10 على الفرع دون إعادة كتابة المنصة، ودون نشر Firebase
+أو Billing أو لمس بيانات إنتاج.
 
-- **لا كتابة تشغيلية سحابية:** حُذفت `opsCommitSale`, `opsRunOperation`,
-  `opsSyncPush`, `opsSyncPull`، وأصبح `/api/commit` مرفوضاً في الإنتاج.
-- **المنيو العام منشور فقط:** Snapshot + إصدار + SHA-256 + HMAC + rollback،
-  وأُزيل `live_fallback` نهائياً.
-- **تسليم طلبات موثوق:** at-least-once، تثبيت SQLite أولاً، ACK بعده فقط.
-- **ترخيص وأجهزة:** register/refresh/revocation يوقف الكتابة مع بقاء القراءة.
-- **نسخ واستعادة:** AES-256-GCM، retention، safety، ورفع/تنزيل/استعادة سحابية.
-- **صادر متين:** مهام تنجو من إعادة التشغيل مع retry/backoff/idempotency.
-- **ويندوز:** سكربت مثبّت Inno Setup + PowerShell (لم يُبنَ على Windows هنا).
-- **التوثيق:** 19 مستنداً + قائمة قبول + هذا التقرير.
+**النتيجة الوظيفية:** مكتملة ومختبرة محلياً.
+**النتيجة الإنتاجية:** **غير جاهزة للإنتاج بعد**؛ تبقى حواجز Windows/staging/
+backfill/rules emulator/موافقة المالك.
 
-## 2. حالة المراحل
+## 2. ما تغيّر
 
-| المرحلة | الحالة | أهم دليل |
-|---|---|---|
-| P0 — تدقيق | **COMPLETED** | `MASTER_ARCHITECTURE` |
-| P1 — ملكية وإزالة القديم | **COMPLETED** | حذف الدوال + `410` + كتالوج v1 |
-| P2 — نشر المنيو | **COMPLETED** | `publishing-v1` (6)، `public-order` (9) |
-| P3 — تسليم الطلبات | **COMPLETED** | `order-delivery` (3) |
-| P4 — الترخيص/الأجهزة | **PARTIALLY COMPLETED** | `licensing-v1` (3)؛ لا UI منصة |
-| P5 — النسخ والتعافي | **COMPLETED** | `backup-cloud` (5) |
-| P6 — الصادر/العمال | **COMPLETED** | `outbox-v1` (2) |
-| P7 — LAN/مثبّت ويندوز | **PARTIALLY COMPLETED** | سكربتات جاهزة؛ لا Windows فعلي |
-| P8 — تنظيف وتوثيق | **COMPLETED** | 19 مستنداً |
+### R1 — هوية التثبيت
+- `desktop/tenant-identity.mjs`: `tenant-identity.json` + `meta.tenant_id`.
+- رفض تبديل هوية قاعدة قائمة؛ التثبيت الجديد ينشئ هوية جديدة.
 
-## 3. نتائج الاختبارات
+### R2 — الترخيص إلزامي
+- لا تشغيل ديسكتوب بلا إعداد موقّع صالح؛ `503 LICENSE_REQUIRED`.
+- استيراد الإعداد محلي فقط، وليس من الشبكة.
 
-| الأمر | النتيجة |
+### R3 — إغلاق الكتابة السحابية
+- `saveMenuToDb` يرمي `CLOUD_WRITES_DISABLED`.
+- حذف `loadMenuFromDb` ومحرر المنيو السحابي وكتابة الصلاحيات من admin.
+- admin/manager read-only؛ CSV من النسخة المنشورة.
+- حذف `functions/ops-sync.js` و`createCloudTransport`.
+- `firestore.rules`: سيرفر فقط للحساس، `write:false` للتشغيل، deny افتراضي.
+
+### R4 — توقيع الطلبات وترقيمها
+- توقيع v2: `tenantId|cloudId|version|signedAt|canonicalJson(order)`.
+- صلاحية 10 دقائق ماضياً/دقيقتان مستقبلاً.
+- ترقيم `createdAtIso|documentId` مع تحمّل المؤشر القديم.
+- ACK يتطلب تطابق مجموعة المعرفات؛ الرفض يجمّد المؤشر.
+- 26 طلباً بنفس الوقت تُسلّم 25+1 بلا فقد.
+
+### R5 — idempotency ووكيل الترخيص
+- `outbox_jobs.payload_fingerprint` (migration 004).
+- نفس المفتاح + نفس الحمولة = تكرار؛ مختلفة = `409 IDEMPOTENCY_CONFLICT`.
+- تسجيل تلقائي مرة لكل تثبيت، وتجديد يومي UTC، عبر outbox.
+- فشل التسجيل/التجديد يرمي ولا يُبتلع.
+- الطلبات الجديدة تُنشأ بـ`pending_delivery` + `createdAtIso`.
+
+### R6 — حذف مسار الكتالوج القديم
+- لا `loadMenuFromDb` ولا `getDocs(categories/products)` في اللوحات.
+- المنيو العام واللوحات تقرأ `menu_versions/published` فقط.
+
+### R7 — واجهة الأجهزة
+- قائمة الأجهزة تعرض: المطعم، الترخيص، التسجيل السحابي، آخر اتصال،
+  إصدار التطبيق، إصدار المفتاح، سبب/وقت الإلغاء، وسجل إجراءات الأجهزة.
+- لا تعديل للترخيص من الواجهة؛ لا إحياء لجهاز ملغى.
+
+### R8 — التكلفة الصفرية
+- `ZERO_COST_ARCHITECTURE` يفصل: أساسي محلي بلا تكلفة، سحابي اختياري
+  داخل الطبقة المجانية، وانحدار آمن عند تجاوزها.
+- لا Billing/خطة مدفوعة/مورد إلزامي.
+
+### R9 — مثبّت ويندوز
+- `Lamsa.iss`: لا `[UninstallDelete]` لبيانات المطعم، AppId ثابت، x64.
+- `desktop/main.js` SMOKE يكتب تصنيفاً ويتحقق من `tenant.db`.
+- CI يبني الحزمة ويشغّل smoke؛ **لا يشغّل Inno** ولا يدّعي ذلك.
+
+### R10 — بوابات وتوثيق
+- `npm test`، `npm run check`، `npm run smoke`، `node --check`.
+- تحديث 11 مستنداً + `CURRENT_STATE` + هذا التقرير.
+
+## 3. نتائج البوابات
+
+| البوابة | النتيجة |
 |---|---|
-| `npm test` | **347 ناجح / 0 فشل / 5 تخطٍ** (352) |
+| `npm test` | **386 اختباراً / 378 ناجح / 0 فشل / 8 تخطٍ** |
 | `npm run check` | **14/14** |
 | `npm run smoke` | **18/18** |
-| `npm run pwa:check` | **62 أصلاً** — `e1f5642883f7` |
-| `npm run test:rules` | 5 تخطٍ (Java غير متاح) |
-| `node --check` | ناجح لكل الملفات الجديدة |
-| Windows packaged app (CI) | ✅ `51627955012` |
+| `node --check` | ناجح |
+| rules emulator | متخطى محلياً (لا Java) |
+| Windows packaged smoke | ناجح سابقاً في CI |
+| Windows Inno install | **لم يُنفّذ** |
 
-الاختبارات الجديدة: 4 كتالوج، 7 نشر، 3 تسليم، 3 ترخيص، 2 صادر،
-5 نسخ سحابي، 9 طلبات عامة.
+## 4. عقود لا رجعة عنها
 
-## 4. ما تغيّر في الكود
+1. لا كتابة تشغيلية سحابية من متصفح.
+2. لا قراءة `categories/products` الحية في المنيو العام أو اللوحات.
+3. لا ACK قبل تثبيت SQLite، ولا تقدم مؤشر بلا ACK كامل.
+4. لا مهمة خارجية قبل تسجيلها في outbox.
+5. لا تشغيل بلا ترخيص موقّع.
+6. الإلغاء يمنع الكتابة ويُبقي القراءة/التصدير/النسخ المحلي.
+7. لا حذف بيانات مستخدم عند إلغاء تثبيت التطبيق.
 
-### محلي
+## 5. الحواجز المتبقية (تمنع «جاهز للإنتاج»)
 
-- `platform-service/domain/catalog.mjs` + مسارات v1.
-- `sync/publishing-agent.mjs`: history/rollback/تنقية أوسع.
-- `sync/order-delivery-worker.mjs`.
-- `sync/license-agent.mjs`.
-- `sync/outbox.mjs` + migration `003`.
-- `sync/backup-agent.mjs`: تنزيل/استعادة.
-- `server.mjs`: ترخيص، صادر، طلبات، نسخ، `410` للـcommit.
+| # | الحاجز | الأثر | ما يلزم |
+|---|---|---|---|
+| B1 | لا Windows حقيقي | UAC/Defender/توقيع/ترقية غير مختبرة | جهاز Windows + شهادة اختبار |
+| B2 | Inno لم يُبنَ هنا | مسار التثبيت غير مثبت | تشغيل `build-installer.ps1` |
+| B3 | rules emulator بلا Java | القواعد غير مختبرة محلياً | Java + emulator أو CI |
+| B4 | لا staging | لا تمرين استعادة/ترقية | بيئة staging معزولة |
+| B5 | طلبات قديمة بلا توقيع v2 | سترفض عند التشغيل | backfill + توقيع + موافقة |
+| B6 | لا موافقة مالك | لا دمج/نشر | مراجعة صريحة |
 
-### سحابي
+## 6. المخاطر المقبولة
 
-- `functions/order-delivery-core.js` + `order-delivery.js`.
-- `functions/licensing-core.js` + `licensing.js`.
-- `functions/backups*`: تنزيل موقّع.
-- `functions/index.js`: إزالة 4 دوال قديمة.
-- `firestore.rules`: منع كتابة المنيو.
-- `firestore.indexes.json`: فهرس الطلبات.
+- الإلغاء يحتاج اتصالاً واحداً ليصل Local.
+- استعادة نسخة مشفّرة تحتاج `LAMSA_BACKUP_KEY` محفوظاً خارج الجهاز.
+- الطبقة المجانية السحابية سياسة مزوّد لا ضمان.
+- لا واجهة منصة سحابية للأجهزة (الدوال موجودة).
 
-### واجهة
+## 7. الحكم النهائي
 
-- `r/index.html`: منشور فقط.
-- `service-store`/`actions`/`menu`: نشر/سجل/rollback/CRUD.
+**V3 مكتمل وظيفياً ومختبر آلياً، لكنه غير جاهز للإنتاج.**
 
-### ويندوز
+- يُسمح بـ: مراجعة الكود، اختبار staging، بناء حزمة Windows تجريبية.
+- لا يُسمح بـ: دمج إلى `main`، نشر Firebase، ترقية Billing، أو تشغيل مطعم
+  حقيقي قبل إغلاق B1–B6 وموافقة المالك.
 
-- `tools/windows/Lamsa.iss`.
-- `tools/windows/build-installer.ps1`.
-- `npm run desktop:installer:win`.
-
-## 5. الأمان
-
-- HMAC متبادل لكل تكامل سحابي.
-- توقيع كل Order + timestamp ±5 دقائق.
-- `/api/commit` مرفوض إنتاجاً.
-- Firestore: المنيو التشغيلي read-only.
-- `LAMSA_BACKUP_KEY` لا يُسجَّل ولا يُرجع.
-- لا أسرار في Git/المتصفح.
-- لا Firebase deploy/Billing.
-
-## 6. ما لم يكتمل
-
-| البند | الحالة | السبب/الخطوة |
-|---|---|---|
-| واجهة منصة لإدارة الأجهزة | **NOT IMPLEMENTED** | الدوال موجودة؛ يلزم UI |
-| Backfill طلبات قديمة | **NOT IMPLEMENTED** | نافذة صيانة + سكربت |
-| مدير سحابي read-only لكل الشاشات | **PARTIALLY COMPLETED** | المنيو فقط الآن |
-| بناء مثبّت Windows | **BLOCKED BY EXTERNAL ACCESS** | بيئة Linux |
-| Rules emulator محلياً | **BLOCKED BY EXTERNAL ACCESS** | Java غير متاح؛ CI |
-| Firebase deploy | **BLOCKED BY EXTERNAL ACCESS** | ممنوع/بلا وصول |
-| Staging/إنتاج حقيقي | **BLOCKED BY EXTERNAL ACCESS** | موافقة مالك مطلوبة |
-
-## 7. المخاطر المتبقية
-
-1. الطلبات القديمة بلا `deliveryStatus` لن يسحبها العامل.
-2. الإلغاء السحابي يصل عند أول refresh؛ لا قطع فوري بلا اتصال.
-3. فقدان `LAMSA_BACKUP_KEY` يجعل النسخ المشفرة غير قابلة للاستعادة.
-4. مثبّت Windows يحتاج اختبار UAC/Defender على جهاز حقيقي.
-5. قواعد Firestore لم تُختبر محلياً بلا Java.
-6. لا اختبار اختراق/شبكة حقيقي.
-
-## 8. بوابة ما قبل الإنتاج
-
-- [ ] Windows build + installer + UAC.
-- [ ] Staging كامل + تمرين استعادة.
-- [ ] Rules emulator في CI مع Java.
-- [ ] Backfill الطلبات القديمة.
-- [ ] مراجعة مدير المنصة وتقليص الكتابة.
-- [ ] موافقة مالك + خطة rollback + نسخة أمان.
-
-## 9. الحكم النهائي
-
-**V3 جاهز وظيفياً كنسخة Local-First على مستوى الكود والاختبارات المحلية،
-وليس جاهزاً للإنتاج المباشر** حتى تُغلق بنود البوابة أعلاه، خصوصاً اختبار
-Windows وstaging. لم يُنفّذ أي deploy أو تغيير Billing أو لمس بيانات إنتاج.
-
-## 10. المرجع
-
-- `FEATURE_COMPLETION_MATRIX`
-- `V3_ACCEPTANCE_CHECKLIST`
-- `TEST_REPORT`
-- `MASTER_ARCHITECTURE`
-- `RUNBOOKS`
+**التوصية:** إبقاء PR #15 مفتوحاً، وإغلاق B1/B2/B3/B4 أولاً، ثم backfill
+تجريبي على staging، ثم قرار المالك.

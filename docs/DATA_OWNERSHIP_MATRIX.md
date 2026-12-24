@@ -17,26 +17,32 @@
 | 10 | إعدادات التشغيل | Local | SQLite `settings` | لا | Local UI | Local UI | ✅ |
 | 11 | الفروع والأجهزة | Local | SQLite `branches`, `devices` | سجل جهاز للتسجيل فقط | Local Admin | Local UI | ✅ |
 | 12 | الكتالوج التشغيلي (تصنيفات/أصناف) | Local | SQLite `categories`, `products` | لا | `/api/v1/categories|products` | Local UI | ✅ |
-| 13 | المنيو العام | Local ثم Cloud | `menu_versions/published` | **Snapshot منشور** | `publishing-agent` فقط | `r/` عام | ✅ |
+| 13 | المنيو العام | Local ثم Cloud | `tenants/{slug}/menu_versions/published` | **Snapshot منشور** | `publishing-agent` فقط | `r/` عام | ✅ |
 | 14 | طلبات الأونلاين | Cloud intake ثم Local | Firestore `orders` + SQLite `online_order_inbox` | حالة التسليم فقط | `publicOrder` + Worker | Local UI | ✅ |
-| 15 | الترخيص | Cloud | إعداد موقّع Ed25519 + حالة سحابية | حالة/إلغاء | Platform Admin | Local | ✅ |
+| 15 | الترخيص | Cloud/Platform ثم Local | إعداد موقّع Ed25519 + `meta.license_cloud` | حالة/إلغاء | Platform Admin | Local | ✅ |
 | 16 | سجل التدقيق | Local | SQLite `audit_log` | لا | Local | Local/منصة | ✅ |
 | 17 | النسخ الاحتياطي | Local | `backups/*.db(.enc)` | أرشيف مشفر اختياري | Local | Local | ✅ |
 | 18 | المراقبة | Local → Cloud | Heartbeat ملخص | مؤشرات بلا PII | Local | Platform | ✅ |
+| 19 | الرصيد والقيود المالية | Local | SQLite `journals` + `fiscal_periods` | لا | Domain API | Local UI | ✅ |
+| 20 | ربط الجهاز بالتثبيت | Local | `meta.installation_id` + `devices` | `installationId` فقط | Local | Local/Platform | ✅ |
 
 ## قواعد غير قابلة للتفاوض
 
 1. لا تُكتب بيانات تشغيلية من المتصفح إلى Firestore.
-2. لا تُقرأ مجموعات Firestore التشغيلية من المنيو العام.
+2. لا تُقرأ مجموعات Firestore التشغيلية (`categories`, `products`) من المنيو العام.
 3. لا تُعدّل السحابة كتالوج التشغيل؛ تستقبل Snapshot منشوراً فقط.
 4. `orders` السحابية ليست مصدر البيع؛ المصدر هو إثبات الاستلام المحلي.
 5. النسخة الاحتياطية ليست مزامنة، والمزامنة ليست نسخة احتياطية.
 6. لا حذف بيانات مستخدم أو ترحيل تخريبي بلا موافقة مالك ونسخة أمان.
+7. منصة الإدارة ومدير المطعم السحابيان للقراءة فقط في V3؛ التحرير من Local.
 
 ## الاستثناءات الموثقة
 
 - `allowLegacyCommit` خيار **اختبارات تخزين فقط**؛ الإنتاج يرد
   `410 LEGACY_COMMIT_REMOVED` على `/api/commit`.
-- مجموعات Firestore القديمة (`categories`, `products` في الجذر) للقراءة
-  الإدارية أثناء الترحيل فقط.
-- مدير المطعم السحابي أصبح read-only للمنيو؛ التحرير من Local.
+- `js/ops/data/cloud-store.js` ملف توافق معطّل صراحةً (`CLOUD_STORE_STATUS`)،
+  وليس مسار قراءة أو كتابة فعلياً.
+- الطلبات السحابية القديمة بلا `deliveryStatus` تحتاج backfill قبل تشغيل
+  العامل عليها؛ هذا ترحيل بيانات لا مصدر جديد.
+- `r/index.html` يقرأ `menu_versions/published` (وإن وُجد `public/profile`)
+  فقط. لا fallback إلى `categories/products` الحية.

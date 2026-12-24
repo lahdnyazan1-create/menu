@@ -122,3 +122,18 @@ node platform-service/setup-windows.mjs --tenant bl-lbn --email owner@example.co
 - `tests/desktop.test.mjs`
 - `npm run desktop:pack:win` في CI Windows.
 - لا يمكن اختبار التثبيت الفعلي في هذه البيئة (Linux) — يحتاج Windows.
+
+## 9. حالة التحقق في هذه الدورة
+
+| البند | الحالة |
+|---|---|
+| `Lamsa.iss` + `build-installer.ps1` | ✅ موجودان ومفحوصان ثابتاً (`windows-packaging` 5/5) |
+| حزمة Electron على Windows CI | ✅ نجحت سابقاً |
+| SMOKE داخل الحزمة | ✅ يتحقق من الجلسة والترخيص ويكتب تصنيفاً في SQLite |
+| بناء `Lamsa-Setup-*.exe` بـInno | ❌ لم يُنفّذ في بيئة Linux |
+| تثبيت فعلي + UAC/Defender | ❌ لم يُنفّذ |
+| ترقية من إصدار سابق مع بيانات | ❌ لم تُختبر |
+| إلغاء تثبيت لا يحذف البيانات | ✅ مضمون بعدم وجود `[UninstallDelete]`، ويحتاج تحققاً يدوياً |
+
+> لا يجوز وصف المثبّت بأنه «مُختبر إنتاجياً» حتى تُنفّذ البنود الأربعة الأخيرة
+> على جهاز Windows حقيقي.

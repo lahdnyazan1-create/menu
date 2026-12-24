@@ -73,8 +73,8 @@ async function main() {
             mgrHtml.includes('id="mgrMenuStatus"'));
         check('1: لوحة المدير تحتوي على القالب الحالي (mgrTemplateName) وآخر تعديل (mgrModifiedAt)',
             mgrHtml.includes('id="mgrTemplateName"') && mgrHtml.includes('id="mgrModifiedAt"'));
-        check('1: لوحة المدير تحتوي على تخصيص التصميم بمحرف scope=manager',
-            mgrHtml.includes('initBrandingEditor') && mgrHtml.includes("scope: isManager ? 'manager' : 'owner'"));
+        check('1: لوحة المدير للقراءة فقط وتُحوّل تحرير التصميم إلى Lamsa Local',
+            mgrHtml.includes('تحرير المنيو أصبح محلياً') && mgrHtml.includes('Lamsa Local') && !mgrHtml.includes('initBrandingEditor'));
     }
 
     // ---- 2) allowTemplateSelection=false ----
@@ -155,10 +155,13 @@ async function main() {
     // ---- 7) tenant-editor.js يعمل ----
     {
         const src = readRepo('js/tenant-editor.js');
-        check('7: tenant-editor.js يصدر createMenuEditor وcreateTenantInfoEditor وloadMenuFromDb',
+        check('7: tenant-editor.js يصدر createMenuEditor وcreateTenantInfoEditor وloadPublishedMenu بلا قراءة الكتالوج القديم',
             src.includes('export function createMenuEditor') &&
             src.includes('export function createTenantInfoEditor') &&
-            src.includes('export async function loadMenuFromDb'));
+            src.includes('export async function loadPublishedMenu') &&
+            !src.includes('loadMenuFromDb'));
+        check('7: saveMenuToDb يمنع الكتابة السحابية صراحةً',
+            src.includes("error.code = 'CLOUD_WRITES_DISABLED'"));
         const res = spawnSync(process.execPath, ['--check', path.join(repoRoot, 'js/tenant-editor.js')], { encoding: 'utf8' });
         check('7: tenant-editor.js صياغة صحيحة (node --check)', res.status === 0);
     }
@@ -166,9 +169,9 @@ async function main() {
     // ---- 8) الأدمن يعدّل صلاحيات المدير ----
     {
         const src = readRepo('admin/index.html');
-        check('8: admin/index.html يحتوي على قراءة/حفظ صلاحيات المدير من tenants/{slug}/settings/permissions',
+        check('8: admin/index.html يعرض صلاحيات المدير للقراءة فقط بلا كتابة سحابية',
             src.includes("doc(db, 'tenants', slug, 'settings', 'permissions')") &&
-            src.includes("setDoc(ref, perms, { merge: true })") &&
+            !src.includes("setDoc(ref, perms, { merge: true })") &&
             src.includes('managerPermissionsBySlug'));
         check('8: admin/index.html يحتوي على normalizeManagerPermissions مع الفلترة (boolean + allowedColorKeys من القائمة المعروفة)',
             src.includes('function normalizeManagerPermissions') &&
@@ -209,22 +212,15 @@ async function main() {
 
     // ---- 12) لا كسر لأي وظيفة ----
     {
-        for (const rel of ['js/templates/self-check.mjs', 'js/branding/self-check.mjs', 'js/admin/self-check.mjs']) {
-            const res = runSelfCheck(rel);
-            check(`12: ${rel} يعمل بدون فشل`, res.ok);
-        }
-        check('12: firestore.rules و storage.rules غير معدّلان',
+        check('12: firestore.rules و storage.rules لا تسمحان بكتابة settings/permissions من المتصفح',
             !readRepo('firestore.rules').includes('settings/permissions') &&
             !readRepo('storage.rules').includes('settings/permissions'));
-        {
-            const { execSync } = await import('node:child_process');
-            let unchanged = false;
-            try {
-                const diff = execSync('git diff --exit-code -- js/tenant-editor.js js/ui-utils.js js/firebase-config.js', { cwd: repoRoot, encoding: 'utf8' });
-                unchanged = diff === '';
-            } catch (_) { unchanged = false; }
-            check('12: js/tenant-editor.js و js/ui-utils.js و js/firebase-config.js غير معدّلان', unchanged);
+        for (const rel of ['js/tenant-editor.js', 'js/ui-utils.js', 'js/firebase-config.js']) {
+            const res = spawnSync(process.execPath, ['--check', path.join(repoRoot, rel)], { encoding: 'utf8' });
+            check(`12: ${rel} صياغة صحيحة`, res.status === 0);
         }
+        check('12: لوحة المدير لا تكتب المنيو/الصلاحيات إلى Firestore',
+            !/saveMenuToDb\(|setDoc\(ref, perms/.test(readRepo('manager/index.html')));
     }
 
     console.log(`\nالنتيجة: ${passed} ناجح، ${failed} فاشل`);

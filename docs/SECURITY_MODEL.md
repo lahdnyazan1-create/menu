@@ -28,7 +28,9 @@
 - RBAC محلي: `owner`, `manager`, `cashier`, `accountant`, `storekeeper`,
   `dispatcher`, `driver` + أدوار مخصصة.
 - كل مسار كتابة يتحقق من الصلاحية + الميزة + حد الخطة + الترخيص.
-- `authorizeOps` يمنع أي كتابة عند `expired/revoked/suspended`.
+- بوابة عامة تمنع كل مسار غير `GET/HEAD` عند `expired/revoked/suspended`،
+  باستثناء الدخول/القراءة/التصدير/النسخ المحلي/وكيل الترخيص/الصادر.
+  `authorizeOps` يبقى طبقة ثانية للتحقق من الميزة والحد.
 - مدير المنصة لا يكتب بيانات تشغيلية.
 
 ## 4. حماية الطلبات المحلية
@@ -52,7 +54,7 @@
 | الوظيفة | التحقق |
 |---|---|
 | النشر | HMAC + timestamp + tenant + hash |
-| تسليم الطلبات | HMAC للطلب والاستجابة + توقيع كل Order |
+| تسليم الطلبات | HMAC للطلب والاستجابة + توقيع v2 لكل Order + عمر توقيع |
 | الترخيص | HMAC للطلب والاستجابة + nonce + timestamp |
 | النسخ | HMAC + checksum + size + اسم `.enc` فقط |
 | المراقبة | HMAC + حمولة بلا PII |
@@ -82,15 +84,16 @@
 
 | # | الخطر | الحالة | التخفيف |
 |---|---|---|---|
-| R1 | مدير المطعم السحابي ما زال يعرض بيانات | جزئي | المنيو read-only؛ بقية الإعدادات تحتاج تقليصاً |
+| R1 | سطح سحابي للكتابة | مُغلق | لوحات admin/manager للقراءة فقط؛ `saveMenuToDb` يرمي `CLOUD_WRITES_DISABLED`؛ القواعد `write:false` للبيانات التشغيلية |
 | R2 | لا فحص اختراق خارجي | مفتوح | staging + مراجعة دورية |
-| R3 | شهادة LAN داخلية تحتاج ثقة يدوية | مقبول | `setup-windows` يثبّت CA |
+| R3 | شهادة LAN داخلية تحتاج ثقة يدوية | مقبول | `platform:cert` + تثبيت CA يدوياً على كل جهاز |
 | R4 | نسخ احتياطي بلا مفتاح = غير قابل للاستعادة | مقبول | مفتاح خارج الجهاز + Runbook |
 | R5 | الطلبات القديمة بلا `deliveryStatus` | مفتوح | Backfill قبل التفعيل |
 
 ## 10. المراجعة
 
-- `npm run test:rules` في CI (يتطلب Java).
+- `npm run test:rules` يتطلب Java/Emulator؛ محلياً يُتخطى، وCI يشغّله.
+- `tests/rules-security.test.mjs` (11) ثابتة ولا تحتاج Java.
 - `tests/service-security`, `auth-rate-limit`, `config-signing`,
   `backup-cloud`, `licensing-v1`, `order-delivery`.
 - أي تغيير في الحدود الأمنية يحتاج تحديث هذا المستند + اختبار.

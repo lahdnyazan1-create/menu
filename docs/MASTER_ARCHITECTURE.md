@@ -50,7 +50,11 @@
 - `domain/*`: كتالوج، مبيعات، مخزون، مشتريات، وصفات، محاسبة، ضريبة.
 - `sync/*`: `publishing-agent`, `backup-agent`, `order-delivery-worker`,
   `license-agent`, `outbox`.
-- `migrations/001..003`: فهارس مطبّعة، صندوق طلبات، صادر متين.
+- `migrations/001..004`: فهارس مطبّعة، صندوق طلبات، صادر متين، بصمة idempotency.
+- `sync/outbox.mjs`: مهام متينة مع retry/backoff و`payloadFingerprint`؛
+  نفس المفتاح بنفس الحمولة = تكرار، وبحمولة مختلفة = `409 IDEMPOTENCY_CONFLICT`.
+- `sync/license-agent.mjs`: تسجيل مرة واحدة لكل تثبيت، وتجديد يومي عبر
+  outbox (مفتاح `license.refresh:<tenant>:<YYYY-MM-DD>`) بلا مؤقتات مكررة.
 
 ### 3.2 Cloud (`functions/`)
 
@@ -58,6 +62,8 @@
   `deliveryStatus=pending_delivery`.
 - `publishing.js` + `publishing-core.js`: بناء Snapshot، نسخة، SHA-256، HMAC.
 - `order-delivery.js` + `order-delivery-core.js`: تسليم at-least-once مع ACK.
+  التوقيع v2 يشمل `tenantId|cloudId|version|signedAt|canonicalJson(order)`،
+  والترقيم بـ`createdAtIso + documentId`، وACK يتطلب تطابق مجموعة المعرفات.
 - `licensing.js` + `licensing-core.js`: تسجيل/تجديد/إلغاء جهاز.
 - `backups.js`: رفع وتنزيل النسخة المشفرة فقط.
 - `monitoring.js`: Heartbeat بلا PII.
@@ -68,6 +74,8 @@
 
 - `r/index.html` يقرأ `tenants/{slug}/public/profile` و
   `tenants/{slug}/menu_versions/published` فقط.
+- `admin/` و`manager/` للقراءة فقط: بيانات المطعم والمنيو من النسخة المنشورة،
+  وكل أزرار الكتابة/الاستيراد/الترحيل معطّلة برسالة واضحة.
 - لا `onSnapshot` على بيانات تشغيلية، ولا `live_fallback`.
 - `ops/` واجهة Local وتعمل بلا إنترنت بعد التحميل.
 
@@ -80,6 +88,8 @@
    `online_order_inbox` (UNIQUE `cloud_id`).
 5. بعد التثبيت فقط يرسل ACK، فتصبح الحالة `acknowledged`.
 6. أي فشل قبل التثبيت يترك الطلب في السحابة لإعادة المحاولة.
+7. مؤشر السحب يتقدم فقط بعد ACK كامل؛ رفض دفعة يجمّد المؤشر (`ORDER_REJECTED`).
+8. الترقيم يستخدم `createdAtIso|cloudId`، مع تحمّل المؤشر القديم (ISO فقط).
 
 ## 5. تدفق النشر
 
@@ -98,6 +108,8 @@
   `safety-*`.
 - النسخة السحابية اختيارية، مشفرة قبل الرفع، ويمكن تنزيلها واستعادتها.
 - لا استعادة بلا نسخة أمان من الحالة الحالية.
+- الإلغاء يمنع كل كتابة جديدة (`LICENSE_INACTIVE` / `TENANT_INACTIVE`) مع
+  إبقاء الدخول والقراءة والتصدير والنسخ المحلي ووكيل الترخيص.
 
 ## 7. ما ليس في النطاق
 
