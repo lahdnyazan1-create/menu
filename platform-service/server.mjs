@@ -25,8 +25,13 @@ import { openTenantDatabase, SCHEMA_VERSION, STATE_MAX_PAGE } from './db.mjs';
 import { hashPassword, verifyPassword, issueToken, verifyToken } from './auth.mjs';
 import { verifyTenantConfig, resolveLocalEntitlements, canWriteStore } from './config.mjs';
 import { accessForOperation } from '../js/platform/access-map.js';
-import { commitSale, refundSaleCompletely, openShift, closeShift } from '../js/ops/domain/operations.js';
+import {
+    commitSale, refundSaleCompletely, openShift, closeShift,
+    receiveDirect, recordWaste, stockCount, transferStock, addInventoryItem
+} from '../js/ops/domain/operations.js';
 import { shiftTotals } from '../js/ops/domain/sales.js';
+import { inventoryBalances, inventoryMovements, normalizeInventoryLines } from './domain/inventory.mjs';
+import { UNITS } from '../js/ops/domain/inventory.js';
 import { stateFromDocs, diffState } from '../js/ops/connect/service-store.js';
 import { resolveRolePermissions, isTenantRole, PLATFORM_ROLES } from '../js/platform/roles.js';
 import { TENANT_ROLES } from '../js/platform/roles.js';
@@ -1376,6 +1381,225 @@ export function createLocalService({
                         total: saved.total
                     },
                     cursor: committed.cursor
+                });
+                return;
+            }
+
+            // ---- المخزون: أرصدة وحركات بسلطة السيرفر (M1.4) ----
+            if (req.method === 'GET' && (url.pathname === '/api/v1/inventory/balances' || url.pathname === '/api/v1/inventory/movements')) {
+                if (!requirePermission(res, user, 'inventory.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const branchId = url.searchParams.get('branchId');
+                if (branchId && !(current.branches || []).some(branch => branch.id === branchId)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                if (url.pathname.endsWith('/balances')) {
+                    json(res, 200, {
+                        ok: true,
+                        branchId: branchId || null,
+                        ...inventoryBalances(current, { branchId: branchId || null, lowOnly: url.searchParams.get('low') === '1' })
+                    });
+                    return;
+                }
+                const rawLimit = url.searchParams.get('limit');
+                const rawCursor = url.searchParams.get('cursor');
+                if (rawLimit != null && (!/^[1-9][0-9]*$/.test(rawLimit) || Number(rawLimit) > 500)) {
+                    json(res, 400, { ok: false, error: 'INVALID_LIMIT', message: 'حد الصفحة بين 1 و500' });
+                    return;
+                }
+                if (rawCursor != null && !/^(0|[1-9][0-9]*)$/.test(rawCursor)) {
+                    json(res, 400, { ok: false, error: 'INVALID_CURSOR', message: 'cursor غير صالح' });
+                    return;
+                }
+                json(res, 200, {
+                    ok: true,
+                    branchId: branchId || null,
+                    itemId: url.searchParams.get('itemId') || null,
+                    ...inventoryMovements(current, {
+                        branchId: branchId || null,
+                        itemId: url.searchParams.get('itemId') || null,
+                        limit: Number(rawLimit || 100),
+                        cursor: Number(rawCursor || 0)
+                    })
+                });
+                return;
+            }
+
+            if (req.method === 'POST' && url.pathname.startsWith('/api/v1/inventory/')) {
+                const kind = url.pathname.split('/').pop();
+                const permissions = {
+                    receipts: 'inventory.receive',
+                    waste: 'inventory.waste',
+                    count: 'inventory.count',
+                    transfers: 'inventory.transfer',
+                    items: 'inventory.items.manage'
+                };
+                const permission = permissions[kind];
+                if (!permission) {
+                    json(res, 404, { ok: false, error: 'NOT_FOUND', message: 'مسار مخزون غير معروف' });
+                    return;
+                }
+                if (!requirePermission(res, user, permission)) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب (8 أحرف على الأقل)' });
+                    return;
+                }
+                const fingerprint = sha256(stableStringify({ kind, ...body, idempotencyKey: undefined }));
+                const idempotencyKey = `inventory:${kind}:${token}:${fingerprint.slice(0, 16)}`;
+                // نفس المفتاح بجسم مختلف = تعارض صريح، لا حركة ثانية.
+                const priorKey = db.raw.prepare('SELECT key FROM ops_log WHERE key LIKE ? LIMIT 1')
+                    .get(`inventory:${kind}:${token}:%`);
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const branchId = body.branchId ? String(body.branchId) : (current.branches?.[0]?.id || null);
+                if (branchId && !(current.branches || []).some(branch => branch.id === branchId)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                if (priorKey) {
+                    if (priorKey.key !== idempotencyKey) {
+                        json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح الحركة استُخدم لطلب مختلف' });
+                        return;
+                    }
+                    json(res, 200, {
+                        ok: true, duplicate: true,
+                        balances: inventoryBalances(current, { branchId: branchId || null })
+                    });
+                    return;
+                }
+
+                let result;
+                try {
+                    if (kind === 'receipts') {
+                        const lines = normalizeInventoryLines(current, { branchId, lines: body.lines, priced: true });
+                        const supplierId = body.supplierId ? String(body.supplierId) : null;
+                        if (supplierId && !(current.suppliers || []).some(supplier => supplier.id === supplierId)) {
+                            throw Object.assign(new Error('المورد غير معروف'), { status: 400, code: 'UNKNOWN_SUPPLIER' });
+                        }
+                        const paid = body.paid == null ? 0 : Number(body.paid);
+                        if (!Number.isInteger(paid) || paid < 0 || paid > 100_000_000) {
+                            throw Object.assign(new Error('المبلغ المدفوع غير صالح'), { status: 400, code: 'INVALID_PAID' });
+                        }
+                        const method = body.paymentMethod == null ? 'cash' : String(body.paymentMethod);
+                        if (!['cash', 'card', 'transfer', 'wallet', 'credit'].includes(method)) {
+                            throw Object.assign(new Error('طريقة الدفع غير مدعومة'), { status: 400, code: 'INVALID_PAYMENT_METHOD' });
+                        }
+                        result = receiveDirect(current, {
+                            supplierId, branchId, lines, paid, paymentMethod: method,
+                            invoiceNo: String(body.invoiceNo || '').slice(0, 80), by: user.email
+                        });
+                    } else if (kind === 'waste') {
+                        const lines = normalizeInventoryLines(current, { branchId, lines: body.lines || [{ itemId: body.itemId, qty: body.qty }] });
+                        const before = new Set((current.stockMoves || []).map(move => move.id));
+                        const states = [];
+                        let state = current;
+                        for (const line of lines) {
+                            const step = recordWaste(state, {
+                                branchId, itemId: line.itemId, qty: line.qty,
+                                reason: String(body.reason || '').slice(0, 200), by: user.email
+                            });
+                            state = step.state; states.push(step);
+                        }
+                        result = { state, entries: states, moves: state.stockMoves.filter(move => !before.has(move.id)) };
+                    } else if (kind === 'count') {
+                        if (!Array.isArray(body.counts) || !body.counts.length || body.counts.length > 200) {
+                            throw Object.assign(new Error('قائمة الجرد مطلوبة (الحد 200)'), { status: 400, code: 'INVALID_COUNTS' });
+                        }
+                        const itemIds = new Set((current.items || []).map(item => String(item.id)));
+                        const seenCount = new Set();
+                        const counts = body.counts.map(entry => {
+                            const itemId = String(entry?.itemId || '').trim();
+                            if (seenCount.has(itemId)) throw Object.assign(new Error('تكرار الصنف في الجرد'), { status: 400, code: 'DUPLICATE_ITEM' });
+                            seenCount.add(itemId);
+                            const countedQty = Number(entry?.countedQty);
+                            if (!itemIds.has(itemId)) throw Object.assign(new Error('صنف غير معروف في الجرد'), { status: 400, code: 'UNKNOWN_ITEM' });
+                            if (!Number.isFinite(countedQty) || countedQty < 0 || countedQty > 1_000_000) {
+                                throw Object.assign(new Error('كمية جرد غير صالحة'), { status: 400, code: 'INVALID_QTY' });
+                            }
+                            return { itemId, countedQty: Math.round(countedQty * 1000) / 1000 };
+                        });
+                        result = stockCount(current, { branchId, counts, by: user.email, note: String(body.note || '').slice(0, 200) });
+                    } else if (kind === 'transfers') {
+                        const fromBranchId = String(body.fromBranchId || '').trim();
+                        const toBranchId = String(body.toBranchId || '').trim();
+                        if (!fromBranchId || !toBranchId || !(current.branches || []).some(b => b.id === fromBranchId) || !(current.branches || []).some(b => b.id === toBranchId)) {
+                            throw Object.assign(new Error('فرع التحويل غير معروف'), { status: 400, code: 'UNKNOWN_BRANCH' });
+                        }
+                        if (fromBranchId === toBranchId) throw Object.assign(new Error('لا يمكن التحويل لنفس الفرع'), { status: 400, code: 'SAME_BRANCH' });
+                        const lines = normalizeInventoryLines(current, { branchId: fromBranchId, lines: body.lines });
+                        result = transferStock(current, {
+                            fromBranchId, toBranchId, lines,
+                            note: String(body.note || '').slice(0, 200), by: user.email
+                        });
+                    } else {
+                        const name = String(body.name || '').trim();
+                        if (!name || name.length > 120) {
+                            throw Object.assign(new Error('اسم الصنف مطلوب (120 حرفاً)'), { status: 400, code: 'INVALID_NAME' });
+                        }
+                        const openingQty = body.openingQty == null ? 0 : Number(body.openingQty);
+                        if (!Number.isFinite(openingQty) || openingQty < 0 || openingQty > 1_000_000) {
+                            throw Object.assign(new Error('الرصيد الافتتاحي غير صالح'), { status: 400, code: 'INVALID_QTY' });
+                        }
+                        const unit = body.unit || 'piece';
+                        if (!UNITS[unit]) throw Object.assign(new Error('وحدة غير معروفة'), { status: 400, code: 'INVALID_UNIT' });
+                        const supplierId = body.supplierId ? String(body.supplierId) : null;
+                        if (supplierId && !(current.suppliers || []).some(supplier => supplier.id === supplierId)) {
+                            throw Object.assign(new Error('المورد غير معروف'), { status: 400, code: 'UNKNOWN_SUPPLIER' });
+                        }
+                        const itemDraft = {
+                            name,
+                            sku: String(body.sku || '').slice(0, 80),
+                            unit,
+                            category: String(body.category || 'عام').slice(0, 80),
+                            supplierId,
+                            unitCost: body.unitCost,
+                            reorderPoint: body.reorderPoint,
+                            parLevel: body.parLevel,
+                            shelfLifeDays: body.shelfLifeDays,
+                            storage: body.storage || 'dry',
+                            notes: String(body.notes || '').slice(0, 500)
+                        };
+                        result = addInventoryItem(current, itemDraft, {
+                            branchId, openingQty, by: user.email
+                        });
+                    }
+                } catch (error) {
+                    json(res, error?.status || 400, {
+                        ok: false, error: error?.code || 'INVENTORY_REJECTED',
+                        message: error?.message || 'تعذر تنفيذ حركة المخزون'
+                    });
+                    return;
+                }
+
+                const ops = diffState(current, result.state);
+                let committed;
+                try {
+                    committed = db.applyCommit({ idempotencyKey, actor: user.email, ops, atomic: true });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت حركة المخزون' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّر المخزون أثناء الحركة — أعد المحاولة', conflicts: committed.conflicts });
+                    return;
+                }
+                db.audit({
+                    actor: user.email,
+                    action: `inventory.${kind}.v1`,
+                    detail: branchId || '',
+                    meta: { operations: ops.length, cursor: committed.cursor }
+                });
+                json(res, 200, {
+                    ok: true,
+                    duplicate: Boolean(committed.duplicate),
+                    kind,
+                    branchId,
+                    item: result.item || null,
+                    purchaseOrder: result.purchaseOrder || null,
+                    balances: inventoryBalances(result.state, { branchId: branchId || null }),
+                    movements: inventoryMovements(result.state, { branchId: branchId || null, limit: 20 }).rows
                 });
                 return;
             }

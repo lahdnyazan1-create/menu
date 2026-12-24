@@ -68,6 +68,8 @@ export function createItem(input = {}) {
 /** مستوى مخزون ابتدائي لفرع */
 export function newLevel(branchId, itemId, qty = 0, avgCost = 0) {
     return {
+        // معرّف ثابت يسمح بحفظ المستوى كمستند سيرفر (المفتاح الفرع+الصنف).
+        id: levelKey(branchId, itemId),
         branchId,
         itemId,
         qty: roundQty(qty),
@@ -155,9 +157,10 @@ export function transfer(fromLevel, toLevel, { qty, at = new Date() }) {
 /**
  * إنشاء حركة مخزون قياسية (للحفظ في stockMoves)
  */
-export function createMove({ itemId, branchId, type, qty, unitCost = 0, value = 0, refType = null, refId = null, note = '', by = null, at = new Date(), balanceAfter = null }) {
+export function createMove({ itemId, branchId, type, qty, unitCost = 0, value = 0, refType = null, refId = null, note = '', by = null, at = new Date(), balanceAfter = null, id = null }) {
     if (!MOVE_TYPES[type]) throw new Error(`نوع حركة غير معروف: ${type}`);
     return {
+        id: id || `${refType || 'mv'}:${refId || ''}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`,
         itemId,
         branchId,
         type,

@@ -316,7 +316,7 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
             const qtyPerPortion = (Number(rl.qty) || 0) * (1 + (Number(rl.wastePct) || 0) / 100);
             const qty = roundQty(qtyPerPortion * line.qty);
             if (qty <= 0) continue;
-            const level = getLevel(next, branchId, rl.itemId);
+            const level = getLevel(next, branchId, rl.itemId) || newLevel(branchId, rl.itemId, 0, next.items.find(i => i.id === rl.itemId)?.unitCost || 0);
             const result = issue(level, { qty, allowNegative: !!settings.negativeStockAllowed, at: now });
             upsertLevel(next, result.level);
             actualCost += result.value;
@@ -511,7 +511,7 @@ export function refundSaleCompletely(state, saleId, {
         for (const rl of consumption) {
             const qty = roundQty((Number(rl.qty) || 0) * (1 + (Number(rl.wastePct) || 0) / 100) * entry.qty);
             if (qty <= 0) continue;
-            const level = getLevel(next, sale.branchId, rl.itemId);
+            const level = getLevel(next, sale.branchId, rl.itemId) || newLevel(sale.branchId, rl.itemId, 0, next.items.find(i => i.id === rl.itemId)?.unitCost || 0);
             const res = receive(level, { qty, unitCost: level?.avgCost || 0 });
             upsertLevel(next, res.level);
             stockRestoredValue += res.value;
@@ -672,7 +672,7 @@ export function receivePurchaseOrder(state, poId, { receivedLines = null, paid =
         const qty = roundQty(line.qty);
         if (qty <= 0) continue;
         const unitCost = Math.max(0, Math.round(Number(line.unitCost) || 0));
-        const level = getLevel(next, po.branchId, line.itemId);
+        const level = getLevel(next, po.branchId, line.itemId) || newLevel(po.branchId, line.itemId, 0, unitCost);
         const res = receive(level, { qty, unitCost, at: now });
         upsertLevel(next, res.level);
         subtotal += res.value;
@@ -733,7 +733,7 @@ export function receiveDirect(state, { supplierId, branchId, lines, paid = 0, pa
 
 export function recordWaste(state, { branchId, itemId, qty, reason = '', by = 'staff', now = new Date() }) {
     const next = cloneState(state);
-    const level = getLevel(next, branchId, itemId);
+    const level = getLevel(next, branchId, itemId) || newLevel(branchId, itemId, 0, next.items.find(i => i.id === itemId)?.unitCost || 0);
     const result = issue(level, { qty, at: now });
     if (result.shortage > 0) throw new Error('الكمية أكبر من المتاح في المخزون');
     upsertLevel(next, result.level);
@@ -759,7 +759,7 @@ export function stockCount(state, { branchId, counts = [], by = 'storekeeper', n
     let varianceValue = 0;
     const rows = [];
     for (const c of counts) {
-        const level = getLevel(next, branchId, c.itemId);
+        const level = getLevel(next, branchId, c.itemId) || newLevel(branchId, c.itemId, 0, next.items.find(i => i.id === c.itemId)?.unitCost || 0);
         const res = adjustToCount(level, { countedQty: c.countedQty, at: now });
         upsertLevel(next, res.level);
         if (res.varianceQty !== 0) {

@@ -52,6 +52,13 @@ Content-Type: application/json  # للطلبات المتغيرة
 | GET | `/api/state?since=N&limit=N` | جلسة | Pagination بمؤشر ثابت | حد 1000/صفحة، `INVALID_LIMIT`/`INVALID_CURSOR` |
 | GET | `/api/stats` | جلسة | عدّادات/حجم/seq | — |
 | GET | `/api/audit?limit=N` | `audit.view` | سجل التدقيق | حد 1000 |
+| GET | `/api/v1/inventory/balances` | `inventory.view` | أرصدة المخزون + قيمة + حالة | من SQLite فقط |
+| GET | `/api/v1/inventory/movements` | `inventory.view` | حركات المخزون مع Pagination | `limit` 1..500 + `cursor` |
+| POST | `/api/v1/inventory/receipts` | `inventory.receive` | استلام مخزون ومتوسط تكلفة | idempotency + قيد مشتريات |
+| POST | `/api/v1/inventory/waste` | `inventory.waste` | تالف + قيد | لا يتجاوز المتاح |
+| POST | `/api/v1/inventory/count` | `inventory.count` | جرد + تسوية | قيد فرق متوازن |
+| POST | `/api/v1/inventory/transfers` | `inventory.transfer` | تحويل بين الفروع | منع النقص |
+| POST | `/api/v1/inventory/items` | `inventory.items.manage` | صنف مخزون + رصيد افتتاحي | idempotent |
 | POST | `/api/v1/shifts` | `shift.manage` | فتح وردية صندوق خادمية | idempotency + وردية واحدة/فرع |
 | POST | `/api/v1/shifts/{id}/close` | `shift.manage` | إقفال الوردية + قيد الفرق | replay لا يضاعف |
 | GET | `/api/v1/shifts/{id}/z-report` | `shift.manage` | تقرير Z + إجماليات | بلا بيانات عملاء |

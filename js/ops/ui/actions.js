@@ -113,7 +113,18 @@ export function createActions(app) {
         },
 
         // ---------------- المخزون ----------------
-        addItem(itemDraft, branchId, openingQty) {
+        async addItem(itemDraft, branchId, openingQty) {
+            if (app.store.mode === 'service' && app.store.addInventoryItem) {
+                try {
+                    const result = await app.store.addInventoryItem(itemDraft, { branchId, openingQty });
+                    ok('تمت إضافة المادة للمخزون على السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.addInventoryItem(get(), itemDraft, { branchId, openingQty, by: app.user?.name });
@@ -124,7 +135,18 @@ export function createActions(app) {
             );
         },
 
-        quickReceive({ itemId, qty, unitCost, supplierId, branchId, invoiceNo }) {
+        async quickReceive({ itemId, qty, unitCost, supplierId, branchId, invoiceNo }) {
+            if (app.store.mode === 'service' && app.store.quickReceive) {
+                try {
+                    const result = await app.store.quickReceive({ itemId, qty, unitCost, supplierId, branchId, invoiceNo });
+                    ok('تم استلام الكمية على السيرفر وتحديث متوسط التكلفة');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const state = get();
@@ -142,7 +164,18 @@ export function createActions(app) {
             );
         },
 
-        recordWaste({ itemId, qty, reason, branchId }) {
+        async recordWaste({ itemId, qty, reason, branchId }) {
+            if (app.store.mode === 'service' && app.store.recordWaste) {
+                try {
+                    const result = await app.store.recordWaste({ itemId, qty, reason, branchId });
+                    ok('تم تسجيل التالف على السيرفر وقيده محاسبياً');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.recordWaste(get(), { itemId, qty, reason, branchId, by: app.user?.name || 'staff' });
@@ -153,7 +186,18 @@ export function createActions(app) {
             );
         },
 
-        stockCount(rows, branchId) {
+        async stockCount(rows, branchId) {
+            if (app.store.mode === 'service' && app.store.stockCount) {
+                try {
+                    const result = await app.store.stockCount(rows, branchId);
+                    ok('تم حفظ الجرد على السيرفر وتسوية الفروقات');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.stockCount(get(), { branchId, counts: rows, by: app.user?.name });
@@ -164,7 +208,18 @@ export function createActions(app) {
             );
         },
 
-        transferStock({ fromBranchId, toBranchId, lines, note }) {
+        async transferStock({ fromBranchId, toBranchId, lines, note }) {
+            if (app.store.mode === 'service' && app.store.transferStock) {
+                try {
+                    const result = await app.store.transferStock({ fromBranchId, toBranchId, lines, note });
+                    ok('تم تحويل المخزون بين الفرعين على السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.transferStock(get(), { fromBranchId, toBranchId, lines, note, by: app.user?.name });
