@@ -240,3 +240,107 @@ Content-Type: application/json  # للطلبات المتغيرة
 - لا اختبار Fuzz للـ payload أو أحجام كبيرة.
 - لا اختبار إعادة المحاولة/الانقطاع على مستوى HTTP الحقيقي.
 - لا اختبار توافق إصدارات العملاء.
+
+---
+
+# V3 — الإضافات المنفذة (2026-12-21)
+
+> **سياق:** هذا القسم يحدّث المستند أعلاه. المستند الأصلي كان تدقيقاً قبل
+> التنفيذ؛ كل ما يلي منفّذ ومختبر.
+
+## 7. كتالوج v1
+
+| المسار | الطريقة | الصلاحية |
+|---|---|---|
+| `/api/v1/categories` | GET, POST | `menu.manage` |
+| `/api/v1/categories/:id` | GET, PATCH, DELETE | `menu.manage` |
+| `/api/v1/products` | GET, POST | `menu.manage` |
+| `/api/v1/products/:id` | GET, PATCH, DELETE | `menu.manage` |
+
+قواعد:
+
+- الكتابة تتطلب `idempotencyKey` (body أو `x-idempotency-key` أو query)
+  بصيغة `^[A-Za-z0-9:_-]{8,120}$`.
+- نفس المفتاح + نفس البصمة = إعادة النتيجة (`duplicate:true`).
+- نفس المفتاح + حمولة مختلفة = `409 IDEMPOTENCY_CONFLICT`.
+- `GET /api/v1/products` يدعم `categoryId`, `active`, `limit≤500`, `cursor`.
+- الاستجابة: `{ok, rows, total, hasMore, nextCursor}`.
+- أخطاء: `UNKNOWN_CATEGORY`, `INVALID_PRICES`, `INVALID_EXTRAS`,
+  `CATEGORY_NOT_FOUND`, `PRODUCT_NOT_FOUND`, `CATEGORY_NOT_EMPTY`,
+  `ID_REQUIRED`, `INVALID_LIMIT`, `INVALID_CURSOR`.
+- الكتابة تمر بـ`authorizeOps` (ميزة + ترخيص + حدود).
+
+## 8. النشر
+
+| المسار | الطريقة | الصلاحية |
+|---|---|---|
+| `/api/v1/publishing/preview` | GET | `settings.view` |
+| `/api/v1/publishing/status` | GET | `settings.view` |
+| `/api/v1/publishing/history` | GET | `settings.view` |
+| `/api/v1/publishing/menu` | POST | `settings.manage` |
+| `/api/v1/publishing/rollback` | POST | `settings.manage` |
+
+- `menu`: `{force?, queue?}` → `200 {version,hash,...}` أو `202 {job}`.
+- `rollback`: `{version}` → إصدار جديد ببصمة الهدف.
+- `PUBLISH_NOT_CONFIGURED` = 503، فشل السحابة = 502.
+
+## 9. الطلبات
+
+| المسار | الطريقة | الصلاحية |
+|---|---|---|
+| `/api/v1/orders/inbox` | GET, POST | `sales.view` / `sales.create` |
+| `/api/v1/orders/inbox/:id/ack` | POST | `sales.create` |
+| `/api/v1/orders/inbox/sync` | POST | `sales.create` |
+| `/api/v1/orders/inbox/sync/status` | GET | `settings.manage` |
+
+- `sync` يشغّل Worker دورة واحدة؛ `503 DELIVERY_NOT_CONFIGURED` بلا إعداد.
+- `GET inbox` يدعم `status=pending|acked|all`, `limit≤100`, `cursor`.
+
+## 10. الترخيص
+
+| المسار | الطريقة | الصلاحية |
+|---|---|---|
+| `/api/v1/licensing/status` | GET | جلسة |
+| `/api/v1/licensing/heartbeat` | POST | جلسة |
+| `/api/v1/licensing/register` | POST | `settings.manage` |
+| `/api/v1/licensing/refresh` | POST | `settings.manage` |
+
+## 11. الصادر
+
+| المسار | الطريقة | الصلاحية |
+|---|---|---|
+| `/api/v1/outbox` | GET, POST | `settings.view` / `settings.manage` |
+| `/api/v1/outbox/drain` | POST | `settings.manage` |
+| `/api/v1/outbox/:id` | GET | `settings.manage` |
+| `/api/v1/outbox/:id/retry` | POST | `settings.manage` |
+| `/api/v1/outbox/:id/cancel` | POST | `settings.manage` |
+
+الأنواع: `menu.publish`, `backup.upload`, `license.refresh`,
+`orders.delivery`.
+
+## 12. النسخ
+
+| المسار | الطريقة | الصلاحية |
+|---|---|---|
+| `/api/backups/upload` | POST | `settings.manage` |
+| `/api/backups/download` | POST | `settings.manage` |
+
+- `queue:true` يضع المهمة في الصادر.
+- `download {name, restore?}`: تنزيل مشفر، واختيارياً استعادة بنسخة أمان.
+
+## 13. إزالة القديم
+
+- `/api/commit` → `410 LEGACY_COMMIT_REMOVED` في الإنتاج.
+- `allowLegacyCommit` خيار اختبارات فقط.
+- حُذفت دوال الكتابة السحابية الأربع.
+- `/api/state` يبقى للقراءة/المزامنة.
+
+## 14. صيغة الأخطاء
+
+```json
+{ "ok": false, "error": "CODE", "message": "رسالة عربية" }
+```
+
+رموز الحالة: 400 مدخل، 401 جلسة، 403 صلاحية/ترخيص، 404 غير موجود،
+405 طريقة، 409 تعارض/تكرار، 410 مسار مُزال، 413 حجم، 422/409 قاعدة عمل،
+502 فشل سحابي، 503 إعداد ناقص، 500 داخلي.

@@ -1,180 +1,116 @@
-# Lamsa — الهندسة المعمارية الرئيسية (Master Architecture)
+# Lamsa — الهندسة المعمارية الرئيسية (V3)
 
-> **حالة المستند:** لقطة تدقيق أولية — **لا توجد تغييرات برمجية** في هذه المرحلة.
-> **اللقطة:** الفرع `arena/99270195-menu` عند `8f42c92`.
-> **المرجع الملزم:** توجيه المالك «Local-First Hybrid Cloud SaaS» — أي تعارض مع
-> مستندات أقدم في `docs/` يُحسم لصالح هذا المستند بعد اعتماده.
-
----
-
-## 1. الهدف
-
-تحويل Lamsa إلى منصة مطاعم تجارية موثوقة:
-
-- المطعم يعمل بالكامل محلياً عند انقطاع الإنترنت.
-- قاعدة SQLite المحلية هي المصدر المعتمد لبيانات التشغيل.
-- السحابة تقدم المنيو العام، طلبات الأونلاين، التراخيص، القوالب، النسخ
-  الاحتياطي الاختياري، والمراقبة.
-- لا توجد قاعدة بيانات تشغيلية ثانية تنافس المحلية.
-- كل واجهة تعمل على واجهة API خلفية حقيقية، لا حالة واجهة فقط.
+> **الإصدار:** V3 — Local-First Hybrid Cloud SaaS
+> **الفرع:** `arena/99270195-menu` · **التاريخ:** 2026-12-21
+> **القاعدة الحاكمة:** SQLite المحلية هي المصدر الوحيد لبيانات التشغيل.
+> السحابة لا تحتفظ بنسخة تشغيلية موازية ولا تقبل كتابة تشغيلية من المتصفح.
 
 ---
 
-## 2. الحدود المعمارية المعتمدة
-
-### 2.1 Lamsa Cloud
-
-| الخدمة | المسؤولية | ما يجب ألا تفعله |
-|---|---|---|
-| Digital Menu | نشر المنيو العام والوسائط والهوية المنشورة | لا تعدّل بيانات التشغيل |
-| Online Orders | استقبال الطلبات والتحقق منها وتخزينها وتسليمها | لا تعتبر نفسها مصدر البيع النهائي |
-| Licensing & Devices | الترخيص، التوقيع، الأجهزة، الاستحقاقات | لا تثق بترخيص قادم من العميل |
-| Templates & Branding | توزيع القوالب والنسخ المعتمدة | لا تحرر منيو المطعم |
-| Cloud Backup | استلام نسخ مشفرة اختيارياً | لا تستبدل النسخ المحلي |
-| Monitoring | صحة الخادم والمزامنة والإصدارات | لا ترفع بيانات مالية/شخصية غير لازمة |
-
-### 2.2 Lamsa Local
-
-خادم واحد أساسي لكل مطعم، ويشغّل:
-
-- Local API + مصادقة + صلاحيات + عزل مستأجر.
-- SQLite المحلية (WAL، معاملات، نسخ، تدقيق).
-- محرك العمليات المحاسبي/المخزني على السيرفر.
-- Sync Agent + Cloud Client (اتصال صادر فقط).
-- License Agent، Device Manager، Backup/Restore، Online Order Inbox،
-  Audit، Health.
-
-كل نقاط البيع والأجهزة تتصل بالخادم المحلي عبر الشبكة المحلية. لا جهاز
-عميل يفتح SQLite مباشرة ولا يملك نسخة تشغيلية معتمدة.
-
-### 2.3 Lamsa Desktop
-
-تطبيق Electron الحالي هو **تغليف لخادم Local + واجهة Ops**:
-
-- يشغّل `platform-service` على `127.0.0.1` داخل التطبيق.
-- يفتح `/ops/?desktop=1` بجلسة تلقائية لمالك الجهاز.
-- البيانات في SQLite تحت `%LOCALAPPDATA%\Lamsa Desktop\data`.
-- لا يغيّر نموذج الملكية؛ هو نشر Local-first وليس قاعدة جديدة.
-
----
-
-## 3. ملكية البيانات (Data Ownership)
-
-| البيانات | المصدر المعتمد | النسخة السحابية | الوضع الحالي |
-|---|---|---|---|
-| المبيعات، الفواتير، المدفوعات، الاستردادات | Local | لا تُكتب كنسخة تشغيلية | Local فقط في Desktop/LAN؛ السحابة لا تستقبلها من Local |
-| المخزون، الحركات، الجرد، التحويلات | Local | ملخص/مؤشرات فقط عند الحاجة | Local فقط |
-| المشتريات والموردون | Local | لا | Local فقط |
-| الوصفات والتكاليف | Local | لا | Local فقط |
-| المحاسبة والقيود | Local | لا | Local فقط |
-| العملاء والولاء | Local | لا (إلا بموافقة صريحة) | Local فقط |
-| الموظفون والصلاحيات | Local | لا | Local فقط |
-| إعدادات التشغيل | Local | لا | Local فقط |
-| منيو التشغيل (المصدر) | Local | **Projection منشور فقط** | يوجد تعديل سحابي مباشر — مخالفة |
-| المنيو العام | Cloud | Published catalog | يقرأ Firestore التشغيلي مباشرة — مخالفة |
-| طلبات الأونلاين | Cloud (intake) ثم Local بعد ACK | Cloud يحتفظ بالحالة | لا يوجد Inbox محلي — ناقص |
-| الترخيص | Cloud | Signed config | تحقق محلي جزئي، بلا Installation ID |
-| النسخ الاحتياطي | Local (+ Cloud اختياري) | أرشيف مشفر | Local فقط، بلا تشفير/سحابة |
-| سجل التدقيق | Local | لا | Local |
-
-**قاعدة حاسمة:** لا يُسمح بأن تصبح Firestore نسخة تشغيلية موازية لبيانات
-المبيعات/المخزون/المحاسبة. المزامنة ليست نسخاً احتياطياً.
-
----
-
-## 4. الوضع الفعلي بعد التدقيق
-
-### 4.1 ما هو موجود وقابل لإعادة الاستخدام
-
-- `platform-service/db.mjs`: SQLite حقيقية، WAL، `synchronous=FULL`، معاملات
-  ذرّية، `ops_log`، idempotency، append-only لسجلات مالية، تدقيق، أجهزة.
-- `platform-service/auth.mjs`: scrypt، جلسات HMAC مربوطة بالجهاز وإصدارات
-  الإبطال.
-- `platform-service/config.mjs`: توقيع/تحقق Ed25519 وإسقاط استحقاقات.
-- `js/platform/*`: كتالوج الميزات، الخطط، الأدوار، السياسة، التراخيص،
-  ومحرك مزامنة نقي مع اختبارات.
-- `js/ops/domain/*`: محرك عمليات غني (بيع، مخزون، شراء، وصفات، محاسبة،
-  ولاء، توصيل، ورديات، ضريبة) مع اختبارات وحدة.
-- `js/ops/ui/*`: 12 شاشة تشغيل + فحص رسم 13 شاشة.
-- `local-transport.js` + `service-store.js`: مزامنة عبر HTTP إلى Local API.
-- `desktop/`: تطبيق Electron مبني ومختبر على Windows في CI.
-- Firebase Functions: منصة إدارة، مزامنة سحابية عامة، بيع/عمليات سحابية
-  (غير مستخدمة من Local)، ونشر منصة.
-- قواعد Firestore/Storage، هوية/تخزين، PWA، قوالب/هوية.
-
-### 4.2 الانحرافات الحرجة عن الهدف
-
-| # | الانحراف | الموقع | الأثر |
-|---|---|---|---|
-| A1 | عمليات البيع/المخزون تُحسب في المتصفح ثم تُرسل كوثائق عامة | `js/ops/ui/actions.js` → `POST /api/commit` | يمكن لعميل مخوّل كتابة بيع بلا تحقق سيرفر — **أمان وسلامة مالية** |
-| A2 | المنيو العام يقرأ مجموعات Firestore التشغيلية مباشرة | `r/index.html` | لا يوجد Published Catalog؛ تعرض وثائق داخلية |
-| A3 | طلب الأونلاين يُكتب من المتصفح مباشرة إلى `orders` | `r/index.html` + `firestore.rules` | لا تحقق أسعار/idempotency/queue/ACK — **طلبات وهمية أو مكررة** |
-| A4 | مدير المطعم يعدّل المنيو سحابياً مباشرة | `manager/` + `js/tenant-editor.js` | يخالف «التحرير المحلي فقط» |
-| A5 | لا يوجد Sync Agent محلي ↔ سحابة | `platform-service` + `ops` | `/api/ops/pending` موجود لكن لا أحد يدفعه تلقائياً |
-| A6 | لا يوجد Menu Publish Channel ولا `menu_versions` | غير موجود | لا نشر مُصدَّر ولا Rollback إصدار |
-| A7 | لا يوجد Online Order Inbox/ACK محلي | غير موجود | لا يمكن استلام طلبات السحابة |
-| A8 | لا توجد نسخة سحابية مشفرة ولا Retention | غير موجود | متطلب Backup السحابي ناقص |
-| A9 | الترخيص الموقّع غير مربوط بـ Installation ID/حد أجهزة | `platform-service/config.mjs` | يمكن نسخ config لجهاز آخر |
-| A10 | قاعدة SQLite عامة `docs` وليست مخططاً معيارياً | `platform-service/db.mjs` | صعوبة الاستعلام/العلاقات/الترحيل |
-| A11 | لا توجد مراقبة Local → Cloud | غير موجود | لا Last Sync/Health/Pending Orders |
-| A12 | نسخ/استعادة من الواجهة = JSON وليس SQLite Backup | `settings.js` + `actions.js` | واجهة النسخ غير موصولة بـ `/api/backup` |
-| A13 | `cloud-store.js` غير مستورد في الإقلاع | `js/ops/data/cloud-store.js` | وضع سحابي غير موصول |
-| A14 | الدفع الإلكتروني كتالوج/محاكاة فقط | `js/ops/domain/payments.js` | لا بوابة دفع حقيقية |
-| A15 | نسخة المتصفح المحلية `local/` تخزن IndexedDB | `local/` | مصدر محلي موازٍ لا يخدم نموذج الخادم الأساسي |
-
----
-
-## 5. المسار المعتمد للطلبات
+## 1. الشكل العام
 
 ```
-[Menu Editor المحلي] → SQLite (Local) → Menu Version + Public Catalog
-      → Outbox دائم → Sync Agent → Cloud Publish API → Pointer منشور
-      → Public Menu يقرأ Published Catalog فقط
-
-[Public Customer] → Cloud Orders API (تحقق/تسعير/idempotency)
-      → Pending Queue → Local Order Inbox (Pull/Cursor)
-      → SQLite Commit + ACK فقط بعد النجاح → Cloud Delivery State
+                         ┌──────────────────────────────┐
+   الهواتف/الكاشير  ───► │  Local API (platform-service) │
+   الشبكة المحلية        │  Auth · RBAC · Domain · SQLite│
+                         └──────────────┬───────────────┘
+                                        │ اتصال صادر فقط + HMAC
+                                        ▼
+                         ┌──────────────────────────────┐
+                         │        Lamsa Cloud           │
+                         │ Public Menu · Orders intake  │
+                         │ Licensing · Backup · Monitor │
+                         └──────────────────────────────┘
 ```
 
-لا يُسمح لـ Cloud بإنشاء «نسخة تشغيلية» ثانية من المبيعات. الطلب السحابي
-يصبح جزءاً من التشغيل فقط بعد تثبيته محلياً.
+- **Local** يحسب ويقيّد ويخزّن: المبيعات، المخزون، المشتريات، الوصفات،
+  المحاسبة، الضريبة، الولاء، الموظفين، الإعدادات.
+- **Cloud** يعرض ويعبر فقط: المنيو المنشور، استقبال الطلبات العامة، الترخيص
+  والأجهزة، النسخ المشفرة الاختيارية، المراقبة، لوحة المنصة.
+- **Desktop** (Electron) هو تغليف لـ Local + Ops، وليس قاعدة بيانات جديدة.
 
----
+## 2. حدود الثقة
 
-## 6. حدود المسؤوليات للمرحلة القادمة
+| الحد | الضمان |
+|---|---|
+| المتصفح ↔ Local | جلسة HMAC مربوطة بالجهاز، CSRF/Origin/Host، Rate limit، RBAC على السيرفر |
+| Local ↔ Cloud | توقيع HMAC لكل طلب/استجابة، أسرار في متغيرات البيئة/Secret Manager فقط |
+| Public ↔ Cloud | قراءة المنيو المنشور فقط، تسعير الطلب على السيرفر، Rate limit |
+| مدير المنصة ↔ Cloud | Custom Claim `platformAdmin` + تدقيق، لا أسرار تشغيلية |
+| أي متصفح ↔ SQLite | ممنوع تماماً؛ لا يوجد SQLite في المتصفح |
 
-1. **Local Domain API**: استخراج عمليات `js/ops/domain/operations.js` لتُنفَّذ
-   على السيرفر داخل معاملة SQLite، لا في المتصفح.
-2. **Published Catalog**: إنشاء مشروع منيو عام منفصل عن مجموعات التشغيل.
-3. **Cloud Order Service**: Callable/HTTP واحد للتحقق والتخزين والـ cursor.
-4. **Local Order Inbox + ACK**.
-5. **Installation-bound licensing**.
-6. **Backup Manager** (SQLite snapshot + تشفير + سحابة اختيارية).
-7. **Monitoring heartbeat**.
-8. **Schema normalization** تدريجياً مع توافق خلفي.
+## 3. المكوّنات الفعلية
 
-كل بند يحتاج موافقة المالك قبل التنفيذ (انظر `docs/IMPLEMENTATION_ROADMAP.md`).
+### 3.1 Local (`platform-service/`)
 
----
+- `server.mjs`: API واحد، مصادقة، صلاحيات، ترخيص، كتالوج، نشر، صندوق طلبات،
+  صادر متين، نسخ/استعادة، SSE.
+- `db.mjs`: SQLite WAL + `synchronous=FULL`، `ops_log` idempotency،
+  `audit_log`، نسخ متسقة، تشفير AES-256-GCM.
+- `domain/*`: كتالوج، مبيعات، مخزون، مشتريات، وصفات، محاسبة، ضريبة.
+- `sync/*`: `publishing-agent`, `backup-agent`, `order-delivery-worker`,
+  `license-agent`, `outbox`.
+- `migrations/001..003`: فهارس مطبّعة، صندوق طلبات، صادر متين.
 
-## 7. ما لا يجب فعله
+### 3.2 Cloud (`functions/`)
 
-- لا نبدأ بإعادة كتابة كاملة.
-- لا نحذف `platform-service` أو محرك العمليات الحالي.
-- لا نضيف قاعدة بيانات ثانية.
-- لا نسمح بتحرير المنيو من Cloud.
-- لا نعتبر Firestore نسخة احتياطية.
-- لا ننشر تغييرات إنتاجية دون موافقة صريحة.
-- لا نعيد تسمية API قائم دون مسار توافق.
+- `public-orders.js`: استقبال الطلب، إعادة التسعير، idempotency،
+  `deliveryStatus=pending_delivery`.
+- `publishing.js` + `publishing-core.js`: بناء Snapshot، نسخة، SHA-256، HMAC.
+- `order-delivery.js` + `order-delivery-core.js`: تسليم at-least-once مع ACK.
+- `licensing.js` + `licensing-core.js`: تسجيل/تجديد/إلغاء جهاز.
+- `backups.js`: رفع وتنزيل النسخة المشفرة فقط.
+- `monitoring.js`: Heartbeat بلا PII.
+- **أُزيلت** دوال الكتابة التشغيلية: `opsCommitSale`, `opsRunOperation`,
+  `opsSyncPush`, `opsSyncPull`.
 
----
+### 3.3 Public (`r/` و`ops/`)
 
-## 8. معايير القبول المعمارية
+- `r/index.html` يقرأ `tenants/{slug}/public/profile` و
+  `tenants/{slug}/menu_versions/published` فقط.
+- لا `onSnapshot` على بيانات تشغيلية، ولا `live_fallback`.
+- `ops/` واجهة Local وتعمل بلا إنترنت بعد التحميل.
 
-- POS/Inventory/Accounting تعمل بلا إنترنت من SQLite المحلية.
-- كل كتابة تشغيلية تمر عبر Local API وتتحقق على السيرفر.
-- المنيو العام يُقرأ من Projection منشور فقط.
-- طلب السحابة لا يُقرّ إلا بعد Commit محلي، والتكرار لا ينشئ طلباً ثانياً.
-- الترخيص يتحقق منه محلياً بدون إنترنت ويحمل Installation ID وحدوداً.
-- Backup يُنشأ ويُستعاد ويُفحص على تركيب نظيف.
-- لا توجد واجهة تعرض إحصاءات وهمية أو زر بلا أثر.
+## 4. تدفق الطلب السحابي
+
+1. العميل يرسل الطلب إلى `publicOrder`.
+2. السحابة تعيد التسعير من الكتالوج المنشور وترفض الأسعار المزوّرة.
+3. تُخزّن الطلب بـ `deliveryStatus=pending_delivery`.
+4. `order-delivery-worker` محلياً يسحب الطلب، يتحقق من توقيعه، يثبته في
+   `online_order_inbox` (UNIQUE `cloud_id`).
+5. بعد التثبيت فقط يرسل ACK، فتصبح الحالة `acknowledged`.
+6. أي فشل قبل التثبيت يترك الطلب في السحابة لإعادة المحاولة.
+
+## 5. تدفق النشر
+
+1. المشغّل يطلب النشر من Local.
+2. `publishing-agent` يبني Snapshot منقّى (بلا تكلفة/مخزون/PII).
+3. يحسب SHA-256 ويرسل HMAC إلى `publishMenu`.
+4. السحابة تخزّن `menu_versions/published` والإصدار في `menu_versions`.
+5. `r/` يقرأ المنشور فقط. `live_fallback` أُزيل نهائياً.
+6. `history` + `rollback` يعيدان إصداراً سابقاً كإصدار جديد.
+
+## 6. الاستمرارية
+
+- كل مهمة خارجية تُسجّل في `outbox_jobs` قبل التنفيذ، وتُستأنف بعد إعادة
+  التشغيل، مع محاولات وbackoff وidempotency.
+- النسخ المحلي مشفّر اختيارياً بـ AES-256-GCM مع retention واستعادة
+  `safety-*`.
+- النسخة السحابية اختيارية، مشفرة قبل الرفع، ويمكن تنزيلها واستعادتها.
+- لا استعادة بلا نسخة أمان من الحالة الحالية.
+
+## 7. ما ليس في النطاق
+
+- Firebase deploy أو تغيير خطط/Billing (ممنوع في V3).
+- أي كتابة تشغيلية سحابية.
+- تخزين أسرار في المتصفح أو في Git.
+- تشغيل إنتاجي بلا staging وموافقة المالك.
+
+## 8. المستندات المرتبطة
+
+`DATA_OWNERSHIP_MATRIX` · `API_SPECIFICATION` · `MENU_PUBLISHING` ·
+`ONLINE_ORDER_DELIVERY` · `LICENSING` · `DEVICE_MANAGEMENT` ·
+`SYNC_PROTOCOL` · `BACKUP_AND_RESTORE` · `SECURITY_MODEL` ·
+`LOCAL_SERVICE` · `CLOUD_PLATFORM` · `WINDOWS_INSTALLATION` ·
+`DISASTER_RECOVERY` · `RUNBOOKS` · `FEATURE_COMPLETION_MATRIX` ·
+`IMPLEMENTATION_ROADMAP` · `TEST_REPORT` · `ZERO_COST_ARCHITECTURE`.

@@ -1,0 +1,42 @@
+# مصفوفة ملكية البيانات (Data Ownership Matrix)
+
+> **القاعدة:** لكل بيانات مالك واحد ومصدر معتمد واحد. أي نسخة أخرى هي
+> Projection أو أرشيف، وليست مصدراً قابلاً للتحرير.
+
+| # | البيانات | المصدر المعتمد | مكان التخزين | نسخة سحابية | من يكتب | من يقرأ | الحالة |
+|---|---|---|---|---|---|---|---|
+| 1 | المبيعات والفواتير | Local | SQLite `sales` | لا | `/api/v1/sales` فقط | Local UI / تقارير | ✅ |
+| 2 | المدفوعات والاستردادات | Local | SQLite `payments`, `refunds` | لا | Domain API | Local UI | ✅ |
+| 3 | المخزون والحركات والجرد | Local | SQLite `items`, `stockMoves` | لا | Domain API | Local UI | ✅ |
+| 4 | المشتريات والموردون | Local | SQLite `purchaseOrders` | لا | Domain API | Local UI | ✅ |
+| 5 | الوصفات والتكاليف | Local | SQLite `recipes` | لا | Domain API | Local UI | ✅ |
+| 6 | المحاسبة والقيود | Local | SQLite `journals`, `accounts` | لا | Domain API | Local UI | ✅ |
+| 7 | الضريبة والفترات | Local | SQLite `vat*`, `fiscal*` | لا | Domain API | Local UI | ✅ |
+| 8 | الولاء والعملاء | Local | SQLite `customers`, `loyalty*` | لا | Domain API | Local UI | ✅ |
+| 9 | الموظفون والصلاحيات | Local | SQLite `users`, `roles` | لا | Local Admin | Local UI | ✅ |
+| 10 | إعدادات التشغيل | Local | SQLite `settings` | لا | Local UI | Local UI | ✅ |
+| 11 | الفروع والأجهزة | Local | SQLite `branches`, `devices` | سجل جهاز للتسجيل فقط | Local Admin | Local UI | ✅ |
+| 12 | الكتالوج التشغيلي (تصنيفات/أصناف) | Local | SQLite `categories`, `products` | لا | `/api/v1/categories|products` | Local UI | ✅ |
+| 13 | المنيو العام | Local ثم Cloud | `menu_versions/published` | **Snapshot منشور** | `publishing-agent` فقط | `r/` عام | ✅ |
+| 14 | طلبات الأونلاين | Cloud intake ثم Local | Firestore `orders` + SQLite `online_order_inbox` | حالة التسليم فقط | `publicOrder` + Worker | Local UI | ✅ |
+| 15 | الترخيص | Cloud | إعداد موقّع Ed25519 + حالة سحابية | حالة/إلغاء | Platform Admin | Local | ✅ |
+| 16 | سجل التدقيق | Local | SQLite `audit_log` | لا | Local | Local/منصة | ✅ |
+| 17 | النسخ الاحتياطي | Local | `backups/*.db(.enc)` | أرشيف مشفر اختياري | Local | Local | ✅ |
+| 18 | المراقبة | Local → Cloud | Heartbeat ملخص | مؤشرات بلا PII | Local | Platform | ✅ |
+
+## قواعد غير قابلة للتفاوض
+
+1. لا تُكتب بيانات تشغيلية من المتصفح إلى Firestore.
+2. لا تُقرأ مجموعات Firestore التشغيلية من المنيو العام.
+3. لا تُعدّل السحابة كتالوج التشغيل؛ تستقبل Snapshot منشوراً فقط.
+4. `orders` السحابية ليست مصدر البيع؛ المصدر هو إثبات الاستلام المحلي.
+5. النسخة الاحتياطية ليست مزامنة، والمزامنة ليست نسخة احتياطية.
+6. لا حذف بيانات مستخدم أو ترحيل تخريبي بلا موافقة مالك ونسخة أمان.
+
+## الاستثناءات الموثقة
+
+- `allowLegacyCommit` خيار **اختبارات تخزين فقط**؛ الإنتاج يرد
+  `410 LEGACY_COMMIT_REMOVED` على `/api/commit`.
+- مجموعات Firestore القديمة (`categories`, `products` في الجذر) للقراءة
+  الإدارية أثناء الترحيل فقط.
+- مدير المطعم السحابي أصبح read-only للمنيو؛ التحرير من Local.

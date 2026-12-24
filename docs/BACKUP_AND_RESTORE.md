@@ -176,3 +176,65 @@ ops_log/الأجهزة/الأسرار، وقد يكون كبيراً وغير م
   `PRAGMA integrity_check`، ينشئ `safety-*`، ثم يستبدل. أي خطأ فك/تحقق لا يغيّر الحالة.
 - `retentionKeep` بين 1 و365؛ يحذف النسخ الدورية الأقدم فقط ولا يمس `safety-*`.
 - تفاصيل الطوارئ في `docs/RUNBOOKS.md`.
+
+---
+
+# V3 — إضافات النسخ والاستعادة (2026-12-21)
+
+## 9. النسخة السحابية
+
+### الرفع
+
+`POST /api/backups/upload {name?, queue?}`
+
+- يُرفع الملف `.enc` فقط.
+- ترويسات: `x-lamsa-tenant`, `x-lamsa-backup-name`, `x-lamsa-backup-checksum`,
+  `x-lamsa-backup-size`, `x-lamsa-signature`.
+- السحابة تتحقق من HMAC + SHA-256 + الحجم + الامتداد.
+- نفس الاسم + نفس checksum = `duplicate:true`.
+- فشل السحابة يظهر كما هو (لا يتحول لنجاح).
+
+### التنزيل
+
+`POST /api/backups/download {name}`
+
+- توقيع `HMAC(tenant\nname\ndownload)`.
+- التحقق من checksum المُعلن.
+- الكتابة في `backups/` بصلاحيات 0600.
+
+### الاستعادة
+
+`POST /api/backups/download {name, restore:true}`
+
+1. تنزيل + checksum.
+2. نسخة أمان `safety-*`.
+3. `restoreEncrypted` يفك ويتحقق من integrity.
+4. استبدال القاعدة وفتحها.
+5. إرجاع `safety`, `cursor`, `checksum`, `integrity`.
+
+## 10. الصادر
+
+يمكن جدولة الرفع:
+
+```json
+POST /api/v1/outbox
+{ "type": "backup.upload", "payload": { "name": "tenant-....enc" },
+  "idempotencyKey": "backup-2026-12-21" }
+```
+
+- المهمة تنجو من إعادة التشغيل.
+- retry تلقائي مع backoff.
+- `backup.upload` لا يحذف النسخة المحلية.
+
+## 11. ضوابط إضافية
+
+- `LAMSA_BACKUP_KEY` لا يُسجَّل ولا يُرجع في API.
+- لا رفع لملف غير `.enc`.
+- حد الحجم 64MB لكل عملية.
+- لا استعادة أثناء كتابة نشطة؛ أغلق العملاء أو استخدم نافذة صيانة.
+- تحقق بعد الاستعادة: عدد الفواتير، ميزان المراجعة، آخر إيصال.
+
+## 12. اختبارات V3
+
+`tests/backup-v1.test.mjs` (محلي) و`tests/backup-cloud.test.mjs` (5):
+رفع، تنزيل، استعادة، checksum، رفض الإعداد الناقص.

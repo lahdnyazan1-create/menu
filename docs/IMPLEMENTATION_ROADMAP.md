@@ -164,3 +164,51 @@ M1.9 (`tests/service-cutover.test.mjs`، 2)، M1.10 (كل الإجراءات ا�
 | M4 | متوسط تشغيلي |
 
 التقدير الزمني يجب أن يقدمه المالك/الفريق وفق الموارد؛ لا أرقام مُفبركة.
+
+---
+
+# V3 — خارطة التنفيذ الفعلية (2026-12-21)
+
+> هذا القسم هو الحالة المعتمدة. الأقسام أعلاه أرشيف تخطيط سابق.
+
+## الحالة
+
+| المرحلة | الحالة | المنجز | المتبقي |
+|---|---|---|---|
+| P0 تدقيق | ✅ | حدود، ملكية، انحرافات | — |
+| P1 ملكية وإزالة | ✅ | حذف 4 دوال سحابية؛ `410` للـcommit؛ كتالوج v1 | مدير سحابي read-only للمنيو |
+| P2 نشر | ✅ | snapshot/version/hash/HMAC/history/rollback؛ إزالة fallback | — |
+| P3 تسليم | ✅ | worker + ACK + توقيع Order | backfill قديم |
+| P4 ترخيص | 🟡 | agent + register/refresh/revoke + grace | واجهة منصة للأجهزة |
+| P5 نسخ | ✅ | AES + retention + cloud download/restore | — |
+| P6 صادر | ✅ | outbox_jobs + retry + 4 handlers | — |
+| P7 ويندوز/LAN | 🟡 | LAN TLS + devices + Inno script | اختبار Windows فعلي |
+| P8 توثيق | ✅ | 19 مستنداً + تقرير + قبول | — |
+
+## الترتيب المنفذ
+
+1. **P0** جرد المستودع وتحديد الانحرافات.
+2. **P1** كتالوج Local + إزالة مسارات التشغيل السحابية + تعطيل commit.
+3. **P2** نشر Snapshot + إصدارات + rollback + منيو عام منشور فقط.
+4. **P3** عامل تسليم + ACK بعد SQLite + توقيعات.
+5. **P4** وكيل ترخيص + تسجيل/تجديد/إلغاء + منع كتابة.
+6. **P5** تنزيل/استعادة سحابية + safety.
+7. **P6** صادر متين + handlers + استئناف.
+8. **P7** سكربت مثبّت + LAN.
+9. **P8** 19 docs + final report.
+
+## القرارات
+
+- لا إعادة كتابة: أُعيد استخدام DB/Auth/Domain/Config.
+- لا Firebase deploy/Billing.
+- لا حذف بيانات أو ترحيل تخريبي.
+- `/api/commit` يبقى كوداً للاختبارات فقط، ومرفوض إنتاجاً.
+- كل MFA/Secrets خارج المستودع.
+
+## بوابة الإنتاج
+
+- [ ] Windows build + installer test.
+- [ ] staging + restore drill.
+- [ ] Rules emulator في CI.
+- [ ] موافقة مالك.
+- [ ] Backup + rollback plan.
