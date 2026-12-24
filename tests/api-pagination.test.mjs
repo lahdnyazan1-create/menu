@@ -41,13 +41,14 @@ test('api: حد صفحة غير صالح يُرفض', async () => {
     try {
         const zero = await t.call('GET', '/api/state?since=0&limit=0');
         assert.equal(zero.status, 400);
-        assert.equal(zero.body.error, 'BAD_REQUEST');
+        assert.equal(zero.body.error, 'INVALID_LIMIT');
 
         const negative = await t.call('GET', '/api/state?since=0&limit=-5');
         assert.equal(negative.status, 400);
+        assert.equal(negative.body.error, 'INVALID_LIMIT');
 
         const huge = await t.call('GET', '/api/state?since=0&limit=999999');
-        assert.equal(huge.status, 200);
-        assert.equal(huge.body.hasMore, false);
+        assert.equal(huge.status, 400);
+        assert.equal(huge.body.error, 'INVALID_LIMIT');
     } finally { await t.stop(); }
 });

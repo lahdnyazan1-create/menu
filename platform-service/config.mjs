@@ -41,6 +41,17 @@ export function signTenantConfig(config, privateKeyPem) {
     return { ...config, signature: signature.toString('base64') };
 }
 
+export function verifyTenantConfigWithKeys(config, publicKeys = []) {
+    const keys = (Array.isArray(publicKeys) ? publicKeys : [publicKeys]).filter(Boolean);
+    if (!config?.signature) return { ok: false, reason: 'MISSING_SIGNATURE' };
+    if (!keys.length) return { ok: false, reason: 'NO_PLATFORM_KEY' };
+    for (const key of keys) {
+        const verdict = verifyTenantConfig(config, key);
+        if (verdict.ok) return { ...verdict, keyIndex: keys.indexOf(key) };
+    }
+    return { ok: false, reason: 'BAD_SIGNATURE' };
+}
+
 export function verifyTenantConfig(config, publicKeyPem) {
     if (!config?.signature) return { ok: false, reason: 'MISSING_SIGNATURE' };
     if (!publicKeyPem) return { ok: false, reason: 'NO_PLATFORM_KEY' };

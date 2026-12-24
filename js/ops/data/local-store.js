@@ -5,6 +5,7 @@
 // ============================================================
 
 import { createEmptyState } from '../domain/operations.js';
+import { validateImport, applyImportOps, buildExport } from '../domain/import-schema.js';
 
 export function createLocalStore({ initialState = null, tenant = {}, storage = null } = {}) {
     let state = initialState ? initialState : createEmptyState(tenant);
@@ -47,13 +48,15 @@ export function createLocalStore({ initialState = null, tenant = {}, storage = n
             return state;
         },
         exportJson() {
-            return JSON.stringify(state, null, 2);
+            return JSON.stringify(buildExport(state), null, 2);
         },
         importJson(json) {
-            let parsed = null;
-            try { parsed = typeof json === 'string' ? JSON.parse(json) : json; } catch { parsed = null; }
-            if (!parsed || !Array.isArray(parsed.products)) throw new Error('ملف غير صالح');
-            state = parsed;
+            const report = validateImport(json, { currentState: state });
+            if (!report.ok) {
+                const first = report.errors[0];
+                throw new Error(first ? `${first.path}: ${first.message}` : 'ملف استيراد غير صالح');
+            }
+            state = applyImportOps(state, report.ops);
             persist();
             emit();
             return state;

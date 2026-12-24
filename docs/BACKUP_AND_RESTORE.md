@@ -163,3 +163,16 @@ ops_log/الأجهزة/الأسرار، وقد يكون كبيراً وغير م
 - Cloud Backup (إن فُعّل) مشفّر، وله Retention وسياسة وصول.
 - كل العمليات مسجلة في Audit.
 - اختبارات أعلاه منفذة وموثقة في `TEST_REPORT.md`.
+
+
+---
+
+## التشفير والاحتفاظ (M3.1–M3.3)
+
+- التشفير: AES-256-GCM بحاوية `LMBK1 | salt(16) | iv(12) | tag(16) | ciphertext`.
+- المفتاح: `LAMSA_BACKUP_KEY` (16 بايت على الأقل؛ 32 مفضل)، ولا يُخزَّن في النسخة.
+- `POST /api/backup {"encrypt":true,"retentionKeep":14}` ينشئ `.enc` + metadata.
+- `POST /api/restore {"encrypted":true,"name":"..."}` يفك إلى ملف مؤقت، يتحقق من
+  `PRAGMA integrity_check`، ينشئ `safety-*`، ثم يستبدل. أي خطأ فك/تحقق لا يغيّر الحالة.
+- `retentionKeep` بين 1 و365؛ يحذف النسخ الدورية الأقدم فقط ولا يمس `safety-*`.
+- تفاصيل الطوارئ في `docs/RUNBOOKS.md`.

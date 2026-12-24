@@ -30,9 +30,14 @@ UI action → state change → diffState → engine.enqueue
 
 - `POST /api/commit`: معاملة `BEGIN IMMEDIATE` + `ops_log` idempotency.
 - `GET /api/state?since=seq`: كل الوثائق بعد cursor (بلا Pagination).
-- `GET /api/ops/pending`: عمليات `pushed=0` (بدون `_commit`).
-- `POST /api/ops/ack`: تعليم العمليات كمُرسلة.
+- `GET /api/ops/pending`: بيانات وصفية فقط (`sync.view`) — بلا `payload`.
+  Pagination: `limit` (1..1000) + `cursor` + `hasMore/nextCursor`.
+- `GET /api/ops/pending?view=payload`: الحمولات الكاملة لعامل مزامنة يملك
+  `sync.manage`؛ كل كشف يُدقَّق (`sync.payload.view`).
+- `POST /api/ops/ack`: يتطلب `sync.manage` ويُدقَّق (`sync.ack`).
 - السجلات المالية append-only (نفس المحتوى = duplicate؛ محتوى مختلف = conflict).
+- الورديات: `POST /api/v1/shifts` ثم `/{id}/close` و`/{id}/z-report`
+  (`shift.manage`)؛ البيع يرتبط تلقائياً بالوردية المفتوحة لنفس الفرع.
 
 ### 1.3 Cloud (موجود جزئياً)
 
@@ -53,7 +58,7 @@ UI action → state change → diffState → engine.enqueue
 | Backup Upload | **مفقودة** |
 | Monitoring Heartbeat | **مفقودة** |
 | Conflict resolution UI | عرض عدّادات فقط، لا دمج/تجاهل |
-| `cloud-store` | غير مستورد في `boot()` — مسار سحابي ميت |
+| `cloud-store` | معطّل عمداً وموثّق (M0.5)؛ غير مستورد في الإقلاع |
 
 `GET /api/ops/pending` موجود لكنه بلا مستهلك؛ `POST /api/ops/ack` يدوي.
 هذا يعني أن Desktop/Local لا يزامن نفسه مع السحابة تلقائياً.

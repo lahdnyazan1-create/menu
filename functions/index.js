@@ -20,6 +20,7 @@ import { logger } from 'firebase-functions';
 import { defineSecret } from 'firebase-functions/params';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { getStorage } from 'firebase-admin/storage';
 
 import {
     commitSale, refundSaleCompletely, recordWaste, stockCount, transferStock,
@@ -32,13 +33,106 @@ import { gateForOperation } from './platform/licensing.js';
 import { createTenantAccess } from './tenant-access.js';
 import { createOpsSync } from './ops-sync.js';
 import { createPlatformFunctions } from './platform-functions.js';
+import { createPublicOrderService, createPublicOrderHandler } from './public-orders.js';
+import { createPublicProfileSync } from './public-profile.js';
+import { createPublishHandler } from './publishing.js';
+import { createBackupUploadHandler } from './backups.js';
+import { createMonitoringHandler } from './monitoring.js';
 
 initializeApp();
 const db = getFirestore();
 const tenantAccess = createTenantAccess({ db });
 
+// ------------------------------------------------------------------
+//  طلبات المنيو العام: استقبال سحابي لا يعتمد على سيرفر المطعم
+// ------------------------------------------------------------------
+function publicOrderRepo() {
+    const rateCollection = db.collection('rateLimits');
+    return {
+        async getTenant(slug) {
+            const snap = await db.collection('tenants').doc(slug).get();
+            return snap.exists ? snap.data() : null;
+        },
+        async getSettings(slug) {
+            const snap = await db.collection('tenants').doc(slug).collection('settings').doc('ops').get();
+            return snap.exists ? snap.data() : {};
+        },
+        async getPublishedCatalog(slug) {
+            const ref = db.collection('tenants').doc(slug);
+            const published = await ref.collection('menu_versions').doc('published').get();
+            if (published.exists) {
+                const data = published.data() || {};
+                return {
+                    products: Array.isArray(data.catalog?.products) ? data.catalog.products : [],
+                    source: 'published',
+                    version: data.version ?? data.versionNo ?? null,
+                    status: data.status ?? null,
+                    unpublished: data.unpublished === true,
+                    stale: data.stale === true,
+                    active: data.active !== false,
+                    publishedAt: data.publishedAt ?? null
+                };
+            }
+            // توافق مؤقت فقط حتى نشر أول كتالوج. المصدر يُسجَّل في كل طلب
+            // ولا يصبح النشر الحيّ بديلاً دائماً (سقف زمني + علم صريح).
+            const live = await ref.collection('products').get();
+            return {
+                products: live.docs.map(doc => ({ id: doc.id, ...doc.data() })),
+                source: 'live_fallback',
+                version: null
+            };
+        },
+        async getOrder(slug, id) {
+            const snap = await db.collection('tenants').doc(slug).collection('orders').doc(id).get();
+            return snap.exists ? snap.data() : null;
+        },
+        async createOrderIfAbsent(slug, id, record) {
+            const ref = db.collection('tenants').doc(slug).collection('orders').doc(id);
+            return db.runTransaction(async transaction => {
+                const existing = await transaction.get(ref);
+                if (existing.exists) return { created: false, order: existing.data() };
+                transaction.set(ref, {
+                    ...record,
+                    createdAt: FieldValue.serverTimestamp(),
+                    updatedAt: FieldValue.serverTimestamp()
+                });
+                return { created: true, order: record };
+            });
+        },
+        async consumeRateLimit({ key, windowSeconds, max, now }) {
+            const ref = rateCollection.doc(key);
+            const nowMs = now.getTime();
+            return db.runTransaction(async transaction => {
+                const snap = await transaction.get(ref);
+                const data = snap.exists ? snap.data() : null;
+                const startMs = data?.windowStart?.toMillis?.() || 0;
+                const sameWindow = nowMs - startMs < windowSeconds * 1000;
+                const count = sameWindow ? Number(data?.count || 0) : 0;
+                if (count >= max) return { allowed: false, count };
+                transaction.set(ref, {
+                    windowStart: new Date(sameWindow ? startMs : nowMs),
+                    count: count + 1,
+                    expiresAt: new Date(nowMs + windowSeconds * 2000),
+                    updatedAt: FieldValue.serverTimestamp()
+                }, { merge: true });
+                return { allowed: true, count: count + 1 };
+            });
+        }
+    };
+}
+
+const publicOrderService = createPublicOrderService({ repo: publicOrderRepo(), logger });
+export const publicOrder = onRequest(
+    { region: 'europe-west1', cors: true, invoker: 'public', memory: '256MiB', timeoutSeconds: 30, maxInstances: 20 },
+    createPublicOrderHandler({ service: publicOrderService, logger })
+);
+export const syncPublicProfile = createPublicProfileSync({ logger });
+
 // أسرار الإنتاج: يحقنها Secret Manager في بيئة الدالة فقط عند ربطها
 const platformSigningKeySecret = defineSecret('PLATFORM_SIGNING_KEY');
+const publishSecret = defineSecret('PUBLISH_SECRET');
+const backupUploadSecret = defineSecret('BACKUP_UPLOAD_SECRET');
+const monitoringSecret = defineSecret('MONITORING_SECRET');
 
 function secretValue(secretParam) {
     try {
@@ -340,6 +434,13 @@ export const opsRunOperation = onCall({ region: 'europe-west1', memory: '512MiB'
 // ------------------------------------------------------------------
 //  مزامنة السحابة ووظائف المنصة — نفس طبقة القواعد المختبَرة
 // ------------------------------------------------------------------
+export const publishMenu = createPublishHandler({ db, getSecret: () => secretValue(publishSecret) });
+export const uploadEncryptedBackup = createBackupUploadHandler({
+    bucket: getStorage().bucket(),
+    getSecret: () => secretValue(backupUploadSecret)
+});
+export const monitoringHeartbeat = createMonitoringHandler({ db, getSecret: () => secretValue(monitoringSecret) });
+
 const opsSync = createOpsSync({ db, access: tenantAccess });
 export const opsSyncPush = opsSync.opsSyncPush;
 export const opsSyncPull = opsSync.opsSyncPull;

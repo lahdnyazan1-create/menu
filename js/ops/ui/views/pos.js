@@ -448,7 +448,7 @@ function openPayment(ctx, branchId, repaintCart) {
 
             bindActs(modalRoot, {
                 cancel: () => ctx.app.closeModal(),
-                confirm: () => {
+                confirm: async () => {
                     const second = secondSelect.value ? Math.round((Number(secondAmount.value) || 0) * 100) : 0;
                     const first = Math.round((Number(amountInput.value) || 0) * 100);
                     const payments = [];
@@ -457,7 +457,7 @@ function openPayment(ctx, branchId, repaintCart) {
                     if (!payments.length) return ctx.app.toast('أدخل مبلغاً صحيحاً', 'warn');
                     const note = modalRoot.querySelector('[name=saleNote]').value;
 
-                    const result = ctx.actions.commitSale({
+                    const result = await ctx.actions.commitSale({
                         ...draft,
                         payments,
                         notes: note,

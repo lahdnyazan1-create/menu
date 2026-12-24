@@ -5,7 +5,12 @@ import { bootTenant, tenantConfig } from './support/tenant-fixture.mjs';
 import { createSyncEngine, createMemorySyncStorage } from '../js/platform/sync.js';
 
 async function startDoctor(opts = {}) {
-    return bootTenant({ tenantId: 'dar-alsham', config: tenantConfig({ tenantId: 'dar-alsham' }), ...opts });
+    return bootTenant({
+        tenantId: 'dar-alsham',
+        config: tenantConfig({ tenantId: 'dar-alsham' }),
+        serviceOptions: { allowLegacyFinancialWrites: true },
+        ...opts
+    });
 }
 
 function engineFor(t, deviceId, storage = createMemorySyncStorage()) {
@@ -190,7 +195,11 @@ test('e2e: الترخيص المنتهي يمنع مزامنة البيع على
             graceDays: 0
         }
     });
-    const t = await bootTenant({ tenantId: 'dar-alsham', config: expired });
+    const t = await bootTenant({
+        tenantId: 'dar-alsham',
+        config: expired,
+        serviceOptions: { allowLegacyFinancialWrites: true }
+    });
     try {
         const engine = engineFor(t, 'pos-1');
         await engine.enqueue({ type: 'set', store: 'sales', id: 's1', payload: { total: 100 } });

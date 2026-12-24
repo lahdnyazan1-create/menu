@@ -13,7 +13,7 @@ import {
     journalForDriverCommission, journalForVatSettlement
 } from './ledger.js';
 import {
-    priceCart, buildSale, validatePayments, refundSale, shiftTotals, CHANNELS
+    priceCart, buildSale, validatePayments, shiftTotals, CHANNELS
 } from './sales.js';
 import { findLevel, newLevel, receive, issue, adjustToCount, transfer as transferLevel, createMove, roundQty } from './inventory.js';
 import { computeRecipeCost, marginAnalysis } from './recipes.js';
@@ -89,9 +89,13 @@ function cloneState(state) {
         couponUses: { ...(state.couponUses || {}) },
         coupons: [...(state.coupons || [])],
         deliveries: [...(state.deliveries || [])],
-        sessions: [...(state.sessions || [])],
+        sessions: (state.sessions || []).map(session => ({ ...session })),
         drivers: [...(state.drivers || [])],
-        purchaseOrders: [...(state.purchaseOrders || [])],
+        purchaseOrders: (state.purchaseOrders || []).map(order => ({
+            ...order,
+            lines: (order.lines || []).map(line => ({ ...line })),
+            receipts: (order.receipts || []).map(receipt => ({ ...receipt, lines: (receipt.lines || []).map(line => ({ ...line })) }))
+        })),
         domains: [...(state.domains || [])],
         auditLog: [...(state.auditLog || [])],
         counters: { ...(state.counters || {}) }
@@ -261,9 +265,10 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
         name: draft.customerName
     });
 
+    // البيع الآجل بلا دفعات لا يُحوَّل تلقائياً إلى نقد — وإلا صار مدفوعاً زوراً
     const payments = draft.payments && draft.payments.length
         ? draft.payments
-        : [{ method: draft.paymentMethod || 'cash', amount: totals.total }];
+        : (draft.allowCredit ? [] : [{ method: draft.paymentMethod || 'cash', amount: totals.total }]);
     const pay = validatePayments(payments, totals.total);
     if (pay.due > 0 && !draft.allowCredit) warnings.push(`المتبقي ${(pay.due / 100).toFixed(2)} غير مدفوع`);
     const status = pay.due === 0 ? 'paid' : (draft.allowCredit ? 'open' : 'paid');
@@ -291,7 +296,7 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
             deliveryZone: draft.deliveryZone || null,
             cashier: by,
             notes: draft.notes || '',
-            id: newId('sale')
+            id: draft.saleId || newId('sale')
         }
     });
 
@@ -315,7 +320,7 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
             const qtyPerPortion = (Number(rl.qty) || 0) * (1 + (Number(rl.wastePct) || 0) / 100);
             const qty = roundQty(qtyPerPortion * line.qty);
             if (qty <= 0) continue;
-            const level = getLevel(next, branchId, rl.itemId);
+            const level = getLevel(next, branchId, rl.itemId) || newLevel(branchId, rl.itemId, 0, next.items.find(i => i.id === rl.itemId)?.unitCost || 0);
             const result = issue(level, { qty, allowNegative: !!settings.negativeStockAllowed, at: now });
             upsertLevel(next, result.level);
             actualCost += result.value;
@@ -418,22 +423,111 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
     return { state: next, sale, journal, totals, warnings };
 }
 
-/** استرداد فاتورة مع إرجاع المخزون وعكس القيد */
-export function refundSaleCompletely(state, saleId, { amount = null, reason = '', by = 'manager' } = {}) {
+/**
+ * استرداد فاتورة مع إرجاع المخزون وعكس القيد.
+ * يدعم استردادات جزئية متعددة حتى المتبقي، ويحفظ لكل استرداد بصمته
+ * ومفتاحه. إرجاع المخزون يعتمد على كميات الأصناف المُرجعة فعلياً، لا على
+ * نسبة المبلغ. إن لم تُحدَّد أصناف لاسترداد جزئي فلا يُعاد مخزون.
+ */
+export function refundSaleCompletely(state, saleId, {
+    amount = null, reason = '', by = 'manager', items = null, token = null, fingerprint = null
+} = {}) {
     const next = cloneState(state);
     const idx = next.sales.findIndex(s => s.id === saleId);
     if (idx < 0) throw new Error('الفاتورة غير موجودة');
     const sale = next.sales[idx];
-    const refunded = refundSale(sale, { amount, reason, by });
-    const refundValue = refunded.refund.amount;
-    if (refundValue <= 0) throw new Error('قيمة الاسترداد غير صالحة');
+    if (sale.status === 'void') throw new Error('فاتورة ملغاة لا تُسترد');
 
-    // عكس القيد: مدين المبيعات/الضريبة، دائن النقدية
-    const proportion = refundValue / Math.max(1, sale.total);
-    const vatBack = Math.round(sale.taxTotal * proportion);
-    const tipBack = Math.round((sale.tip || 0) * proportion);
+    const total = Math.round(Number(sale.total) || 0);
+    const previousRefunds = Array.isArray(sale.refunds) ? sale.refunds : [];
+    const refundedTotal = Math.max(
+        Number(sale.refundedTotal) || 0,
+        previousRefunds.reduce((sum, refund) => sum + (Number(refund.amount) || 0), 0),
+        Number(sale.refund?.amount) || 0
+    );
+    const remaining = total - refundedTotal;
+
+    const refundValue = amount == null ? remaining : Math.round(Number(amount));
+    if (!Number.isFinite(refundValue) || refundValue <= 0) throw new Error('قيمة الاسترداد غير صالحة');
+    if (remaining <= 0) throw new Error('الفاتورة مستردة بالكامل');
+    if (refundValue > remaining) throw new Error('قيمة الاسترداد تتجاوز المتبقي القابل للاسترداد');
+
+    // ---- تحديد الأصناف المُرجعة فعلياً ----
+    const saleItems = (sale.items || []).map(item => ({
+        ...item,
+        refundedQty: Math.max(0, Math.min(Number(item.qty) || 0, Number(item.refundedQty) || 0))
+    }));
+    const requested = Array.isArray(items) ? items : null;
+    const returned = [];
+
+    if (requested && requested.length) {
+        for (const raw of requested) {
+            const qty = Number(raw?.qty);
+            if (!Number.isInteger(qty) || qty <= 0) throw new Error('كمية إرجاع غير صالحة');
+            let item = null;
+            if (Number.isInteger(raw?.lineIndex) && saleItems[raw.lineIndex]) {
+                item = saleItems[raw.lineIndex];
+            } else {
+                item = saleItems.find(line => String(line.productId) === String(raw?.productId)
+                    && (!raw?.size || String(line.size || '') === String(raw.size)));
+            }
+            if (!item) throw new Error('صنف الإرجاع غير موجود في الفاتورة');
+            const capacity = (Number(item.qty) || 0) - (Number(item.refundedQty) || 0);
+            if (qty > capacity) throw new Error('كمية الإرجاع تتجاوز الكمية المتبقية من الصنف');
+            const existing = returned.find(entry => entry.item === item);
+            if (existing) existing.qty += qty;
+            else returned.push({ item, qty });
+            item.refundedQty += qty;
+        }
+    } else if (refundValue === remaining) {
+        // استرداد كامل للمتبقي: يُعاد كل ما لم يُرجع بعد
+        for (const item of saleItems) {
+            const qty = (Number(item.qty) || 0) - (Number(item.refundedQty) || 0);
+            if (qty > 0) {
+                returned.push({ item, qty });
+                item.refundedQty += qty;
+            }
+        }
+    }
+
+    // ---- الضريبة والبقشيش: تُعكس نسبياً للمبلغ، مع تسوية آخر استرداد ----
+    const proportion = refundValue / Math.max(1, total);
+    const priorTax = previousRefunds.reduce((sum, refund) => sum + (Number(refund.taxBack) || 0), 0);
+    const priorTip = previousRefunds.reduce((sum, refund) => sum + (Number(refund.tipBack) || 0), 0);
+    const vatBack = refundValue === remaining
+        ? Math.max(0, (Number(sale.taxTotal) || 0) - priorTax)
+        : Math.min(Math.max(0, (Number(sale.taxTotal) || 0) - priorTax), Math.round((Number(sale.taxTotal) || 0) * proportion));
+    const tipBack = refundValue === remaining
+        ? Math.max(0, (Number(sale.tip) || 0) - priorTip)
+        : Math.min(Math.max(0, (Number(sale.tip) || 0) - priorTip), Math.round((Number(sale.tip) || 0) * proportion));
     const revenueBack = refundValue - vatBack - tipBack;
-    // البقشيش التزام لا إيراد — نعكسه على حسابه
+
+    // ---- إرجاع المخزون حسب الكميات الفعلية ----
+    let stockRestoredValue = 0;
+    for (const entry of returned) {
+        const line = entry.item;
+        const recipe = recipeFor(next, line.productId);
+        if (!recipe) continue;
+        const consumption = [...(recipe.lines || [])];
+        if (recipe.packagingItemId && (Number(recipe.packagingQty) || 0) > 0) {
+            consumption.push({ itemId: recipe.packagingItemId, qty: (Number(recipe.packagingQty) || 0) / (Number(recipe.yieldQty) || 1), wastePct: 0 });
+        }
+        for (const rl of consumption) {
+            const qty = roundQty((Number(rl.qty) || 0) * (1 + (Number(rl.wastePct) || 0) / 100) * entry.qty);
+            if (qty <= 0) continue;
+            const level = getLevel(next, sale.branchId, rl.itemId) || newLevel(sale.branchId, rl.itemId, 0, next.items.find(i => i.id === rl.itemId)?.unitCost || 0);
+            const res = receive(level, { qty, unitCost: level?.avgCost || 0 });
+            upsertLevel(next, res.level);
+            stockRestoredValue += res.value;
+            next.stockMoves.push(createMove({
+                itemId: rl.itemId, branchId: sale.branchId, type: 'adjustment',
+                qty, unitCost: res.level.avgCost, value: res.value,
+                refType: 'refund', refId: sale.id, note: 'إرجاع بعد استرداد', by
+            }));
+        }
+    }
+
+    // ---- القيد ----
     const refundAccount = sale.channel === 'delivery' && (sale.payments || []).some(p => p.method === 'cash')
         ? ACCOUNTS.DRIVER_CASH
         : ACCOUNTS.CASH;
@@ -443,11 +537,11 @@ export function refundSaleCompletely(state, saleId, { amount = null, reason = ''
     ];
     if (tipBack > 0) lines.push({ account: ACCOUNTS.DRIVER_COMMISSION_PAYABLE, debit: tipBack, credit: 0, memo: 'عكس بقشيش' });
     lines.push({ account: refundAccount, debit: 0, credit: refundValue, memo: 'استرداد نقدي' });
-    const costBack = Math.round((sale.costTotal || 0) * proportion);
-    if (costBack > 0) {
-        lines.push({ account: ACCOUNTS.INVENTORY, debit: costBack, credit: 0, memo: 'إرجاع مخزون' });
-        lines.push({ account: ACCOUNTS.COGS, debit: 0, credit: costBack, memo: 'عكس تكلفة' });
+    if (stockRestoredValue > 0) {
+        lines.push({ account: ACCOUNTS.INVENTORY, debit: stockRestoredValue, credit: 0, memo: 'إرجاع مخزون' });
+        lines.push({ account: ACCOUNTS.COGS, debit: 0, credit: stockRestoredValue, memo: 'عكس تكلفة' });
     }
+
     next.counters.journal = (next.counters.journal || 0) + 1;
     const journal = createJournal({
         date: new Date(),
@@ -461,42 +555,65 @@ export function refundSaleCompletely(state, saleId, { amount = null, reason = ''
     journal.id = sequenceRef('JV', next.counters.journal, new Date().getFullYear());
     next.journals.push(journal);
 
-    next.sales[idx] = { ...refunded, refundJournalId: journal.id };
+    const refundEntry = {
+        id: newId('refund'),
+        token: token || null,
+        fingerprint: fingerprint || null,
+        amount: refundValue,
+        taxBack: vatBack,
+        tipBack: tipBack,
+        revenueBack,
+        items: returned.map(entry => ({
+            productId: entry.item.productId,
+            name: entry.item.name,
+            qty: entry.qty,
+            size: entry.item.size || null
+        })),
+        reason: String(reason || '').slice(0, 200),
+        by,
+        at: new Date().toISOString(),
+        journalId: journal.id
+    };
+    const refundedTotalNext = refundedTotal + refundValue;
+    next.sales[idx] = {
+        ...sale,
+        items: saleItems,
+        refunds: [...previousRefunds, refundEntry],
+        refundedTotal: refundedTotalNext,
+        refund: {
+            amount: refundedTotalNext,
+            latestAmount: refundValue,
+            reason: refundEntry.reason,
+            by,
+            at: refundEntry.at,
+            journalId: journal.id
+        },
+        status: refundedTotalNext >= total ? 'refunded' : 'partial_refund',
+        refundJournalId: journal.id
+    };
 
-    // إرجاع المخزون للوصفة
-    for (const line of sale.items || []) {
-        const recipe = recipeFor(next, line.productId);
-        if (!recipe) continue;
-        const consumption = [...(recipe.lines || [])];
-        if (recipe.packagingItemId && (Number(recipe.packagingQty) || 0) > 0) {
-            consumption.push({ itemId: recipe.packagingItemId, qty: (Number(recipe.packagingQty) || 0) / (Number(recipe.yieldQty) || 1), wastePct: 0 });
-        }
-        for (const rl of consumption) {
-            const qty = roundQty((Number(rl.qty) || 0) * (1 + (Number(rl.wastePct) || 0) / 100) * line.qty * proportion);
-            if (qty <= 0) continue;
-            const level = getLevel(next, sale.branchId, rl.itemId);
-            const res = receive(level, { qty, unitCost: level?.avgCost || 0 });
-            upsertLevel(next, res.level);
-            next.stockMoves.push(createMove({
-                itemId: rl.itemId, branchId: sale.branchId, type: 'adjustment',
-                qty, unitCost: res.level.avgCost, value: res.value,
-                refType: 'refund', refId: sale.id, note: 'إرجاع بعد استرداد', by
-            }));
-        }
-    }
-
-    // خصم النقاط المكتسبة
+    // ---- الولاء ----
     if (sale.customerId) {
         const c = next.customers.find(x => x.id === sale.customerId);
         if (c) {
-            // نسحب النقاط المكتسبة ونعيد النقاط المستبدلة في هذه الفاتورة
-            c.points = Math.max(0, c.points - Math.round((sale.loyaltyEarned || 0) * proportion));
-            c.points += Math.round((sale.loyaltyRedeemedPoints || 0) * proportion);
+            const priorEarned = previousRefunds.reduce((sum, refund) => sum + (Number(refund.loyaltyEarnedBack) || 0), 0);
+            const priorRedeemed = previousRefunds.reduce((sum, refund) => sum + (Number(refund.loyaltyRedeemedBack) || 0), 0);
+            const earnedBack = refundValue === remaining
+                ? Math.max(0, (sale.loyaltyEarned || 0) - priorEarned)
+                : Math.round((sale.loyaltyEarned || 0) * proportion);
+            const redeemedBack = refundValue === remaining
+                ? Math.max(0, (sale.loyaltyRedeemedPoints || 0) - priorRedeemed)
+                : Math.round((sale.loyaltyRedeemedPoints || 0) * proportion);
+            c.points = Math.max(0, c.points - earnedBack) + redeemedBack;
             c.totalSpend = Math.max(0, c.totalSpend - refundValue);
+            refundEntry.loyaltyEarnedBack = earnedBack;
+            refundEntry.loyaltyRedeemedBack = redeemedBack;
+            next.sales[idx].refunds[next.sales[idx].refunds.length - 1] = refundEntry;
         }
     }
+
     audit(next, { action: 'refund', entity: 'sale', entityId: sale.id, by, detail: `${refundValue / 100}` });
-    return { state: next, sale: next.sales[idx], journal };
+    return { state: next, sale: next.sales[idx], journal, refund: refundEntry };
 }
 
 // ---------------- أوامر الشراء والاستلام ----------------
@@ -552,17 +669,27 @@ export function receivePurchaseOrder(state, poId, { receivedLines = null, paid =
     const po = next.purchaseOrders.find(p => p.id === poId);
     if (!po) throw new Error('أمر الشراء غير موجود');
     if (po.status === 'received') throw new Error('تم استلام أمر الشراء مسبقاً');
+    if (po.status === 'cancelled') throw new Error('أمر الشراء ملغى');
 
-    const lines = receivedLines || po.lines.map(l => ({ itemId: l.itemId, qty: l.qty, unitCost: l.unitCost }));
+    const requested = receivedLines || po.lines.map(l => ({ itemId: l.itemId, qty: l.qty - (l.receivedQty || 0), unitCost: l.unitCost }));
+    if (!Array.isArray(requested) || !requested.length) throw new Error('سطور الاستلام مطلوبة');
+    if (requested.length > 200) throw new Error('عدد سطور الاستلام كبير');
+
+    const receiptLines = [];
     let subtotal = 0;
-    for (const line of lines) {
+    for (const line of requested) {
+        const poLine = po.lines.find(item => item.itemId === line.itemId);
+        if (!poLine) throw new Error('سطر استلام لا يخص أمر الشراء');
         const qty = roundQty(line.qty);
         if (qty <= 0) continue;
-        const unitCost = Math.max(0, Math.round(Number(line.unitCost) || 0));
-        const level = getLevel(next, po.branchId, line.itemId);
+        const remaining = roundQty((Number(poLine.qty) || 0) - (Number(poLine.receivedQty) || 0));
+        if (qty > remaining) throw new Error('كمية الاستلام تتجاوز المتبقي من أمر الشراء');
+        const unitCost = Math.max(0, Math.round(Number(line.unitCost ?? poLine.unitCost) || 0));
+        const level = getLevel(next, po.branchId, line.itemId) || newLevel(po.branchId, line.itemId, 0, unitCost);
         const res = receive(level, { qty, unitCost, at: now });
         upsertLevel(next, res.level);
         subtotal += res.value;
+        receiptLines.push({ itemId: line.itemId, qty, unitCost, value: res.value });
         next.stockMoves.push(createMove({
             itemId: line.itemId,
             branchId: po.branchId,
@@ -577,7 +704,9 @@ export function receivePurchaseOrder(state, poId, { receivedLines = null, paid =
             at: now,
             balanceAfter: res.level.qty
         }));
+        poLine.receivedQty = roundQty((Number(poLine.receivedQty) || 0) + qty);
     }
+    if (!receiptLines.length) throw new Error('لا توجد كميات للاستلام');
 
     const vat = pct(subtotal, settingsOf(next).vatRate);
     const total = subtotal + vat;
@@ -596,18 +725,27 @@ export function receivePurchaseOrder(state, poId, { receivedLines = null, paid =
     journal.id = sequenceRef('JV', next.counters.journal, new Date(now).getFullYear());
     next.journals.push(journal);
 
-    po.status = 'received';
-    po.receivedAt = new Date(now).toISOString();
-    po.receivedLines = lines;
-    po.subtotal = subtotal;
-    po.vat = vat;
-    po.total = total;
-    po.paid = paidMinor;
-    po.invoiceNo = invoiceNo;
+    const fullyReceived = po.lines.every(line => roundQty((Number(line.receivedQty) || 0) - (Number(line.qty) || 0)) >= 0);
+    po.status = fullyReceived ? 'received' : 'partially_received';
+    po.receivedAt = fullyReceived ? new Date(now).toISOString() : po.receivedAt || null;
+    po.receivedLines = receiptLines;
+    po.receipts = [...(po.receipts || []), {
+        at: new Date(now).toISOString(),
+        lines: receiptLines,
+        subtotal, vat, total,
+        paid: paidMinor,
+        invoiceNo,
+        journalId: journal.id
+    }];
+    po.subtotal = po.receipts.reduce((sumValue, entry) => sumValue + entry.subtotal, 0);
+    po.vat = po.receipts.reduce((sumValue, entry) => sumValue + entry.vat, 0);
+    po.total = po.receipts.reduce((sumValue, entry) => sumValue + entry.total, 0);
+    po.paid = po.receipts.reduce((sumValue, entry) => sumValue + entry.paid, 0);
+    if (invoiceNo) po.invoiceNo = invoiceNo;
     po.journalId = journal.id;
 
-    audit(next, { action: 'po.receive', entity: 'purchaseOrder', entityId: po.id, by, detail: `${po.number} • ${(total / 100).toFixed(2)}` });
-    return { state: next, purchaseOrder: po, journal };
+    audit(next, { action: 'po.receive', entity: 'purchaseOrder', entityId: po.id, by, detail: `${po.number} • ${(total / 100).toFixed(2)}${fullyReceived ? '' : ' • جزئي'}` });
+    return { state: next, purchaseOrder: po, journal, receipt: { lines: receiptLines, subtotal, vat, total, fullyReceived } };
 }
 
 /** استلام مباشر بلا أمر شراء (فاتورة مورد سريعة) */
@@ -620,7 +758,7 @@ export function receiveDirect(state, { supplierId, branchId, lines, paid = 0, pa
 
 export function recordWaste(state, { branchId, itemId, qty, reason = '', by = 'staff', now = new Date() }) {
     const next = cloneState(state);
-    const level = getLevel(next, branchId, itemId);
+    const level = getLevel(next, branchId, itemId) || newLevel(branchId, itemId, 0, next.items.find(i => i.id === itemId)?.unitCost || 0);
     const result = issue(level, { qty, at: now });
     if (result.shortage > 0) throw new Error('الكمية أكبر من المتاح في المخزون');
     upsertLevel(next, result.level);
@@ -646,7 +784,7 @@ export function stockCount(state, { branchId, counts = [], by = 'storekeeper', n
     let varianceValue = 0;
     const rows = [];
     for (const c of counts) {
-        const level = getLevel(next, branchId, c.itemId);
+        const level = getLevel(next, branchId, c.itemId) || newLevel(branchId, c.itemId, 0, next.items.find(i => i.id === c.itemId)?.unitCost || 0);
         const res = adjustToCount(level, { countedQty: c.countedQty, at: now });
         upsertLevel(next, res.level);
         if (res.varianceQty !== 0) {
@@ -797,6 +935,7 @@ export function closeShift(state, { sessionId, countedCash = 0, by = 'cashier', 
     session.closedAt = new Date().toISOString();
     session.countedCash = counted;
     session.expectedCash = totals.expectedCash;
+    session.salesCount = totals.count;
     session.variance = variance;
     session.totals = totals;
     session.notes = notes;

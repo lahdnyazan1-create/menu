@@ -46,7 +46,7 @@ test('service: تسجيل الدخول بكلمة مرور خاطئة يُرفض
 });
 
 test('service: كتابة ذرّية + idempotency', async () => {
-    const t = await bootTenant();
+    const t = await bootTenant({ serviceOptions: { allowLegacyFinancialWrites: true } });
     try {
         const first = await t.call('POST', '/api/commit', { idempotencyKey: 'k-1', ops: ops('sales', 's1', { number: 'INV-1', total: 2800 }) });
         assert.equal(first.status, 200);
@@ -75,7 +75,7 @@ test('service: تعارض النسخة يُرفض والبيانات الصحي�
 });
 
 test('service: السجلات المالية لا تتكرر ولا تُعدّل', async () => {
-    const t = await bootTenant();
+    const t = await bootTenant({ serviceOptions: { allowLegacyFinancialWrites: true } });
     try {
         await t.call('POST', '/api/commit', { idempotencyKey: 'sale-a', ops: ops('sales', 's1', { total: 1000 }, { appendOnly: true }) });
         const dup = await t.call('POST', '/api/commit', { idempotencyKey: 'sale-b', ops: ops('sales', 's1', { total: 1000 }, { appendOnly: true }) });
@@ -88,7 +88,7 @@ test('service: السجلات المالية لا تتكرر ولا تُعدّل
 });
 
 test('service: صلاحيات المستخدم تُفرض على السيرفر (كاشير لا يعدّل القائمة)', async () => {
-    const t = await bootTenant();
+    const t = await bootTenant({ serviceOptions: { allowLegacyFinancialWrites: true } });
     try {
         const created = await t.call('POST', '/api/users', {
             email: 'cashier@example.com', name: 'كاشير', role: 'cashier', password: 'cashier-pass-123'
@@ -120,7 +120,7 @@ test('service: صلاحيات المستخدم تُفرض على السيرفر 
 
 test('service: الميزة غير المشمولة تُرفض على السيرفر حتى لو أرسلها العميل', async () => {
     const config = tenantConfig({ tenantId: 'test-restaurant', features: { inventory: false } });
-    const t = await bootTenant({ config });
+    const t = await bootTenant({ config, serviceOptions: { allowLegacyFinancialWrites: true } });
     try {
         const sale = await t.call('POST', '/api/commit', { idempotencyKey: 'x1', ops: ops('sales', 's1', { total: 10 }) });
         assert.equal(sale.status, 200);
@@ -143,7 +143,7 @@ test('service: الترخيص المنتهي يوقف الكتابة ويسمح 
             graceDays: 0
         }
     });
-    const t = await bootTenant({ config });
+    const t = await bootTenant({ config, serviceOptions: { allowLegacyFinancialWrites: true } });
     try {
         const write = await t.call('POST', '/api/commit', { idempotencyKey: 'e1', ops: ops('sales', 's1', { total: 10 }) });
         assert.equal(write.status, 403);
@@ -236,7 +236,7 @@ test('service: النسخ الاحتياطي والتحقق والبصمة وا�
         assert.equal(backup.status, 200);
         assert.equal(backup.body.backup.integrity, 'ok');
         assert.match(backup.body.backup.checksum, /^[a-f0-9]{64}$/);
-        assert.equal(backup.body.backup.schemaVersion, 2);
+        assert.equal(backup.body.backup.schemaVersion, 3);
 
         const listed = await t.call('GET', '/api/backups');
         assert.equal(listed.status, 200);

@@ -8,6 +8,8 @@
 //  * الحالة المحلية في الذاكرة نسخة عرض فقط، وتُعاد من السيرفر.
 // ============================================================
 
+import { validateImport, applyImportOps, buildExport } from '../domain/import-schema.js';
+
 const STATE_STORES = {
     branches: 'branches',
     members: 'members',
@@ -245,6 +247,276 @@ export function createServiceStore({
         retryDead: () => engine.retryDead(),
         syncNow: () => flush(),
 
+        /** بيع خادمي: يرسل نية العميل فقط ثم يعيد تحميل الحالة المثبتة */
+        async commitSale(draft = {}) {
+            if (!transport?.request) throw new Error('البيع الخادمي يتطلب خدمة مطعم محلية');
+            const idempotencyKey = draft.idempotencyKey
+                || globalThis.crypto?.randomUUID?.()
+                || `sale-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const payload = {
+                idempotencyKey,
+                branchId: draft.branchId,
+                channel: draft.channel,
+                lines: (draft.lines || []).map(line => ({
+                    productId: line.productId,
+                    qty: line.qty,
+                    size: line.size || null,
+                    extras: (line.modifiers || []).map(modifier => modifier.name).filter(Boolean)
+                })),
+                payments: (draft.payments || []).map(payment => ({ method: payment.method, amount: payment.amount })),
+                orderDiscountMinor: draft.orderDiscountMinor || 0,
+                orderDiscountPct: draft.orderDiscountPct || 0,
+                couponCode: draft.couponCode || null,
+                customerPhone: draft.customerPhone || null,
+                customerName: draft.customerName || null,
+                notes: draft.notes || '',
+                table: draft.table || null,
+                allowCredit: draft.allowCredit === true
+            };
+            const result = await transport.request('POST', '/api/v1/sales', payload);
+            await reloadState();
+            return result;
+        },
+
+        // ---------------- المحاسبة والضريبة الخادمية (M1.7/M1.8) ----------------
+        async journals({ branchId = null, from = null, to = null, limit = 50, cursor = 0 } = {}) {
+            if (!transport?.request) throw new Error('القيود تتطلب خدمة مطعم محلية');
+            const params = new URLSearchParams({ limit: String(limit), cursor: String(cursor) });
+            if (branchId) params.set('branchId', branchId);
+            if (from) params.set('from', from);
+            if (to) params.set('to', to);
+            return transport.request('GET', `/api/v1/journals?${params.toString()}`);
+        },
+
+        async addJournal({ date, memo = '', lines = [], branchId = null } = {}) {
+            if (!transport?.request) throw new Error('ترحيل القيد يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `journal-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/journals', {
+                idempotencyKey, date, memo, lines, branchId
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async trialBalance(branchId = null) {
+            if (!transport?.request) throw new Error('ميزان المراجعة يتطلب خدمة مطعم محلية');
+            const params = branchId ? `?branchId=${encodeURIComponent(branchId)}` : '';
+            return transport.request('GET', `/api/v1/accounting/trial-balance${params}`);
+        },
+
+        async vatSummary({ from = null, to = null, branchId = null } = {}) {
+            if (!transport?.request) throw new Error('ملخص الضريبة يتطلب خدمة مطعم محلية');
+            const params = new URLSearchParams();
+            if (from) params.set('from', from);
+            if (to) params.set('to', to);
+            if (branchId) params.set('branchId', branchId);
+            return transport.request('GET', `/api/v1/vat/summary${params.toString() ? `?${params}` : ''}`);
+        },
+
+        async settleVat({ from, to, branchId = null } = {}) {
+            if (!transport?.request) throw new Error('إقفال الضريبة يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `vat-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/vat/settlements', {
+                idempotencyKey, from, to, branchId
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async fiscalPeriods() {
+            if (!transport?.request) throw new Error('الفترات المالية تتطلب خدمة مطعم محلية');
+            return transport.request('GET', '/api/v1/fiscal-periods');
+        },
+
+        async reopenFiscalPeriod(periodId) {
+            if (!transport?.request) throw new Error('إعادة فتح الفترة تتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', `/api/v1/fiscal-periods/${encodeURIComponent(periodId)}/reopen`, {});
+            await reloadState({ full: true });
+            return result;
+        },
+
+        // ---------------- الوصفات الخادمية (M1.6) ----------------
+        async recipes(branchId = null) {
+            if (!transport?.request) throw new Error('الوصفات تتطلب خدمة مطعم محلية');
+            const params = branchId ? `?branchId=${encodeURIComponent(branchId)}` : '';
+            return transport.request('GET', `/api/v1/recipes${params}`);
+        },
+
+        async saveRecipe(productId, draft = {}) {
+            if (!transport?.request) throw new Error('حفظ الوصفة يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `recipe-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('PUT', `/api/v1/recipes/${encodeURIComponent(productId)}`, {
+                idempotencyKey,
+                lines: draft.lines || [],
+                yieldQty: draft.yieldQty,
+                packagingItemId: draft.packagingItemId,
+                packagingQty: draft.packagingQty,
+                laborMinutes: draft.laborMinutes,
+                laborRatePerHour: draft.laborRatePerHour,
+                overheadPct: draft.overheadPct,
+                targetMarginPct: draft.targetMarginPct,
+                branchId: draft.branchId || null
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        // ---------------- المشتريات الخادمية (M1.5) ----------------
+        async purchaseOrders({ branchId = null, status = null, supplierId = null, limit = 50, cursor = 0 } = {}) {
+            if (!transport?.request) throw new Error('أوامر الشراء تتطلب خدمة مطعم محلية');
+            const params = new URLSearchParams({ limit: String(limit), cursor: String(cursor) });
+            if (branchId) params.set('branchId', branchId);
+            if (status) params.set('status', status);
+            if (supplierId) params.set('supplierId', supplierId);
+            return transport.request('GET', `/api/v1/purchase-orders?${params.toString()}`);
+        },
+
+        async createPurchaseOrder(draft = {}) {
+            if (!transport?.request) throw new Error('إنشاء أمر الشراء يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `po-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/purchase-orders', { idempotencyKey, ...draft });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async sendPurchaseOrder(poId) {
+            if (!transport?.request) throw new Error('إرسال أمر الشراء يتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', `/api/v1/purchase-orders/${encodeURIComponent(poId)}/send`, {});
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async receivePurchaseOrder(poId, { receivedLines = null, paid = 0, paymentMethod = 'cash', invoiceNo = '' } = {}) {
+            if (!transport?.request) throw new Error('استلام أمر الشراء يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `po-receive-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/purchase-orders/${encodeURIComponent(poId)}/receive`, {
+                idempotencyKey, receivedLines, paid, paymentMethod, invoiceNo
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        // ---------------- المخزون الخادمي (M1.4) ----------------
+        async inventoryBalances(branchId = null, { lowOnly = false } = {}) {
+            if (!transport?.request) throw new Error('أرصدة المخزون تتطلب خدمة مطعم محلية');
+            const params = new URLSearchParams();
+            if (branchId) params.set('branchId', branchId);
+            if (lowOnly) params.set('low', '1');
+            return transport.request('GET', `/api/v1/inventory/balances${params.toString() ? `?${params}` : ''}`);
+        },
+
+        async inventoryMovements({ branchId = null, itemId = null, limit = 100, cursor = 0 } = {}) {
+            if (!transport?.request) throw new Error('حركات المخزون تتطلب خدمة مطعم محلية');
+            const params = new URLSearchParams({ limit: String(limit), cursor: String(cursor) });
+            if (branchId) params.set('branchId', branchId);
+            if (itemId) params.set('itemId', itemId);
+            return transport.request('GET', `/api/v1/inventory/movements?${params.toString()}`);
+        },
+
+        async addInventoryItem(itemDraft = {}, { branchId = null, openingQty = 0 } = {}) {
+            if (!transport?.request) throw new Error('إضافة المواد تتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `item-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/inventory/items', {
+                idempotencyKey, ...itemDraft, branchId, openingQty
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async quickReceive({ itemId, qty, unitCost, supplierId = null, branchId, invoiceNo = '' } = {}) {
+            if (!transport?.request) throw new Error('الاستلام يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `receive-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/inventory/receipts', {
+                idempotencyKey, branchId, supplierId, invoiceNo,
+                lines: [{ itemId, qty, unitCost }],
+                paid: Math.round((Number(qty) || 0) * (Number(unitCost) || 0)),
+                paymentMethod: 'cash'
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async recordWaste({ itemId, qty, reason = '', branchId } = {}) {
+            if (!transport?.request) throw new Error('تسجيل التالف يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `waste-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/inventory/waste', {
+                idempotencyKey, branchId, itemId, qty, reason
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async stockCount(rows = [], branchId = null) {
+            if (!transport?.request) throw new Error('الجرد يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `count-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/inventory/count', {
+                idempotencyKey, branchId, counts: rows
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async transferStock({ fromBranchId, toBranchId, lines = [], note = '' } = {}) {
+            if (!transport?.request) throw new Error('تحويل المخزون يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `transfer-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/inventory/transfers', {
+                idempotencyKey, fromBranchId, toBranchId, lines, note
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        /** وردية خادمية: السيرفر يفتح/يقفل ويحسب الفرق ويقيّد */
+        async openShift(branchId, openingFloat = 0) {
+            if (!transport?.request) throw new Error('فتح الوردية يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `shift-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/shifts', {
+                idempotencyKey, branchId, openingFloat
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async closeShift(sessionId, countedCash, notes = '') {
+            if (!transport?.request) throw new Error('إقفال الوردية يتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', `/api/v1/shifts/${encodeURIComponent(sessionId)}/close`, {
+                countedCash, notes
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async zReport(sessionId) {
+            if (!transport?.request) throw new Error('تقرير Z يتطلب خدمة مطعم محلية');
+            return transport.request('GET', `/api/v1/shifts/${encodeURIComponent(sessionId)}/z-report`);
+        },
+
+        /** استرداد خادمي: المبلغ والقيود وعكس المخزون كلها على السيرفر */
+        async refundSale(saleId, amount, reason) {
+            if (!transport?.request) throw new Error('الاسترداد الخادمي يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `refund-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/refunds', {
+                idempotencyKey,
+                saleId,
+                amount: amount == null ? null : Number(amount),
+                reason: String(reason || '').slice(0, 200)
+            });
+            await reloadState();
+            return result;
+        },
+
         /** نسخة SQLite حقيقية من الخدمة المحلية (لا تُستبدل بتصدير JSON) */
         async backup() {
             if (!transport?.backup) throw new Error('النسخ الاحتياطي يتطلب خدمة مطعم محلية');
@@ -271,14 +543,29 @@ export function createServiceStore({
         },
 
         exportJson() {
-            return JSON.stringify(state, null, 2);
+            return JSON.stringify(buildExport(state), null, 2);
         },
 
-        /** استيراد ملف: يمر كعمليات مدقّقة على السيرفر، لا كتابة مباشرة */
+        async previewImport(json) {
+            if (!transport?.request) throw new Error('معاينة الاستيراد تتطلب خدمة مطعم محلية');
+            return transport.request('POST', '/api/import/preview', { json }, { allowStatus: [422] });
+        },
+
+        async applyImport(json, backupName) {
+            if (!transport?.request) throw new Error('تطبيق الاستيراد يتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', '/api/import/apply', { json, backupName });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        /** استيراد محلي/قديم: يمر بالتحقق نفسه، والسيرفر يبقى السلطة عند التطبيق */
         importJson(json) {
-            const parsed = typeof json === 'string' ? JSON.parse(json) : json;
-            if (!parsed || !Array.isArray(parsed.products)) throw new Error('ملف غير صالح');
-            store.replaceState({ ...parsed, meta: { ...(parsed.meta || {}), importedAt: new Date().toISOString() } });
+            const report = validateImport(json, { currentState: state });
+            if (!report.ok) {
+                const first = report.errors[0];
+                throw new Error(first ? `${first.path}: ${first.message}` : 'ملف استيراد غير صالح');
+            }
+            store.replaceState(applyImportOps(state, report.ops));
             return state;
         },
 

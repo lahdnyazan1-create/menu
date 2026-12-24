@@ -387,18 +387,18 @@ function renderTab(ctx, { tab, state, sub, plan, isLocal = false }) {
                 text: 'نسخة SQLite الكاملة تُنشأ من خدمة المطعم المحلية. في الوضع السحابي استخدم تصدير JSON أدناه، وهو ليس نسخة قاعدة بيانات كاملة.'
             })}
             ${panel({
-                title: 'تصدير واستيراد JSON',
-                subtitle: 'نقل بيانات تشغيلية — ليس نسخة SQLite كاملة',
+                title: 'بيانات JSON الأساسية (استيراد/تصدير)',
+                subtitle: 'نقل بيانات الأصناف والوصفات والعملاء فقط — ليس نسخة SQLite كاملة',
                 body: `<div class="row between">
-                    <div><b>تصدير JSON</b><p class="notice">ملف يضم الحالة التشغيلية المعروضة فقط. لا يحتوي سجل الأجهزة أو العمليات أو إعدادات الخدمة، ولا يصلح بديلاً عن نسخة SQLite.</p></div>
+                    <div><b>تصدير بيانات JSON</b><p class="notice">ملف إصدار 2 يضم البيانات الأساسية فقط (فروع/تصنيفات/أصناف/مواد/وصفات/موردون/عملاء/كوبونات/سائقون). لا يضم المبيعات أو القيود أو الترخيص أو الأجهزة، ولا يصلح بديلاً عن نسخة SQLite.</p></div>
                     <button class="btn ghost" data-act="export-data"><i class="fa-solid fa-download"></i> تصدير JSON</button>
                 </div>
                 <div class="divider"></div>
                 <div class="row between">
-                    <div><b>استيراد JSON</b><p class="notice">يمر كعمليات مدقّقة على السيرفر. لا يستبدل قاعدة البيانات ولا يعيد الأجهزة أو الجلسات.</p></div>
+                    <div><b>استيراد بيانات JSON</b><p class="notice">معاينة صارمة ← نسخة SQLite موثقة ← تطبيق ذرّي. لا يستبدل قاعدة البيانات ولا يعيد الأجهزة أو الجلسات.</p></div>
                     <div>
                         <input type="file" id="importFile" accept="application/json" class="hidden">
-                        <button class="btn ghost" data-act="import-data"><i class="fa-solid fa-upload"></i> اختيار ملف</button>
+                        <button class="btn ghost" data-act="import-data"><i class="fa-solid fa-upload"></i> اختيار ملف JSON</button>
                     </div>
                 </div>
 `

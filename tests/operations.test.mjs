@@ -182,6 +182,99 @@ test('operations: استرداد فاتورة يعيد المخزون ويعكس
     assert.equal(pl.cogs, 0);
 });
 
+test('operations: استردادات جزئية متعددة — ضريبة وبقشيش ومخزون حسب الأصناف الفعلية', () => {
+    const state = makeState();
+    const { state: sold, sale } = commitSale(state, cartDraft());
+    assert.equal(sale.total, 4400);
+    assert.equal(getLevel(sold, 'br1', 'chicken').qty, 9.6);
+
+    const first = refundSaleCompletely(sold, sale.id, {
+        amount: 1000,
+        items: [{ productId: 'p1', qty: 1 }],
+        reason: 'إرجاع قطعة',
+        token: 'refund-token-1',
+        fingerprint: 'fp-1'
+    });
+    assert.equal(first.sale.status, 'partial_refund');
+    assert.equal(first.sale.refundedTotal, 1000);
+    assert.equal(first.sale.items[0].refundedQty, 1);
+    assert.equal(getLevel(first.state, 'br1', 'chicken').qty, 9.8);
+    assert.equal(getLevel(first.state, 'br1', 'bread').qty, 19);
+    assert.equal(getLevel(first.state, 'br1', 'box').qty, 49);
+    assert.equal(first.refund.amount, 1000);
+    assert.equal(first.refund.items[0].qty, 1);
+    expectBalanced(first.state, 'استرداد جزئي أول');
+
+    const second = refundSaleCompletely(first.state, sale.id, {
+        amount: 3400,
+        items: [{ productId: 'p1', qty: 1 }],
+        reason: 'إرجاع الباقي',
+        token: 'refund-token-2',
+        fingerprint: 'fp-2'
+    });
+    assert.equal(second.sale.status, 'refunded');
+    assert.equal(second.sale.refundedTotal, 4400);
+    assert.equal(second.sale.refunds.length, 2);
+    assert.equal(second.sale.refunds.reduce((sum, refund) => sum + refund.taxBack, 0), 400);
+    assert.equal(getLevel(second.state, 'br1', 'chicken').qty, 10);
+    assert.equal(getLevel(second.state, 'br1', 'bread').qty, 20);
+    assert.equal(getLevel(second.state, 'br1', 'box').qty, 50);
+    expectBalanced(second.state, 'استرداد كامل بعد جزئي');
+    const pl = incomeStatement(second.state.journals, second.state.accounts, {});
+    assert.equal(pl.revenue, 0);
+    assert.equal(pl.cogs, 0);
+
+    assert.throws(
+        () => refundSaleCompletely(second.state, sale.id, { amount: 1 }),
+        /مستردة بالكامل/
+    );
+});
+
+test('operations: استرداد جزئي بلا أصناف لا يعيد مخزوناً، والكميات الزائدة تُرفض', () => {
+    const state = makeState();
+    const { state: sold, sale } = commitSale(state, cartDraft());
+    const partial = refundSaleCompletely(sold, sale.id, { amount: 500, reason: 'خصم نقدي' });
+    assert.equal(getLevel(partial.state, 'br1', 'chicken').qty, 9.6);
+    assert.equal(partial.refund.items.length, 0);
+    assert.equal(partial.sale.status, 'partial_refund');
+    expectBalanced(partial.state, 'استرداد نقدي بلا إرجاع');
+
+    assert.throws(
+        () => refundSaleCompletely(sold, sale.id, {
+            amount: 500,
+            items: [{ productId: 'p1', qty: 3 }]
+        }),
+        /تتجاوز الكمية المتبقية/
+    );
+    assert.throws(
+        () => refundSaleCompletely(sold, sale.id, { amount: 5000 }),
+        /تتجاوز المتبقي/
+    );
+});
+
+test('operations: استرداد جزئي مع بقشيش وولاء — لا يُعكس أكثر من الأصل', () => {
+    const state = makeState();
+    const { state: sold, sale } = commitSale(state, cartDraft({ tip: 300 }));
+    assert.equal(sale.tip, 300);
+    const pointsAfterSale = sold.customers[0].points;
+    assert.ok(pointsAfterSale > 0);
+
+    const firstAmount = 1000;
+    const first = refundSaleCompletely(sold, sale.id, { amount: firstAmount, reason: 'جزئي', items: [{ productId: 'p1', qty: 1 }] });
+    assert.equal(first.refund.tipBack, Math.round(300 * firstAmount / sale.total));
+    assert.ok(first.journal.lines.some(line => line.account === ACCOUNTS.DRIVER_COMMISSION_PAYABLE && line.debit === first.refund.tipBack));
+    expectBalanced(first.state, 'استرداد جزئي مع بقشيش');
+
+    const remaining = sale.total - firstAmount;
+    const second = refundSaleCompletely(first.state, sale.id, { amount: remaining, reason: 'الباقي', items: [{ productId: 'p1', qty: 1 }] });
+    const totalTipBack = second.sale.refunds.reduce((sum, refund) => sum + refund.tipBack, 0);
+    assert.equal(totalTipBack, 300, 'مجموع عكس البقشيش لا يتجاوز الأصل');
+    assert.equal(second.sale.refunds.reduce((sum, refund) => sum + refund.taxBack, 0), sale.taxTotal);
+    assert.equal(second.state.customers[0].points, 0);
+    assert.equal(second.state.customers[0].totalSpend, 0);
+    expectBalanced(second.state, 'استرداد كامل بعد جزئي مع بقشيش');
+});
+
 test('operations: دورة الشراء — أمر شراء، استلام جزئي، متوسط تكلفة', () => {
     let state = makeState();
     state.suppliers = [{ id: 's1', name: 'مورد الدجاج', active: true }];

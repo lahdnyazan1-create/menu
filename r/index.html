@@ -785,8 +785,10 @@
 
 <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-app.js";
-    import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, getDoc, onSnapshot, addDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-firestore.js";
+    import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-firestore.js";
     import { firebaseConfig } from "../js/firebase-config.js";
+    const PUBLIC_ORDER_URL = window.LAMSA_PUBLIC_ORDER_URL
+        || `https://europe-west1-${firebaseConfig.projectId}.cloudfunctions.net/publicOrder`;
     import { loadDesign } from "../js/templates/template-loader.js";
     import { readBranding } from "../js/branding/branding-service.js";
     import { DESIGN_DEFAULTS, LAYOUT_STYLE_KEYS } from "../js/templates/template-schema.js";
@@ -1095,9 +1097,13 @@
         try {
             const raw = JSON.parse(localStorage.getItem(CART_KEY) || '[]');
             if (Array.isArray(raw)) {
-                cart = raw.filter(i => i && i.name && i.qty > 0).map(i => ({
-                    name: String(i.name).slice(0, 180),
+                // السلال القديمة بلا productId لا يمكن تسعيرها على السيرفر
+                cart = raw.filter(i => i && i.productId && i.qty > 0).map(i => ({
+                    productId: String(i.productId).slice(0, 120),
+                    name: String(i.name || '').slice(0, 180),
                     qty: Math.min(99, Number(i.qty) || 1),
+                    size: i.size ? String(i.size).slice(0, 40) : null,
+                    extras: Array.isArray(i.extras) ? i.extras.map(x => String(x).slice(0, 60)).slice(0, 12) : [],
                     total: Number(i.total) || 0
                 }));
             }
@@ -1161,7 +1167,12 @@
 
     async function boot() {
         try {
-            const snap = await getDoc(doc(db, "tenants", slug));
+            // وثيقة عامة صريحة الحقول؛ السقوط للوثيقة الأم للتوافق مع المطاعم
+            // التي لم تُنشأ لها وثيقة عامة بعد (قبل نشر قواعد الأمان الجديدة).
+            let snap = await getDoc(doc(db, "tenants", slug, "public", "profile"));
+            if (!snap.exists()) {
+                snap = await getDoc(doc(db, "tenants", slug));
+            }
             if (!snap.exists()) {
                 showState('🔍', 'المطعم غير موجود', `لم يتم العثور على مطعم بالرابط «${slug}» — تأكد من صحة الرابط أو تواصل مع المطعم.`);
                 return;
@@ -1497,7 +1508,14 @@
             finalItemName += ` (+${ex.name})`;
         });
 
-        cart.push({ name: finalItemName, qty: currentQty, total: basePrice * currentQty });
+        cart.push({
+            productId: currentP.id,
+            name: finalItemName,
+            qty: currentQty,
+            size: currentP.hasSizes ? selectedSize : null,
+            extras: selectedExtras().map(ex => ex.name),
+            total: basePrice * currentQty
+        });
         window.updateCartUI();
         window.closeModals();
     };
@@ -1558,34 +1576,63 @@
         const wa = waDigits(tenant.whatsapp);
         if (!name || !loc) return alert("لطفاً، يرجى ملء حقول الاسم وتحديد الطاولة أو الموقع لتسجيل طلبك.");
         if (!cart.length) return alert("السلة فارغة.");
-        if (!wa) return alert("هذا المطعم لم يضبط رقم واتساب بعد — تواصل مع الموظفين مباشرة.");
-
-        const total = cart.reduce((s, i) => s + i.total, 0);
-        const orderPayload = {
-            customerName: name.slice(0, 80),
-            location: loc.slice(0, 200),
-            orderType: String(orderType).slice(0, 40),
-            items: cart.slice(0, 40).map(it => ({
-                name: String(it.name).slice(0, 180),
-                qty: Number(it.qty) || 1,
-                total: Number(it.total) || 0
-            })),
-            total,
-            status: 'new',
-            source: 'whatsapp',
-            createdAt: serverTimestamp()
-        };
-        try {
-            await addDoc(collection(db, "tenants", slug, "orders"), orderPayload);
-        } catch (err) {
-            console.warn('order save failed', err);
+        if (cart.some(item => !item.productId)) {
+            return alert("تم تحديث طريقة الطلب. يرجى إعادة إضافة الأصناف إلى السلة.");
         }
 
-        let msg = `طلب جديد - ${tenant.name}\n\nالزبون: ${name}\nالموقع/الطاولة: ${loc}\nنوع الطلب: ${orderType}\n\nتفاصيل الطلب:\n`;
-        cart.forEach((it, i) => msg += `${i + 1}. ${it.name} (عدد ${it.qty}) -> ${it.total} ${cur}\n`);
+        const items = cart.slice(0, 40).map(item => ({
+            productId: item.productId,
+            qty: Number(item.qty) || 1,
+            size: item.size || null,
+            extras: Array.isArray(item.extras) ? item.extras : []
+        }));
+        const orderKeyStorage = `lamsa-order-key-${slug}`;
+        let idempotencyKey = null;
+        try { idempotencyKey = localStorage.getItem(orderKeyStorage); } catch (_) {}
+        if (!idempotencyKey) {
+            idempotencyKey = (globalThis.crypto?.randomUUID?.()
+                || `ord-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+            try { localStorage.setItem(orderKeyStorage, idempotencyKey); } catch (_) {}
+        }
+
+        // الطلب يُسجَّل أولاً في السحابة بأسعار محسوبة هناك.
+        // عند تعذر ذلك نكمل عبر واتساب دون كتابة أي سجل غير موثوق.
+        let serverOrder = null;
+        try {
+            const response = await fetch(`${PUBLIC_ORDER_URL}?slug=${encodeURIComponent(slug)}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    slug,
+                    idempotencyKey,
+                    order: {
+                        customerName: name,
+                        location: loc,
+                        orderType,
+                        items,
+                        total: cart.reduce((sum, item) => sum + (Number(item.total) || 0), 0)
+                    }
+                })
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) {
+                throw new Error(payload.message || 'تعذر تسجيل الطلب');
+            }
+            serverOrder = payload;
+            try { localStorage.removeItem(orderKeyStorage); } catch (_) {}
+        } catch (err) {
+            console.warn('public order intake failed', err);
+            alert('تعذر تسجيل الطلب في النظام حالياً. سنكمل إرساله عبر واتساب، ويرجى تأكيده مع المطعم.');
+        }
+
+        const total = serverOrder ? serverOrder.total : cart.reduce((sum, item) => sum + (Number(item.total) || 0), 0);
+        let msg = `طلب جديد - ${tenant.name}\n\nالزبون: ${name}\nالموقع/الطاولة: ${loc}\nنوع الطلب: ${orderType}\n`;
+        if (serverOrder?.orderNumber) msg += `رقم الطلب: ${serverOrder.orderNumber}\n`;
+        msg += `\nتفاصيل الطلب:\n`;
+        cart.forEach((item, i) => msg += `${i + 1}. ${item.name} (عدد ${item.qty}) -> ${item.total} ${cur}\n`);
         msg += `\nإجمالي الحساب: ${total} ${cur}`;
 
-        window.open(`https://wa.me/${wa}?text=${encodeURIComponent(msg)}`, '_blank');
+        if (wa) window.open(`https://wa.me/${wa}?text=${encodeURIComponent(msg)}`, '_blank');
         cart = [];
         persistCart();
         window.updateCartUI();

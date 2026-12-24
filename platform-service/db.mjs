@@ -9,8 +9,11 @@ import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
 import { mkdirSync, existsSync, readdirSync, statSync, copyFileSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { runMigrations } from './migrations/index.mjs';
+import { encryptBackup, decryptBackup, isEncryptedBackup } from './backup-crypto.mjs';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
+export const STATE_MAX_PAGE = 1000;
 const APPEND_ONLY_STORES = new Set(['sales', 'journals', 'stockMoves', 'payments', 'refunds', 'auditLog', 'deliveries', 'purchaseOrders']);
 const SAFE_ID = /^[a-zA-Z0-9:_\-.]{1,120}$/;
 
@@ -109,7 +112,18 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
             revoked_reason TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_devices_status ON devices(status);
+        CREATE TABLE IF NOT EXISTS rate_limits (
+            bucket TEXT PRIMARY KEY,
+            scope TEXT NOT NULL,
+            window_start INTEGER NOT NULL,
+            count INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start);
     `);
+    // ترحيلات البنية: فهارس قراءة من docs مع Triggers تحفظ التطابق (M1.11)
+    runMigrations(db);
+
 
     // ترقية مخطط آمنة: عمود إصدار الجلسة (لإبطال الجلسات عند تغيير كلمة المرور)
     const userColumns = db.prepare('PRAGMA table_info(users)').all().map(column => column.name);
@@ -133,6 +147,8 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
     if (!has('seq')) metaSet.run('seq', '0');
     if (!has('device_key_hash') && deviceKey) metaSet.run('device_key_hash', hashKey(deviceKey));
     if (!has('created_at')) metaSet.run('created_at', new Date().toISOString());
+    // هوية تركيب ثابتة داخل SQLite (لا تُشتق من الجهاز ولا تُرسل للعميل).
+    if (!has('installation_id')) metaSet.run('installation_id', crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex'));
 
     let deviceKeyPlain = null;
     if (!has('device_key_hash')) {
@@ -287,7 +303,7 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         if (requested != null && (!Number.isFinite(requested) || requested < 1)) {
             throw badRequest('حد الصفحة غير صالح');
         }
-        const pageSize = requested == null ? null : Math.min(requested, 5000);
+        const pageSize = requested == null ? null : Math.min(requested, STATE_MAX_PAGE);
         const rows = pageSize == null
             ? db.prepare('SELECT store, id, data, version, seq, deleted, updated_at FROM docs WHERE seq > ? ORDER BY seq ASC').all(from)
             : db.prepare('SELECT store, id, data, version, seq, deleted, updated_at FROM docs WHERE seq > ? ORDER BY seq ASC LIMIT ?').all(from, pageSize + 1);
@@ -303,8 +319,70 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
             updatedAt: row.updated_at
         }));
         const lastSeq = docs.length ? Number(docs[docs.length - 1].seq) : maxSeq;
-        const cursor = pageSize == null ? maxSeq : (Number.isFinite(lastSeq) ? lastSeq : maxSeq);
-        return { tenantId: tenant, cursor, docs, hasMore, nextCursor: hasMore ? cursor : null };
+        // لا يتراجع المؤشر أبداً حتى لو طلب العميل since أكبر من آخر seq.
+        const cursor = Math.max(from, pageSize == null ? maxSeq : (Number.isFinite(lastSeq) ? lastSeq : maxSeq));
+        return {
+            tenantId: tenant, cursor, docs, hasMore,
+            pageSize: pageSize ?? null,
+            nextCursor: hasMore ? cursor : null
+        };
+    }
+
+
+    /**
+     * عدّاد محاولات دائم ومحدود (SQLite). المفتاح مُهشّر ولا يُخزَّن
+     * بريد/عنوان IP خام. العدّاد يبقى بعد إعادة تشغيل الخدمة.
+     */
+    function hitRateLimit({ scope, identifier, windowMs, max, now = Date.now(), increment = true, maxKeys = 5000 } = {}) {
+        const window = Math.max(1, Number(windowMs) || 0);
+        const limit = Math.max(1, Math.floor(Number(max) || 0));
+        if (!scope) throw badRequest('نطاق حد المحاولات مطلوب');
+        const bucket = hashKey(`${scope}\n${String(identifier ?? '')}`);
+        const at = Number(now);
+
+        const prune = () => {
+            db.prepare('DELETE FROM rate_limits WHERE window_start < ?').run(at - Math.max(window * 2, 60 * 60 * 1000));
+            const total = Number(db.prepare('SELECT COUNT(*) AS n FROM rate_limits').get().n);
+            if (total > maxKeys) {
+                db.prepare(`DELETE FROM rate_limits WHERE bucket IN (
+                    SELECT bucket FROM rate_limits ORDER BY updated_at ASC LIMIT ?
+                )`).run(total - maxKeys);
+            }
+        };
+        if (increment) prune();
+
+        const row = db.prepare('SELECT window_start, count FROM rate_limits WHERE bucket = ?').get(bucket);
+        const sameWindow = row && at >= Number(row.window_start) && at - Number(row.window_start) < window;
+        const count = sameWindow ? Number(row.count) : 0;
+        const allowed = count < limit;
+        const nextCount = increment && allowed ? count + 1 : count;
+        const windowStart = sameWindow ? Number(row.window_start) : at;
+
+        if (increment && allowed) {
+            db.prepare(`INSERT INTO rate_limits(bucket, scope, window_start, count, updated_at)
+                VALUES(?, ?, ?, ?, ?)
+                ON CONFLICT(bucket) DO UPDATE SET
+                    scope = excluded.scope,
+                    window_start = excluded.window_start,
+                    count = excluded.count,
+                    updated_at = excluded.updated_at`)
+                .run(bucket, String(scope), windowStart, nextCount, at);
+            prune();
+        }
+        return {
+            allowed,
+            count: nextCount,
+            remaining: Math.max(0, limit - nextCount),
+            retryAfterMs: allowed ? 0 : Math.max(0, windowStart + window - at)
+        };
+    }
+
+    function resetRateLimit({ scope, identifier } = {}) {
+        db.prepare('DELETE FROM rate_limits WHERE bucket = ?').run(hashKey(`${scope}\n${String(identifier ?? '')}`));
+    }
+
+    function countRateLimits() {
+        return Number(db.prepare('SELECT COUNT(*) AS n FROM rate_limits').get().n);
     }
 
     function getDoc(store, id) {
@@ -317,7 +395,7 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
      * تطبيق دفعة عمليات في معاملة واحدة.
      * السلوك: ذرّي — أي تعارض/خطأ يلغي الدفعة كاملة (لا أنصاف فواتير).
      */
-    function applyCommit({ idempotencyKey, actor = 'device', ops = [], atomic = true } = {}) {
+    function applyCommit({ idempotencyKey, actor = 'device', ops = [], atomic = true, overwriteStores = [] } = {}) {
         if (!idempotencyKey) throw badRequest('مفتاح idempotency مطلوب');
         if (!Array.isArray(ops) || !ops.length) throw badRequest('لا توجد عمليات');
         if (ops.length > 2000) throw badRequest('حجم الدفعة كبير');
@@ -350,8 +428,10 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
 
         db.exec('BEGIN IMMEDIATE');
         try {
+            const overwrite = new Set(overwriteStores);
             for (const op of ops) {
-                const appendOnly = op.appendOnly === true || APPEND_ONLY_STORES.has(op.store);
+                const appendOnly = !overwrite.has(op.store)
+                    && (op.appendOnly === true || APPEND_ONLY_STORES.has(op.store));
                 const current = db.prepare('SELECT version, deleted, data FROM docs WHERE store = ? AND id = ?').get(op.store, op.id);
 
                 if (appendOnly && current && !current.deleted) {
@@ -422,21 +502,32 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         }
     }
 
-    function pendingOps({ limit = 200 } = {}) {
-        const rows = db.prepare(`SELECT key, type, store, id, payload, base_version, append_only, created_at
+    function pendingOps({ limit = 200, cursor = 0, includePayload = false } = {}) {
+        const size = Math.max(1, Math.min(1000, Number(limit) || 200));
+        const after = Math.max(0, Number(cursor) || 0);
+        // الصفحات تُرتّب بـ rowid الثابت: لا تكرار ولا فقدان عند إضافة عمليات جديدة.
+        const rows = db.prepare(`SELECT rowid AS seq, key, type, store, id, payload, base_version, append_only, created_at
             FROM ops_log WHERE pushed = 0 AND key NOT LIKE '%:commit'
-              AND store NOT IN ('_commit')
-            ORDER BY applied_at ASC LIMIT ?`).all(Math.max(1, Math.min(1000, Number(limit) || 200)));
-        return rows.map(row => ({
-            key: row.key,
-            type: row.type,
-            store: row.store,
-            id: row.id,
-            payload: row.payload ? JSON.parse(row.payload) : null,
-            baseVersion: row.base_version,
-            appendOnly: !!row.append_only,
-            createdAt: row.created_at
-        }));
+              AND store NOT IN ('_commit') AND rowid > ?
+            ORDER BY rowid ASC LIMIT ?`).all(after, size + 1);
+        const hasMore = rows.length > size;
+        const page = rows.slice(0, size);
+        const ops = page.map(row => {
+            const meta = {
+                seq: Number(row.seq),
+                key: row.key,
+                type: row.type,
+                store: row.store,
+                id: row.id,
+                baseVersion: row.base_version,
+                appendOnly: !!row.append_only,
+                createdAt: row.created_at,
+                hasPayload: Boolean(row.payload)
+            };
+            if (includePayload) meta.payload = row.payload ? JSON.parse(row.payload) : null;
+            return meta;
+        });
+        return { ops, hasMore, nextCursor: page.length ? Number(page[page.length - 1].seq) : after };
     }
 
     function markPushed(keys = []) {
@@ -563,7 +654,7 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         };
     }
 
-    async function createBackup({ backupDir, prefix = '' } = {}) {
+    async function createBackup({ backupDir, prefix = '', encrypt = false, secret = null, retentionKeep = null } = {}) {
         const targetDir = backupDir || path.join(dir, 'backups');
         mkdirSync(targetDir, { recursive: true });
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -586,12 +677,102 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
             at
         };
         writeFileSync(backupMetaPath(target), JSON.stringify(meta, null, 2));
+        let encrypted = null;
+        if (encrypt) {
+            if (!secret) throw Object.assign(new Error('مفتاح التشفير غير مهيأ'), { status: 503, code: 'BACKUP_KEY_MISSING' });
+            const payload = readFileSync(target);
+            const sealed = encryptBackup(payload, { secret });
+            const encFile = `${target}.enc`;
+            writeFileSync(encFile, sealed);
+            encrypted = {
+                file: encFile,
+                name: path.basename(encFile),
+                size: sealed.length,
+                checksum: crypto.createHash('sha256').update(sealed).digest('hex'),
+                algorithm: 'AES-256-GCM',
+                at,
+                plainName: meta.name
+            };
+            writeFileSync(`${encFile}.json`, JSON.stringify(encrypted, null, 2));
+        }
         if (!prefix) {
             db.prepare('INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
                 .run('last_backup_at', at);
         }
         audit({ actor: 'system', action: prefix ? 'backup.safety' : 'backup', detail: path.basename(target) });
-        return { file: target, name: meta.name, size: meta.size, at, checksum: meta.checksum, integrity: meta.integrity, schemaVersion: meta.schemaVersion };
+        const pruned = retentionKeep ? pruneBackups({ keep: retentionKeep }) : [];
+        return {
+            file: target, name: meta.name, size: meta.size, at, checksum: meta.checksum,
+            integrity: meta.integrity, schemaVersion: meta.schemaVersion,
+            encrypted: encrypted ? { ...encrypted, file: undefined } : null,
+            pruned
+        };
+    }
+
+    /** الاحتفاظ بآخر N نسخة دورية فقط — لا يلمس نسخ الأمان ولا يحذف الأخيرة */
+    function pruneBackups({ keep = 7, backupDir } = {}) {
+        const targetDir = backupDir || path.join(dir, 'backups');
+        const max = Math.max(1, Number(keep) || 7);
+        const backups = listBackups({ backupDir: targetDir }).filter(entry => !entry.name.startsWith('safety-'));
+        if (backups.length <= max) return [];
+        const removed = [];
+        for (const entry of backups.slice(max)) {
+            rmSync(entry.file, { force: true });
+            rmSync(backupMetaPath(entry.file), { force: true });
+            rmSync(`${entry.file}.enc`, { force: true });
+            rmSync(`${entry.file}.enc.json`, { force: true });
+            removed.push(entry.name);
+        }
+        if (removed.length) audit({ actor: 'system', action: 'backup.prune', detail: `${removed.length} • keep ${max}` });
+        return removed;
+    }
+
+    function listEncryptedBackups({ backupDir } = {}) {
+        const targetDir = backupDir || path.join(dir, 'backups');
+        if (!existsSync(targetDir)) return [];
+        return readdirSync(targetDir)
+            .filter(name => name.endsWith('.enc'))
+            .map(name => {
+                const full = path.join(targetDir, name);
+                const info = statSync(full);
+                let meta = null;
+                try { meta = JSON.parse(readFileSync(`${full}.json`, 'utf8')); } catch { meta = null; }
+                return {
+                    name,
+                    file: full,
+                    size: info.size,
+                    at: meta?.at || info.mtime.toISOString(),
+                    checksum: meta?.checksum || null,
+                    algorithm: meta?.algorithm || 'AES-256-GCM',
+                    plainName: meta?.plainName || null
+                };
+            })
+            .sort((a, b) => b.at.localeCompare(a.at));
+    }
+
+    /** استعادة نسخة مشفرة: فك إلى ملف مؤقت ثم استعادة عادية مع كل الفحوص */
+    function restoreEncrypted(encFile, { secret, backupDir } = {}) {
+        const targetDir = backupDir || path.join(dir, 'backups');
+        if (!encFile || !existsSync(encFile)) {
+            throw Object.assign(new Error('ملف النسخة المشفرة غير موجود'), { status: 404, code: 'BACKUP_NOT_FOUND' });
+        }
+        const sealed = readFileSync(encFile);
+        if (!isEncryptedBackup(sealed)) {
+            throw Object.assign(new Error('الملف ليس نسخة مشفرة'), { status: 400, code: 'BACKUP_NOT_ENCRYPTED' });
+        }
+        const plain = decryptBackup(sealed, { secret });
+        const temp = path.join(targetDir, `.restore-${crypto.randomUUID()}.db`);
+        writeFileSync(temp, plain);
+        try {
+            const verdict = verifyBackup(temp);
+            if (!verdict.ok) throw Object.assign(new Error(`النسخة المفكوكة تالفة: ${verdict.integrity}`), { status: 409, code: 'BACKUP_CORRUPT' });
+            const next = restore(temp);
+            rmSync(temp, { force: true });
+            return next;
+        } catch (error) {
+            rmSync(temp, { force: true });
+            throw error;
+        }
     }
 
     function listBackups({ backupDir } = {}) {
@@ -791,13 +972,20 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         state,
         getDoc,
         applyCommit,
+        hitRateLimit,
+        resetRateLimit,
+        countRateLimits,
         pendingOps,
         markPushed,
+        installationId: () => getMeta('installation_id'),
         listAudit,
         audit,
         stats,
         createBackup,
         listBackups,
+        listEncryptedBackups,
+        pruneBackups,
+        restoreEncrypted,
         verifyBackup,
         restore,
         close,

@@ -50,6 +50,21 @@ export function createActions(app) {
         // ---------------- البيع ----------------
         async commitSale(draft) {
             try {
+                // خدمة محلية: السيرفر هو من يسعّر ويكتب. لا سقوط لحفظ محلي
+                // بعد فشل الطلب حتى لا تُنشأ فاتورة مزدوجة.
+                if (app.store.mode === 'service' && app.store.commitSale) {
+                    try {
+                        const result = await app.store.commitSale(draft);
+                        await app.store.reload();
+                        ok(`تم تسجيل الفاتورة ${result?.sale?.number || ''}`.trim());
+                        app.rerender();
+                        return result?.sale || null;
+                    } catch (err) {
+                        console.error('[ops] server sale failed', err);
+                        app.toast(err.message || 'تعذر تسجيل الفاتورة على السيرفر — لم تُحفظ', 'error');
+                        return null;
+                    }
+                }
                 if (app.store.mode === 'cloud' && app.store.commitSale) {
                     try {
                         const result = await app.store.commitSale(draft, { by: app.user?.name || 'cashier' });
@@ -73,7 +88,20 @@ export function createActions(app) {
             }
         },
 
-        refundSale(saleId, amount, reason) {
+        async refundSale(saleId, amount, reason) {
+            if (app.store.mode === 'service' && app.store.refundSale) {
+                try {
+                    const result = await app.store.refundSale(saleId, amount, reason);
+                    await app.store.reload();
+                    ok('تم تنفيذ الاسترداد وعكس القيد');
+                    app.rerender();
+                    return result?.sale || null;
+                } catch (err) {
+                    console.error('[ops] server refund failed', err);
+                    app.toast(err.message || 'تعذر تنفيذ الاسترداد — لم يُحفظ', 'error');
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.refundSaleCompletely(get(), saleId, { amount, reason, by: app.user?.name || 'manager' });
@@ -85,7 +113,18 @@ export function createActions(app) {
         },
 
         // ---------------- المخزون ----------------
-        addItem(itemDraft, branchId, openingQty) {
+        async addItem(itemDraft, branchId, openingQty) {
+            if (app.store.mode === 'service' && app.store.addInventoryItem) {
+                try {
+                    const result = await app.store.addInventoryItem(itemDraft, { branchId, openingQty });
+                    ok('تمت إضافة المادة للمخزون على السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.addInventoryItem(get(), itemDraft, { branchId, openingQty, by: app.user?.name });
@@ -96,7 +135,18 @@ export function createActions(app) {
             );
         },
 
-        quickReceive({ itemId, qty, unitCost, supplierId, branchId, invoiceNo }) {
+        async quickReceive({ itemId, qty, unitCost, supplierId, branchId, invoiceNo }) {
+            if (app.store.mode === 'service' && app.store.quickReceive) {
+                try {
+                    const result = await app.store.quickReceive({ itemId, qty, unitCost, supplierId, branchId, invoiceNo });
+                    ok('تم استلام الكمية على السيرفر وتحديث متوسط التكلفة');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const state = get();
@@ -114,7 +164,18 @@ export function createActions(app) {
             );
         },
 
-        recordWaste({ itemId, qty, reason, branchId }) {
+        async recordWaste({ itemId, qty, reason, branchId }) {
+            if (app.store.mode === 'service' && app.store.recordWaste) {
+                try {
+                    const result = await app.store.recordWaste({ itemId, qty, reason, branchId });
+                    ok('تم تسجيل التالف على السيرفر وقيده محاسبياً');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.recordWaste(get(), { itemId, qty, reason, branchId, by: app.user?.name || 'staff' });
@@ -125,7 +186,18 @@ export function createActions(app) {
             );
         },
 
-        stockCount(rows, branchId) {
+        async stockCount(rows, branchId) {
+            if (app.store.mode === 'service' && app.store.stockCount) {
+                try {
+                    const result = await app.store.stockCount(rows, branchId);
+                    ok('تم حفظ الجرد على السيرفر وتسوية الفروقات');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.stockCount(get(), { branchId, counts: rows, by: app.user?.name });
@@ -136,7 +208,18 @@ export function createActions(app) {
             );
         },
 
-        transferStock({ fromBranchId, toBranchId, lines, note }) {
+        async transferStock({ fromBranchId, toBranchId, lines, note }) {
+            if (app.store.mode === 'service' && app.store.transferStock) {
+                try {
+                    const result = await app.store.transferStock({ fromBranchId, toBranchId, lines, note });
+                    ok('تم تحويل المخزون بين الفرعين على السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.transferStock(get(), { fromBranchId, toBranchId, lines, note, by: app.user?.name });
@@ -156,7 +239,18 @@ export function createActions(app) {
             }, 'تم تحديث بيانات المادة', { silent: true });
         },
 
-        createPO(draft) {
+        async createPO(draft) {
+            if (app.store.mode === 'service' && app.store.createPurchaseOrder) {
+                try {
+                    const result = await app.store.createPurchaseOrder(draft);
+                    ok('تم إنشاء أمر الشراء على السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.createPurchaseOrder(get(), draft);
@@ -167,7 +261,18 @@ export function createActions(app) {
             );
         },
 
-        sendPO(poId) {
+        async sendPO(poId) {
+            if (app.store.mode === 'service' && app.store.sendPurchaseOrder) {
+                try {
+                    const result = await app.store.sendPurchaseOrder(poId);
+                    ok('تم إرسال أمر الشراء على السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.sendPurchaseOrder(get(), poId, app.user?.name);
@@ -178,7 +283,18 @@ export function createActions(app) {
             );
         },
 
-        receivePO(poId, { receivedLines, paid, paymentMethod, invoiceNo }) {
+        async receivePO(poId, { receivedLines, paid, paymentMethod, invoiceNo }) {
+            if (app.store.mode === 'service' && app.store.receivePurchaseOrder) {
+                try {
+                    const result = await app.store.receivePurchaseOrder(poId, { receivedLines, paid, paymentMethod, invoiceNo });
+                    ok('تم الاستلام على السيرفر وتحديث المخزون والقيود');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.receivePurchaseOrder(get(), poId, {
@@ -199,7 +315,18 @@ export function createActions(app) {
         },
 
         // ---------------- الوصفات ----------------
-        saveRecipe(recipeDraft) {
+        async saveRecipe(recipeDraft) {
+            if (app.store.mode === 'service' && app.store.saveRecipe && recipeDraft?.productId) {
+                try {
+                    const result = await app.store.saveRecipe(recipeDraft.productId, recipeDraft);
+                    ok('تم حفظ الوصفة على السيرفر وإعادة حساب التكلفة');
+                    app.rerender();
+                    return result?.recipe || result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const recipe = createRecipe(recipeDraft);
@@ -234,7 +361,18 @@ export function createActions(app) {
         },
 
         // ---------------- المحاسبة ----------------
-        addJournal({ date, memo, lines }) {
+        async addJournal({ date, memo, lines }) {
+            if (app.store.mode === 'service' && app.store.addJournal) {
+                try {
+                    const result = await app.store.addJournal({ date, memo, lines });
+                    ok('تم ترحيل القيد على السيرفر');
+                    app.rerender();
+                    return result?.journal || result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const state = get();
@@ -254,7 +392,21 @@ export function createActions(app) {
             );
         },
 
-        settleVat() {
+        async settleVat(options = {}) {
+            if (app.store.mode === 'service' && app.store.settleVat) {
+                const today = new Date().toISOString().slice(0, 10);
+                const from = options.from || `${today.slice(0, 7)}-01`;
+                const to = options.to || today;
+                try {
+                    const result = await app.store.settleVat({ from, to, branchId: options.branchId || app.state?.branchId || null });
+                    ok('تم إقفال ضريبة القيمة المضافة على السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.settleVat(get(), { by: app.user?.name || 'accountant' });
@@ -266,7 +418,18 @@ export function createActions(app) {
         },
 
         // ---------------- الورديات ----------------
-        openShift(branchId, openingFloat) {
+        async openShift(branchId, openingFloat) {
+            if (app.store.mode === 'service' && app.store.openShift) {
+                try {
+                    const result = await app.store.openShift(branchId, openingFloat);
+                    ok(result?.duplicate ? 'الوردية مفتوحة مسبقاً' : 'تم فتح الوردية على السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.openShift(get(), { branchId, cashier: app.user?.name || 'cashier', openingFloat });
@@ -277,7 +440,18 @@ export function createActions(app) {
             );
         },
 
-        closeShift(sessionId, countedCash, notes) {
+        async closeShift(sessionId, countedCash, notes) {
+            if (app.store.mode === 'service' && app.store.closeShift) {
+                try {
+                    const result = await app.store.closeShift(sessionId, countedCash, notes);
+                    ok(result?.duplicate ? 'الوردية مقفلة مسبقاً' : 'تم إقفال الوردية على السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.closeShift(get(), { sessionId, countedCash, notes, by: app.user?.name || 'cashier' });
@@ -678,10 +852,34 @@ export function createActions(app) {
             ok('تم تصدير نسخة كاملة من البيانات');
         },
 
-        importData(jsonText) {
+        async importData(jsonText) {
             try {
-                app.store.importJson(jsonText);
-                ok('تم استيراد البيانات');
+                if (!app.store.previewImport) {
+                    app.store.importJson(jsonText);
+                    ok('تم استيراد بيانات JSON الأساسية');
+                    app.rerender();
+                    return;
+                }
+                const preview = await app.store.previewImport(jsonText);
+                if (!preview?.ok) {
+                    const details = (preview?.errors || []).slice(0, 3)
+                        .map(error => `${error.path}: ${error.message}`).join(' • ');
+                    throw new Error(`لم يُستورد شيء — ${details || 'ملف غير صالح'}`);
+                }
+                if (!preview.plan.additions && !preview.plan.updates) {
+                    ok('لا تغييرات — كل السجلات مطابقة أو متجاهلة');
+                    return;
+                }
+                const message = `معاينة الاستيراد:\nإضافات: ${preview.plan.additions}\nتحديثات: ${preview.plan.updates}\nبدون تغيير: ${preview.plan.unchanged}\nمتجاهل: ${(preview.skipped || []).length}\n\nسيتم إنشاء نسخة SQLite موثقة ثم التطبيق ذرّياً. هل تريد المتابعة؟`;
+                const confirmed = typeof globalThis.confirm === 'function' ? globalThis.confirm(message) : false;
+                if (!confirmed) return;
+                const created = await app.store.backup();
+                const backupName = created?.backup?.name;
+                if (!backupName) throw new Error('تعذر إنشاء نسخة الأمان — لم يُستورد شيء');
+                const verified = await app.store.verifyBackup(backupName);
+                if (!verified?.ok) throw new Error('نسخة الأمان غير موثقة — لم يُستورد شيء');
+                const result = await app.store.applyImport(jsonText, backupName);
+                ok(`تم استيراد JSON بأمان • +${result.plan.additions} ~${result.plan.updates}`);
                 app.rerender();
             } catch (err) {
                 fail(err);

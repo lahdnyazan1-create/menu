@@ -76,7 +76,8 @@ test('view settings: تبويب البيانات يستخدم نسخ SQLite عن
     assert.match(html, /data-act="refresh-backups"/);
     assert.match(html, /data-act="restore-backup"/);
     assert.match(html, /sha256|SHA-256/i);
-    assert.match(html, /تصدير واستيراد JSON/);
+    assert.match(html, /بيانات JSON الأساسية/);
+    assert.match(html, /استيراد بيانات JSON/);
     assert.ok(!html.includes('undefined'));
 });
 

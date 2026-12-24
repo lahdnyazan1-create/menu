@@ -49,12 +49,23 @@ Content-Type: application/json  # للطلبات المتغيرة
 | GET | `/api/me` | جلسة | المستخدم + الاستحقاقات | `storage` من config |
 | POST | `/api/auth/password` | جلسة | تغيير كلمة المرور | يبطل الجلسات ويعيد token جديداً |
 | GET | `/api/config` | جلسة | Config الحالي/الترخيص | يعيد config كاملاً |
-| GET | `/api/state?since=N` | جلسة | كل الوثائق بعد seq | بلا Pagination |
+| GET | `/api/state?since=N&limit=N` | جلسة | Pagination بمؤشر ثابت | حد 1000/صفحة، `INVALID_LIMIT`/`INVALID_CURSOR` |
 | GET | `/api/stats` | جلسة | عدّادات/حجم/seq | — |
 | GET | `/api/audit?limit=N` | `audit.view` | سجل التدقيق | حد 1000 |
+| GET | `/api/v1/inventory/balances` | `inventory.view` | أرصدة المخزون + قيمة + حالة | من SQLite فقط |
+| GET | `/api/v1/inventory/movements` | `inventory.view` | حركات المخزون مع Pagination | `limit` 1..500 + `cursor` |
+| POST | `/api/v1/inventory/receipts` | `inventory.receive` | استلام مخزون ومتوسط تكلفة | idempotency + قيد مشتريات |
+| POST | `/api/v1/inventory/waste` | `inventory.waste` | تالف + قيد | لا يتجاوز المتاح |
+| POST | `/api/v1/inventory/count` | `inventory.count` | جرد + تسوية | قيد فرق متوازن |
+| POST | `/api/v1/inventory/transfers` | `inventory.transfer` | تحويل بين الفروع | منع النقص |
+| POST | `/api/v1/inventory/items` | `inventory.items.manage` | صنف مخزون + رصيد افتتاحي | idempotent |
+| POST | `/api/v1/shifts` | `shift.manage` | فتح وردية صندوق خادمية | idempotency + وردية واحدة/فرع |
+| POST | `/api/v1/shifts/{id}/close` | `shift.manage` | إقفال الوردية + قيد الفرق | replay لا يضاعف |
+| GET | `/api/v1/shifts/{id}/z-report` | `shift.manage` | تقرير Z + إجماليات | بلا بيانات عملاء |
 | POST | `/api/commit` | `sales.create`/... حسب store | كتابة دفعة وثائق JSON | **نقطة الخطر الأساسية** |
-| GET | `/api/ops/pending` | `settings.view` أو `*` | عمليات غير مدفوعة للسحابة | لا Sync Agent يستدعيها |
-| POST | `/api/ops/ack` | `settings.manage` | تعليم عمليات كمُرسلة | يدوي/بلا عامل |
+| GET | `/api/ops/pending` | `sync.view` | بيانات وصفية للعمليات المعلّقة | لا `payload`؛ Pagination `cursor` |
+| GET | `/api/ops/pending?view=payload` | `sync.manage` | حمولات كاملة لعامل مزامنة مصرّح | تدقيق `sync.payload.view` |
+| POST | `/api/ops/ack` | `sync.manage` | تعليم عمليات كمُرسلة | تدقيق `sync.ack` بلا مفاتيح |
 | GET | `/api/devices` | `devices.view` | قائمة الأجهزة + الحد | — |
 | POST | `/api/devices` | `devices.manage` | إنشاء جهاز ومفتاح | المفتاح يُعرض مرة واحدة |
 | PATCH | `/api/devices` | `devices.manage` | إعادة تسمية/إلغاء | منع إلغاء الجهاز الحالي |
@@ -65,6 +76,8 @@ Content-Type: application/json  # للطلبات المتغيرة
 | POST | `/api/backup` | `settings.manage` | SQLite backup | يعيد مسار/حجم |
 | GET | `/api/backups` | `settings.view` | قائمة النسخ | — |
 | POST | `/api/restore` | `settings.manage` | استعادة نسخة | نسخ ملف فوق القاعدة |
+| POST | `/api/import/preview` | `settings.manage` | Dry-run صارم لملف JSON أساسي | لا كتابة؛ 422 `IMPORT_INVALID` |
+| POST | `/api/import/apply` | `settings.manage` | تطبيق ذرّي بعد نسخة موثقة | 400 `BACKUP_REQUIRED`/409 `BACKUP_NOT_VERIFIED` |
 
 ### 2.1 شكل `/api/commit`
 
@@ -137,15 +150,56 @@ Content-Type: application/json  # للطلبات المتغيرة
 | POS/Sales | `POST /api/v1/sales`, `POST /api/v1/sales/{id}/refund`, `GET /api/v1/sales/{id}` | السيرفر يحسب |
 | Cash | `POST /api/v1/cash-sessions`, `POST /api/v1/cash-sessions/{id}/close` | — |
 | Inventory | `GET/POST /api/v1/inventory/items`, `POST /api/v1/inventory/movements`, `POST /api/v1/inventory/counts` | Domain validation |
-| Purchasing | `POST /api/v1/purchase-orders`, `POST /api/v1/purchase-orders/{id}/receive` | — |
-| Recipes | `POST /api/v1/recipes`, `GET /api/v1/recipes/{id}/cost` | — |
-| Accounting | `POST /api/v1/journal-entries`, `POST /api/v1/vat/settle` | قيود متوازنة فقط |
-| Menu | `POST /api/v1/menu/categories`, `POST /api/v1/menu/products`, `POST /api/v1/menu/publish` | Publish = outbox |
-| Orders | `GET /api/v1/orders/inbox?cursor=`, `POST /api/v1/orders/{id}/ack` | ACK بعد Commit |
-| Devices | `GET/POST/PATCH /api/v1/devices` | — |
+| Purchasing | `GET/POST /api/v1/purchase-orders`, `POST /api/v1/purchase-orders/{id}/send`, `POST /api/v1/purchase-orders/{id}/receive` | استلام جزئي/كامل + Idempotency |
+| Recipes | `GET /api/v1/recipes`, `GET /api/v1/recipes/{productId}`, `PUT /api/v1/recipes/{productId}` | تكلفة من مخزون الفرع + Cost snapshot |
+| Accounting | `GET/POST /api/v1/journals`, `GET /api/v1/accounting/trial-balance` | رفض القيد غير المتوازن |
+| VAT | `GET /api/v1/vat/summary`, `POST /api/v1/vat/settlements`, `GET /api/v1/fiscal-periods`, `POST /api/v1/fiscal-periods/{id}/reopen` | إقفال فترة + إعادة فتح بصلاحية |
+| Menu/Publishing | `GET /api/v1/publishing/preview`, `GET /api/v1/publishing/status`, `POST /api/v1/publishing/menu` | HMAC + Hash idempotent؛ بلا تكلفة/مخزون |
+| Orders | `GET/POST /api/v1/orders/inbox`, `POST /api/v1/orders/inbox/{id}/ack`, `GET /api/v1/events` | ACK صريح بعد Commit + SSE |
+| Devices | `GET/POST/PATCH /api/v1/devices` | تدوير/إبطال موجود |
 | Sync | `GET /api/v1/sync/status`, `POST /api/v1/sync/retry` | — |
-| Backup | `POST /api/v1/backups`, `GET /api/v1/backups`, `POST /api/v1/backups/{id}/restore` | — |
-| Health | `GET /api/v1/health` | — |
+| Backup | `POST /api/backup`, `GET /api/backups`, `POST /api/restore` | `encrypt:true` + `retentionKeep`؛ مفتاح `LAMSA_BACKUP_KEY` |
+| Health/License | `GET /api/health`, `GET /api/v1/licensing/status`, `POST /api/v1/licensing/heartbeat` | Grace ثم Read-only + Clock skew |
+| Migration | `platform-service/migrations/index.mjs` | فهارس `sales/journal/stock` + Inbox مع Rollback |
+| Monitoring | `POST /api/v1/monitoring/heartbeat`, `GET /api/v1/monitoring/status` | حمولة بلا PII + HMAC |
+| Backup Cloud | `POST /api/backups/upload` | يرفع `.enc` فقط ويوقّع البيانات الوصفية |
+
+### 4.1.1 عقود v1 المنفذة (M1.4–M1.8)
+
+كل المسارات التالية تتطلب `Authorization: Bearer <token>` وصلاحية محددة، وترجع
+`{ ok: true, ... }` أو `{ ok: false, error, message }`.
+
+| Endpoint | الصلاحية | الطلب/الاستجابة |
+|---|---|---|
+| `GET /api/v1/inventory/balances?branchId&low=1` | `inventory.view` | `rows[{itemId,name,unit,qty,avgCost,value,minQty,low}]` |
+| `GET /api/v1/inventory/movements?branchId&itemId&limit&cursor` | `inventory.view` | حركات مثبتة + `total/hasMore/nextCursor` |
+| `POST /api/v1/inventory/receipts` | `inventory.receive` | `{idempotencyKey,branchId,lines[{itemId,qty,unitCost}],supplierId?,invoiceNo?,paid?,paymentMethod?}` |
+| `POST /api/v1/inventory/waste` | `inventory.waste` | `{idempotencyKey,branchId,itemId,qty,reason}` |
+| `POST /api/v1/inventory/count` | `inventory.count` | `{idempotencyKey,branchId,counts[{itemId,countedQty}]}` |
+| `POST /api/v1/inventory/transfers` | `inventory.transfer` | `{idempotencyKey,fromBranchId,toBranchId,lines,note}` |
+| `POST /api/v1/inventory/items` | `inventory.manage` | `{idempotencyKey,name,unit,unitCost,minQty,openingQty,branchId}` |
+| `GET /api/v1/purchase-orders?branchId&status&supplierId&limit&cursor` | `purchasing.view` | `rows[+supplierName,remainingLines]` |
+| `POST /api/v1/purchase-orders` | `purchasing.manage` | `{idempotencyKey,branchId,supplierId,lines[{itemId,qty,unitCost}],notes}` |
+| `POST /api/v1/purchase-orders/{id}/send` | `purchasing.manage` | يرجع `duplicate:true` عند الإرسال المكرر |
+| `POST /api/v1/purchase-orders/{id}/receive` | `purchasing.receive` | `{idempotencyKey,receivedLines?,paid?,paymentMethod?,invoiceNo?}`؛ الافتراضي استلام المتبقي؛ يرفض تجاوز المتبقي (`INVALID_QTY`) |
+| `GET /api/v1/recipes?branchId` | `recipes.view` | `recipes[{productId,cost,margin,suggestion,snapshot}]` |
+| `GET /api/v1/recipes/{productId}?branchId` | `recipes.view` | وصفة واحدة (404 `RECIPE_NOT_FOUND`) |
+| `PUT /api/v1/recipes/{productId}` | `recipes.manage` | `{idempotencyKey,lines,yieldQty,laborMinutes,laborRatePerHour,overheadPct,targetMarginPct}` ← تكلفة من مستويات الفرع + snapshot |
+| `GET /api/v1/journals?branchId&from&to&limit&cursor` | `accounting.view` | قيود مرتبة تنازلياً + صفحات |
+| `POST /api/v1/journals` | `accounting.journal` | `{idempotencyKey,date,memo,lines[{account,debit,credit}],branchId}`؛ 422 `UNBALANCED_JOURNAL` |
+| `GET /api/v1/accounting/trial-balance?branchId` | `accounting.view` | `rows[] + debit + credit + balanced` |
+| `GET /api/v1/vat/summary?from&to&branchId` | `accounting.view` | `outputVat,inputVat,due,rows[]` |
+| `POST /api/v1/vat/settlements` | `accounting.vat` | `{idempotencyKey,from,to,branchId}`؛ يقفل الفترة وينشئ قيد تسوية متوازن؛ 409 `PERIOD_CLOSED` |
+| `GET /api/v1/fiscal-periods` | `accounting.view` | `periods[{id,from,to,status,journalId,due}]` |
+| `POST /api/v1/fiscal-periods/{id}/reopen` | `settings.manage` | يحوّل الحالة إلى `reopened` ويسجل تدقيقاً |
+
+**النسخ الاحتياطي (M3):** حاوية AES-256-GCM بصيغة `LMBK1 | salt(16) | iv(12) | tag(16) | ciphertext`؛
+لا يُقبل `encrypt` بلا `LAMSA_BACKUP_KEY` (503)، والاستعادة المشفرة تنشئ نسخة
+`safety-` قبل الاستبدال. `retentionKeep` بين 1 و365 ويحفظ الأحدث ونسخ safety.
+
+**قواعد الاستلام:** لا مخزون مزدوج (سطر `stockMove` واحد لكل استلام)، أرصدة متوسط
+مرجح، تجاوز الكمية أو الكلفة يُرفض بذرّة كاملة (لا تغيير في الحالة)، والقيد
+المحاسبي الناتج متوازن دائماً.
 
 ### 4.2 Cloud API v1
 
