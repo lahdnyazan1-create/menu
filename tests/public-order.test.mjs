@@ -173,6 +173,10 @@ test('public catalog: مفقود/غير منشور/قديم/موقوف لا يت
     await assert.rejects(() => submit({ products, source: 'published', status: 'draft' }), error => error.code === 'CATALOG_NOT_PUBLISHED');
     await assert.rejects(() => submit({ products, source: 'published', stale: true }), error => error.code === 'CATALOG_STALE');
     await assert.rejects(() => submit({ products, source: 'published', active: false }), error => error.code === 'CATALOG_INACTIVE');
+    await assert.rejects(
+        () => submit({ products: [{ ...products[0], active: false }], source: 'published' }),
+        error => error.code === 'PRODUCT_UNAVAILABLE'
+    );
 });
 
 test('public catalog: البديل الحي مؤقت ومُسجَّل، وبعد السقف يلزم تفعيل صريح', async () => {
