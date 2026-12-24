@@ -39,8 +39,16 @@ import { purchaseOrders, normalizePurchaseLines, normalizeReceiptLines } from '.
 import { recipeCostView, normalizeRecipeInput } from './domain/recipes.mjs';
 import { journalList, trialBalance, validateJournalInput } from './domain/accounting.mjs';
 import { vatSummary, fiscalPeriods, periodOverlap, validatePeriod } from './domain/vat.mjs';
+import {
+    createCategory, updateCategory, deleteCategory,
+    createProduct, updateProduct, deleteProduct,
+    listCategories, listProducts
+} from './domain/catalog.mjs';
 import { createPublishingAgent } from './sync/publishing-agent.mjs';
 import { createBackupAgent } from './sync/backup-agent.mjs';
+import { createOrderDeliveryWorker } from './sync/order-delivery-worker.mjs';
+import { createLicenseAgent } from './sync/license-agent.mjs';
+import { createOutbox } from './sync/outbox.mjs';
 import { buildMonitoringPayload, monitoringSignature } from '../functions/monitoring-core.js';
 import { UNITS } from '../js/ops/domain/inventory.js';
 import { stateFromDocs, diffState } from '../js/ops/connect/service-store.js';
@@ -468,6 +476,11 @@ export function createLocalService({
     // اختبارات التخزين فقط: تسمح بكتابة المبيعات عبر /api/commit.
     // الخدمة الحقيقية ترفضها وتُلزم الجميع بـ /api/v1/sales.
     allowLegacyFinancialWrites = false,
+    // مسار التوافق القديم: مُعطّل في الإنتاج، ويُفعّل في اختبارات التخزين فقط.
+    allowLegacyCommit = false,
+    // في الاختبارات نغلّق العامل التلقائي ونشغّل runOnce يدوياً.
+    autoStartDelivery = true,
+    autoStartOutbox = true,
     // حدود المصادقة قابلة للضبط في الاختبارات فقط؛ القيم الافتراضية إنتاجية.
     loginWindowMs = LOGIN_WINDOW_MS,
     loginMaxAttempts = LOGIN_MAX_ATTEMPTS,
@@ -491,6 +504,32 @@ export function createLocalService({
         logger.warn('[lamsa] مفتاح جهاز جديد (يُعرض مرة واحدة فقط):');
         logger.warn(`         ${db.deviceKeyPlain}`);
     }
+    let outbox = createOutbox({ db, logger });
+    function outboxHandlers() {
+        return {
+            'menu.publish': async payload => {
+                const endpoint = process.env.LAMSA_PUBLISH_URL || null;
+                const secret = process.env.LAMSA_PUBLISH_SECRET || null;
+                if (!endpoint || !secret) throw Object.assign(new Error('النشر غير مهيأ'), { code: 'PUBLISH_NOT_CONFIGURED' });
+                return createPublishingAgent({ db, endpoint, secret }).publish({
+                    tenantId, force: payload?.force === true, actor: payload?.actor || 'outbox'
+                });
+            },
+            'backup.upload': async payload => {
+                const endpoint = process.env.LAMSA_CLOUD_BACKUP_URL || null;
+                const secret = process.env.LAMSA_BACKUP_UPLOAD_SECRET || null;
+                if (!endpoint || !secret) throw Object.assign(new Error('رفع النسخ غير مهيأ'), { code: 'CLOUD_BACKUP_NOT_CONFIGURED' });
+                return createBackupAgent({ db, endpoint, secret }).upload(payload?.name || null);
+            },
+            'license.refresh': async () => getLicenseAgent().refresh(),
+            'orders.delivery': async () => {
+                const result = await getDeliveryWorker().runOnce();
+                if (result?.ok === false) throw Object.assign(new Error(result.message || result.error), { code: result.error || 'DELIVERY_FAILED' });
+                return result;
+            }
+        };
+    }
+
     if (!platformPublicKey) {
         if (unsignedConfigAllowed) {
             logger.warn('[lamsa] وضع تطوير: لا مفتاح منصة — يُسمح بإعداد غير موقّع (لا تستخدمه في الإنتاج)');
@@ -501,6 +540,48 @@ export function createLocalService({
 
     const tenantSlug = db.tenantId;
     const eventClients = new Set();
+    let deliveryWorker = null;
+    let licenseAgent = null;
+
+    function getLicenseAgent() {
+        if (!licenseAgent) {
+            licenseAgent = createLicenseAgent({
+                db,
+                endpoint: process.env.LAMSA_LICENSE_URL || null,
+                secret: process.env.LAMSA_LICENSE_SECRET || null,
+                tenantId
+            });
+        }
+        return licenseAgent;
+    }
+
+    /** بعد استبدال ملف SQLite يجب إعادة بناء كل ما يحمل مرجعاً للقاعدة القديمة. */
+    function rebindAfterRestore() {
+        try { outbox.stop(); } catch { /* ignore */ }
+        try { deliveryWorker?.stop(); } catch { /* ignore */ }
+        deliveryWorker = null;
+        licenseAgent = null;
+        outbox = createOutbox({ db, logger });
+        if (autoStartOutbox) {
+            try { outbox.start({ handlers: outboxHandlers() }); } catch (error) { logger.warn?.('[outbox] restart failed', error?.message); }
+        }
+        if (autoStartDelivery) {
+            try { getDeliveryWorker().start(); } catch (error) { logger.warn?.('[orders] restart failed', error?.message); }
+        }
+    }
+
+    function getDeliveryWorker() {
+        if (!deliveryWorker) {
+            deliveryWorker = createOrderDeliveryWorker({
+                db,
+                endpoint: process.env.LAMSA_DELIVERY_URL || null,
+                secret: process.env.LAMSA_DELIVERY_SECRET || null,
+                tenantId,
+                logger
+            });
+        }
+        return deliveryWorker;
+    }
 
     function broadcastEvent(type, data) {
         const frame = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -609,7 +690,29 @@ export function createLocalService({
                 }
             };
         }
-        return { config, ent: resolveLocalEntitlements(config) };
+        const ent = resolveLocalEntitlements(config);
+        let cloud = null;
+        try { cloud = JSON.parse(db.raw.prepare('SELECT value FROM meta WHERE key = ?').get('license_cloud')?.value || 'null'); } catch { cloud = null; }
+        if (cloud && (cloud.revoked === true || (cloud.tenantStatus && cloud.tenantStatus !== 'active'))) {
+            const reason = cloud.revoked === true ? 'revoked' : cloud.tenantStatus;
+            return {
+                config,
+                ent: {
+                    ...ent,
+                    status: reason === 'revoked' ? 'revoked' : ent.status,
+                    writable: false,
+                    license: {
+                        ...(ent.license || {}),
+                        state: reason === 'revoked' ? 'revoked' : ent.license?.state,
+                        active: false,
+                        writable: false,
+                        label: reason === 'revoked' ? 'الجهاز ملغى من المنصة' : 'المطعم موقوف من المنصة',
+                        cloudCheckedAt: cloud.at || cloud.checkedAt || null
+                    }
+                }
+            };
+        }
+        return { config, ent };
     }
 
     function authenticate(req, device) {
@@ -1090,7 +1193,222 @@ export function createLocalService({
                 return;
             }
 
+            // ---- صندوق صادر متين (Phase 6) ----
+            if (url.pathname === '/api/v1/outbox' || url.pathname.startsWith('/api/v1/outbox/')) {
+                if (url.pathname === '/api/v1/outbox' && req.method === 'GET') {
+                    if (!requirePermission(res, user, 'settings.view')) return;
+                    const status = url.searchParams.get('status');
+                    const type = url.searchParams.get('type');
+                    const limit = url.searchParams.get('limit');
+                    if (status && !['pending', 'running', 'done', 'failed'].includes(status)) {
+                        json(res, 400, { ok: false, error: 'INVALID_STATUS' });
+                        return;
+                    }
+                    json(res, 200, {
+                        ok: true,
+                        jobs: outbox.list({ status, type, limit: Number(limit || 100) }),
+                        stats: outbox.stats(),
+                        types: outbox.types
+                    });
+                    return;
+                }
+                if (url.pathname === '/api/v1/outbox' && req.method === 'POST') {
+                    if (!requirePermission(res, user, 'settings.manage')) return;
+                    const body = await readBody(req);
+                    let result;
+                    try {
+                        result = outbox.enqueue(String(body.type || ''), body.payload && typeof body.payload === 'object' ? body.payload : {}, {
+                            idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey).slice(0, 160) : null,
+                            maxAttempts: Number(body.maxAttempts || 8),
+                            actor: user.email
+                        });
+                    } catch (error) {
+                        json(res, error?.status || 400, { ok: false, error: error?.code || 'OUTBOX_REJECTED', message: error?.message || 'مهمة غير صالحة' });
+                        return;
+                    }
+                    json(res, 200, { ok: true, ...result });
+                    return;
+                }
+                if (url.pathname === '/api/v1/outbox/drain' && req.method === 'POST') {
+                    if (!requirePermission(res, user, 'settings.manage')) return;
+                    const results = await outbox.drainOnce({ handlers: outboxHandlers(), limit: 10 });
+                    json(res, 200, { ok: true, results, stats: outbox.stats() });
+                    return;
+                }
+                const match = url.pathname.match(/^\/api\/v1\/outbox\/([A-Za-z0-9:_-]+)(?:\/(retry|cancel))?$/);
+                if (match) {
+                    if (!requirePermission(res, user, 'settings.manage')) return;
+                    const job = outbox.get(match[1]);
+                    if (!job) {
+                        json(res, 404, { ok: false, error: 'JOB_NOT_FOUND' });
+                        return;
+                    }
+                    if (!match[2] && req.method === 'GET') {
+                        json(res, 200, { ok: true, job });
+                        return;
+                    }
+                    if (match[2] && req.method === 'POST') {
+                        try {
+                            const updated = match[2] === 'retry'
+                                ? outbox.retry(job.id, { actor: user.email })
+                                : outbox.cancel(job.id, { actor: user.email });
+                            json(res, 200, { ok: true, job: updated });
+                        } catch (error) {
+                            json(res, error?.status || 400, { ok: false, error: error?.code || 'JOB_STATE_INVALID' });
+                        }
+                        return;
+                    }
+                }
+                json(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
+                return;
+            }
+
+            // ---- كتالوج المنيو المحلي: تصنيفات وأصناف (Phase 1/2) ----
+            if (url.pathname === '/api/v1/categories' || url.pathname.startsWith('/api/v1/categories/')
+                || url.pathname === '/api/v1/products' || url.pathname.startsWith('/api/v1/products/')) {
+                const isCategory = url.pathname.startsWith('/api/v1/categories');
+                const basePath = isCategory ? '/api/v1/categories' : '/api/v1/products';
+                const tail = url.pathname.slice(basePath.length).replace(/^\//, '');
+                const id = tail || null;
+                if (!requirePermission(res, user, 'menu.manage')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+
+                if (req.method === 'GET' && !id) {
+                    if (isCategory) {
+                        json(res, 200, { ok: true, rows: listCategories(current), total: (current.categories || []).length });
+                        return;
+                    }
+                    const rawLimit = url.searchParams.get('limit');
+                    const rawCursor = url.searchParams.get('cursor');
+                    if (rawLimit != null && (!/^[1-9][0-9]*$/.test(rawLimit) || Number(rawLimit) > 500)) {
+                        json(res, 400, { ok: false, error: 'INVALID_LIMIT', message: 'حد الصفحة بين 1 و500' });
+                        return;
+                    }
+                    if (rawCursor != null && !/^(0|[1-9][0-9]*)$/.test(rawCursor)) {
+                        json(res, 400, { ok: false, error: 'INVALID_CURSOR', message: 'cursor غير صالح' });
+                        return;
+                    }
+                    const categoryId = url.searchParams.get('categoryId') || null;
+                    const activeParam = url.searchParams.get('active');
+                    json(res, 200, {
+                        ok: true,
+                        ...listProducts(current, {
+                            categoryId,
+                            active: activeParam == null ? null : activeParam === '1' || activeParam === 'true',
+                            limit: Number(rawLimit || 500),
+                            cursor: Number(rawCursor || 0)
+                        })
+                    });
+                    return;
+                }
+
+                if (req.method === 'GET' && id) {
+                    const item = isCategory
+                        ? (current.categories || []).find(entry => entry.id === id)
+                        : (current.products || []).find(entry => entry.id === id);
+                    if (!item) {
+                        json(res, 404, { ok: false, error: isCategory ? 'CATEGORY_NOT_FOUND' : 'PRODUCT_NOT_FOUND' });
+                        return;
+                    }
+                    json(res, 200, { ok: true, [isCategory ? 'category' : 'product']: item });
+                    return;
+                }
+
+                if (!['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)) {
+                    json(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
+                    return;
+                }
+                const body = req.method === 'DELETE' ? {} : await readBody(req);
+                if (!authorizeOps(res, user, [{ store: isCategory ? 'categories' : 'products' }])) return;
+                const token = String(body.idempotencyKey || req.headers['x-idempotency-key'] || url.searchParams.get('idempotencyKey') || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const action = isCategory
+                    ? (req.method === 'POST' ? 'category.create' : req.method === 'DELETE' ? 'category.delete' : 'category.update')
+                    : (req.method === 'POST' ? 'product.create' : req.method === 'DELETE' ? 'product.delete' : 'product.update');
+                const targetId = id || 'new';
+                const fingerprint = sha256(stableStringify({ action, targetId, ...body, idempotencyKey: undefined })).slice(0, 16);
+                const idempotencyKey = `catalog:${action}:${targetId}:${token}:${fingerprint}`;
+                const priorKey = db.raw.prepare('SELECT key FROM ops_log WHERE key LIKE ? LIMIT 1').get(`catalog:${action}:${targetId}:${token}:%`);
+                if (priorKey) {
+                    if (priorKey.key !== idempotencyKey) {
+                        json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس المفتاح استُخدم لطلب مختلف' });
+                        return;
+                    }
+                    const latest = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                    const item = isCategory
+                        ? (latest.categories || []).find(entry => entry.id === targetId)
+                        : (latest.products || []).find(entry => entry.id === targetId);
+                    json(res, 200, { ok: true, duplicate: true, [isCategory ? 'category' : 'product']: item || null });
+                    return;
+                }
+                let result;
+                try {
+                    if (isCategory) {
+                        if (req.method === 'POST') result = createCategory(current, body);
+                        else if (req.method === 'DELETE') result = deleteCategory(current, id);
+                        else {
+                            if (!id) throw Object.assign(new Error('معرّف التصنيف مطلوب'), { status: 400, code: 'ID_REQUIRED' });
+                            result = updateCategory(current, id, body);
+                        }
+                    } else if (req.method === 'POST') {
+                        result = createProduct(current, body);
+                    } else if (req.method === 'DELETE') {
+                        result = deleteProduct(current, id);
+                    } else {
+                        if (!id) throw Object.assign(new Error('معرّف الصنف مطلوب'), { status: 400, code: 'ID_REQUIRED' });
+                        result = updateProduct(current, id, body);
+                    }
+                } catch (error) {
+                    json(res, error?.status || 400, {
+                        ok: false, error: error?.code || 'CATALOG_REJECTED',
+                        message: error?.message || 'بيانات غير صالحة'
+                    });
+                    return;
+                }
+                const ops = diffState(current, result.next);
+                let committed;
+                try {
+                    committed = db.applyCommit({ idempotencyKey, actor: user.email, ops, atomic: true });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر الحفظ' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّر الكتالوج — أعد المحاولة', conflicts: committed.conflicts });
+                    return;
+                }
+                const item = isCategory ? result.category : result.product;
+                db.audit({ actor: user.email, action: `catalog.${action}`, detail: item.id });
+                broadcastEvent('catalog.updated', { action, id: item.id });
+                json(res, 200, {
+                    ok: true,
+                    duplicate: Boolean(committed.duplicate),
+                    [isCategory ? 'category' : 'product']: item,
+                    [isCategory ? 'categories' : 'products']: isCategory ? result.next.categories : result.next.products
+                });
+                return;
+            }
+
             // ---- صندوق طلبات القنوات السحابية (M2.5) ----
+            if (url.pathname === '/api/v1/orders/inbox/sync' || url.pathname === '/api/v1/orders/inbox/sync/status') {
+                if (req.method === 'GET') {
+                    if (!requirePermission(res, user, 'settings.manage')) return;
+                    json(res, 200, { ok: true, ...getDeliveryWorker().status() });
+                    return;
+                }
+                if (req.method === 'POST') {
+                    if (!requirePermission(res, user, 'sales.create')) return;
+                    const result = await getDeliveryWorker().runOnce();
+                    json(res, result.configured === false ? 503 : 200, result);
+                    return;
+                }
+                json(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
+                return;
+            }
+
             const inboxAck = url.pathname.match(/^\/api\/v1\/orders\/inbox\/([A-Za-z0-9:_\-.]+)\/ack$/);
             if (url.pathname === '/api/v1/orders/inbox' || inboxAck) {
                 if (req.method === 'POST' && inboxAck) {
@@ -1183,7 +1501,9 @@ export function createLocalService({
                 return;
             }
 
-            if (url.pathname === '/api/v1/publishing/preview' || url.pathname === '/api/v1/publishing/status' || url.pathname === '/api/v1/publishing/menu') {
+            if (url.pathname === '/api/v1/publishing/preview' || url.pathname === '/api/v1/publishing/status'
+                || url.pathname === '/api/v1/publishing/history' || url.pathname === '/api/v1/publishing/rollback'
+                || url.pathname === '/api/v1/publishing/menu') {
                 if (req.method === 'GET' && url.pathname === '/api/v1/publishing/preview') {
                     if (!requirePermission(res, user, 'settings.view')) return;
                     const agent = createPublishingAgent({ db, endpoint: process.env.LAMSA_PUBLISH_URL || null, secret: process.env.LAMSA_PUBLISH_SECRET || null });
@@ -1197,9 +1517,41 @@ export function createLocalService({
                     json(res, 200, { ok: true, ...agent.status() });
                     return;
                 }
+                if (req.method === 'GET' && url.pathname === '/api/v1/publishing/history') {
+                    if (!requirePermission(res, user, 'settings.view')) return;
+                    const agent = createPublishingAgent({ db, endpoint: process.env.LAMSA_PUBLISH_URL || null, secret: process.env.LAMSA_PUBLISH_SECRET || null });
+                    json(res, 200, { ok: true, history: agent.history() });
+                    return;
+                }
+                if (req.method === 'POST' && url.pathname === '/api/v1/publishing/rollback') {
+                    if (!requirePermission(res, user, 'settings.manage')) return;
+                    const body = await readBody(req);
+                    const endpoint = process.env.LAMSA_PUBLISH_URL || null;
+                    const secret = process.env.LAMSA_PUBLISH_SECRET || null;
+                    if (!endpoint || !secret) {
+                        json(res, 503, { ok: false, error: 'PUBLISH_NOT_CONFIGURED', message: 'LAMSA_PUBLISH_URL/SECRET غير مهيأين' });
+                        return;
+                    }
+                    const agent = createPublishingAgent({ db, endpoint, secret });
+                    try {
+                        const result = await agent.rollback(Number(body.version), { tenantId, actor: user.email });
+                        json(res, 200, { ok: true, ...result });
+                    } catch (error) {
+                        json(res, error?.status || 502, { ok: false, error: error?.code || 'PUBLISH_ROLLBACK_FAILED', message: error?.message || 'فشل التراجع' });
+                    }
+                    return;
+                }
                 if (req.method === 'POST' && url.pathname === '/api/v1/publishing/menu') {
                     if (!requirePermission(res, user, 'settings.manage')) return;
                     const body = await readBody(req);
+                    if (body.queue === true) {
+                        const queued = outbox.enqueue('menu.publish', { force: body.force === true, actor: user.email }, {
+                            idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey).slice(0, 160) : null,
+                            actor: user.email
+                        });
+                        json(res, 202, { ok: true, queued: true, job: queued.job, duplicate: queued.duplicate });
+                        return;
+                    }
                     const endpoint = process.env.LAMSA_PUBLISH_URL || null;
                     const secret = process.env.LAMSA_PUBLISH_SECRET || null;
                     if (!endpoint || !secret) {
@@ -1216,6 +1568,28 @@ export function createLocalService({
                     return;
                 }
                 json(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
+                return;
+            }
+
+            if (route === 'POST /api/v1/licensing/register' || route === 'POST /api/v1/licensing/refresh') {
+                if (!requirePermission(res, user, 'settings.manage')) return;
+                const body = await readBody(req);
+                const agent = getLicenseAgent();
+                try {
+                    const result = route.endsWith('/register')
+                        ? await agent.register({
+                            deviceId: device.id,
+                            platform: String(body.platform || req.headers['x-device-platform'] || '').slice(0, 40) || null,
+                            appVersion: String(body.appVersion || req.headers['x-app-version'] || '').slice(0, 40) || null
+                        })
+                        : await agent.refresh();
+                    json(res, 200, { ok: true, ...result, local: agent.state() });
+                } catch (error) {
+                    const status = error?.code === 'LICENSE_NOT_CONFIGURED' ? 503
+                        : error?.code === 'BAD_LICENSE_RESPONSE_SIGNATURE' ? 502
+                        : error?.status || 502;
+                    json(res, status, { ok: false, error: error?.code || 'LICENSE_CHECK_FAILED', message: error?.message || 'تعذر التحقق من الترخيص' });
+                }
                 return;
             }
 
@@ -1259,7 +1633,8 @@ export function createLocalService({
                     features: state?.ent?.enabled || [],
                     limits: state?.ent?.limits || {},
                     writable: state?.ent?.writable !== false,
-                    lastHeartbeatAt: last?.value || null
+                    lastHeartbeatAt: last?.value || null,
+                    cloud: getLicenseAgent().state()
                 });
                 return;
             }
@@ -2601,6 +2976,14 @@ export function createLocalService({
             }
 
             if (route === 'POST /api/commit') {
+                if (!allowLegacyCommit) {
+                    json(res, 410, {
+                        ok: false,
+                        error: 'LEGACY_COMMIT_REMOVED',
+                        message: 'تمت إزالة الكتابة العامة. استخدم /api/v1/sales والخدمات الخادمية المتخصصة.'
+                    });
+                    return;
+                }
                 const body = await readBody(req);
                 const ops = Array.isArray(body.ops) ? body.ops : [];
                 if (!ops.length) { json(res, 400, { ok: false, error: 'INVALID_INPUT', message: 'لا توجد عمليات' }); return; }
@@ -2966,6 +3349,14 @@ export function createLocalService({
             if (route === 'POST /api/backups/upload') {
                 if (!requirePermission(res, user, 'settings.manage')) return;
                 const body = await readBody(req);
+                if (body.queue === true) {
+                    const queued = outbox.enqueue('backup.upload', { name: String(body.name || '').trim() || null }, {
+                        idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey).slice(0, 160) : null,
+                        actor: user.email
+                    });
+                    json(res, 202, { ok: true, queued: true, job: queued.job, duplicate: queued.duplicate });
+                    return;
+                }
                 const agent = createBackupAgent({
                     db,
                     endpoint: process.env.LAMSA_CLOUD_BACKUP_URL || null,
@@ -2980,6 +3371,52 @@ export function createLocalService({
                     json(res, 200, { ok: true, uploaded });
                 } catch (error) {
                     json(res, error?.status || 502, { ok: false, error: error?.code || 'CLOUD_BACKUP_FAILED', message: error?.message || 'فشل الرفع' });
+                }
+                return;
+            }
+
+            if (route === 'POST /api/backups/download') {
+                if (!requirePermission(res, user, 'settings.manage')) return;
+                const body = await readBody(req);
+                const name = String(body.name || '').trim();
+                if (!/^[A-Za-z0-9._-]{1,160}\.enc$/.test(name)) {
+                    json(res, 400, { ok: false, error: 'INVALID_BACKUP_NAME' });
+                    return;
+                }
+                const agent = createBackupAgent({
+                    db,
+                    endpoint: process.env.LAMSA_CLOUD_BACKUP_URL || null,
+                    secret: process.env.LAMSA_BACKUP_UPLOAD_SECRET || null
+                });
+                if (!agent.configured) {
+                    json(res, 503, { ok: false, error: 'CLOUD_BACKUP_NOT_CONFIGURED', message: 'LAMSA_CLOUD_BACKUP_URL/SECRET غير مهيأين' });
+                    return;
+                }
+                try {
+                    const downloaded = await agent.download(name);
+                    if (body.restore !== true) {
+                        json(res, 200, { ok: true, downloaded });
+                        return;
+                    }
+                    const secret = process.env.LAMSA_BACKUP_KEY || null;
+                    if (!secret) {
+                        json(res, 503, { ok: false, error: 'BACKUP_KEY_MISSING', message: 'LAMSA_BACKUP_KEY غير مهيأ على الخدمة', downloaded });
+                        return;
+                    }
+                    const safety = await db.createBackup({ prefix: 'safety-' });
+                    db = db.restoreEncrypted(downloaded.file, { secret });
+                    rebindAfterRestore();
+                    json(res, 200, {
+                        ok: true,
+                        restored: name,
+                        downloaded,
+                        safety,
+                        cursor: db.stats().cursor,
+                        integrity: db.restoreInfo?.integrity || 'ok',
+                        checksum: db.restoreInfo?.checksum || null
+                    });
+                } catch (error) {
+                    json(res, error?.status || 502, { ok: false, error: error?.code || 'CLOUD_BACKUP_DOWNLOAD_FAILED', message: error?.message || 'فشل التنزيل' });
                 }
                 return;
             }
@@ -3010,6 +3447,7 @@ export function createLocalService({
                 // نسخة أمان للحالة الحالية قبل أي استبدال — لا استعادة بلا طريق رجوع
                 const safety = await db.createBackup({ prefix: 'safety-' });
                 db = encrypted ? db.restoreEncrypted(target.file, { secret }) : db.restore(target.file);
+                rebindAfterRestore();
                 json(res, 200, {
                     ok: true,
                     restored: target.name,
@@ -3053,6 +3491,12 @@ export function createLocalService({
             server.listen(port, host, () => {
                 const address = server.address();
                 const protocol = tls ? 'https' : 'http';
+                if (autoStartDelivery) {
+                    try { getDeliveryWorker().start(); } catch (error) { logger.warn?.('[orders] worker start failed', error?.message); }
+                }
+                if (autoStartOutbox) {
+                    try { outbox.start({ handlers: outboxHandlers() }); } catch (error) { logger.warn?.('[outbox] worker start failed', error?.message); }
+                }
                 resolve({ port: address.port, host: address.address, protocol, secure: Boolean(tls) });
             });
         });
@@ -3060,12 +3504,17 @@ export function createLocalService({
 
     function close() {
         return new Promise(resolve => {
+            try { deliveryWorker?.stop(); } catch { /* ignore */ }
+            try { outbox.stop(); } catch { /* ignore */ }
             server.close(() => { try { db.close(); } catch { /* ignore */ } resolve(); });
         });
     }
 
     return {
         server, listen, close, db: () => db, dataDir, tenantId,
+        deliveryWorker: getDeliveryWorker,
+        outbox: () => outbox,
+        licenseAgent: getLicenseAgent,
         platformRoles: PLATFORM_ROLES, tenantRoles: TENANT_ROLES,
         allowedOrigins: allowedOriginsList,
         secure: Boolean(tls)

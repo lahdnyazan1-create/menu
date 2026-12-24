@@ -27,10 +27,15 @@ export default {
             : 0;
         const withoutRecipe = products.filter(p => !ops.recipeFor(state, p.id)).length;
 
-        ctx.vs.pageActions = [
+        const pageActions = [
             button({ label: 'صنف جديد', act: 'new-product', tone: 'primary', icon: 'plus' }),
             button({ label: 'تصنيف جديد', act: 'new-category', tone: 'ghost', icon: 'folder-plus' })
-        ].join('');
+        ];
+        if (ctx.app.store?.mode === 'service') {
+            pageActions.push(button({ label: 'نشر المنيو', act: 'publish-menu', tone: 'ok', icon: 'cloud-arrow-up' }));
+            pageActions.push(button({ label: 'سجل النشر', act: 'publish-history', tone: 'ghost', icon: 'clock-rotate-left' }));
+        }
+        ctx.vs.pageActions = pageActions.join('');
 
         return `
         <div class="grid grid-4">
@@ -122,9 +127,9 @@ export default {
                 footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save">حفظ الصنف</button>`,
                 onMount(modalRoot) {
                     bindActs(modalRoot, {
-                        save: () => {
+                        save: async () => {
                             const read = name => modalRoot.querySelector(`[name="${name}"]`)?.value || '';
-                            const saved = ctx.actions.saveProduct({
+                            const saved = await ctx.actions.saveProduct({
                                 id: product?.id,
                                 name: read('name'),
                                 cat: read('cat'),
@@ -155,9 +160,9 @@ export default {
                 footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save">حفظ التصنيف</button>`,
                 onMount(modalRoot) {
                     bindActs(modalRoot, {
-                        save: () => {
+                        save: async () => {
                             const read = name => modalRoot.querySelector(`[name="${name}"]`)?.value || '';
-                            const saved = ctx.actions.saveCategory({
+                            const saved = await ctx.actions.saveCategory({
                                 id: category?.id,
                                 name: read('name'),
                                 order: Number(read('order')) || undefined
@@ -206,12 +211,49 @@ export default {
                     footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn danger" data-act="confirm">حذف</button>`,
                     onMount(modalRoot) {
                         bindActs(modalRoot, {
-                            confirm: () => {
-                                const result = ctx.actions.deleteCategory(category.id);
+                            confirm: async () => {
+                                const result = await ctx.actions.deleteCategory(category.id);
                                 if (result !== null) {
                                     ctx.app.closeModal();
                                     ctx.app.rerender();
                                 }
+                            }
+                        });
+                    }
+                });
+            },
+            'publish-menu': () => {
+                ctx.app.openModal({
+                    title: 'نشر المنيو إلى السحابة',
+                    size: 'narrow',
+                    body: `<p class="notice">سيُنشأ Snapshot من الأصناف النشطة فقط، بلا تكلفة أو مخزون، ثم يُرسل إلى خدمة النشر.</p>`,
+                    footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="confirm">نشر الآن</button>`,
+                    onMount(modalRoot) {
+                        bindActs(modalRoot, {
+                            confirm: async () => {
+                                const result = await ctx.actions.publishMenu();
+                                if (result !== null) ctx.app.closeModal();
+                            }
+                        });
+                    }
+                });
+            },
+            'publish-history': async () => {
+                let payload = { history: [], last: null };
+                try { payload = await ctx.app.store.publishingHistory(); } catch { /* ignore */ }
+                const history = Array.isArray(payload.history) ? payload.history : [];
+                ctx.app.openModal({
+                    title: 'سجل النشر',
+                    body: history.length ? `<div class="stack">${history.map(entry => `<div class="row between" style="padding:10px 0;border-bottom:1px solid var(--line)">
+                        <div><b>الإصدار ${esc(String(entry.version))}</b><div class="cell-sub">${esc(entry.at || '')} · ${esc(String(entry.hash || '').slice(0, 12))}</div></div>
+                        <button class="btn sm ghost" data-act="rollback-version" data-version="${esc(String(entry.version))}">استعادة</button>
+                    </div>`).join('')}</div>` : `<p class="notice">لا يوجد سجل نشر بعد.</p>`,
+                    footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button>`,
+                    onMount(modalRoot) {
+                        bindActs(modalRoot, {
+                            'rollback-version': async el => {
+                                const result = await ctx.actions.rollbackMenu(el.dataset.version);
+                                if (result !== null) ctx.app.closeModal();
                             }
                         });
                     }

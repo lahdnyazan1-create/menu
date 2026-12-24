@@ -319,6 +319,42 @@ export function createPlatformFunctions({ db, env = process.env, signingKeySecre
             return { uid: userRecord.uid, resetLink };
         }),
 
+        /** أجهزة المطعم المسجلة سحابياً (لتشخيص الإلغاء والدعم). */
+        platformListDevices: callable('platformListDevices', async request => {
+            const { actor } = await platformActor(request);
+            const tenantId = String(request.data?.tenantId || '');
+            if (!tenantId) throw Object.assign(new Error('المطعم مطلوب'), { code: 'INVALID_INPUT' });
+            const snap = await db.collection('tenants').doc(tenantId).collection('devices').limit(200).get();
+            return {
+                devices: snap.docs.map(doc => ({ installationId: doc.id, ...doc.data() })).sort((a, b) => String(b.lastSeenAt || '').localeCompare(String(a.lastSeenAt || ''))),
+                actor: actor.uid
+            };
+        }),
+
+        /** إلغاء جهاز (revocation) — يصبح للقراءة فقط عند أول تحديث ترخيص. */
+        platformRevokeDevice: callable('platformRevokeDevice', async request => {
+            const { actor } = await platformActor(request);
+            const tenantId = String(request.data?.tenantId || '');
+            const installationId = String(request.data?.installationId || '');
+            if (!tenantId || !installationId) {
+                throw Object.assign(new Error('tenantId و installationId مطلوبان'), { code: 'INVALID_INPUT' });
+            }
+            const ref = db.collection('tenants').doc(tenantId).collection('devices').doc(installationId);
+            const snap = await ref.get();
+            if (!snap.exists) throw Object.assign(new Error('الجهاز غير مسجل'), { code: 'NOT_FOUND', status: 404 });
+            const at = new Date().toISOString();
+            await ref.set({
+                status: 'revoked', revokedAt: at,
+                revokeReason: String(request.data?.reason || '').slice(0, 200)
+            }, { merge: true });
+            await store.appendAudit({
+                id: `log_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+                at, actor: actor.uid, action: 'device.revoke', tenantId,
+                detail: `إلغاء جهاز: ${installationId}`
+            });
+            return { installationId, status: 'revoked', revokedAt: at };
+        }),
+
         /**
          * حلّ هوية المطعم لتطبيق التشغيل: الهوية + الميزات + صلاحيات العضو.
          * لا تُرجع أي أسرار أو صلاحيات من العميل.

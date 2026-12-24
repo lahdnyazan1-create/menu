@@ -4,10 +4,37 @@
 // ============================================================
 import { onRequest } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
-import { verifyAndValidateUpload, backupStoragePath } from './backups-core.js';
+import { verifyAndValidateUpload, verifyDownloadRequest, backupStoragePath } from './backups-core.js';
 
 export function createBackupUploadHandler({ bucket, getSecret }) {
     return onRequest({ region: 'europe-west1', cors: false, invoker: 'public', timeoutSeconds: 300, memory: '512MiB' }, async (req, res) => {
+        if (req.method === 'GET' || req.method === 'HEAD') {
+            const verdict = verifyDownloadRequest({ headers: req.headers, secret: getSecret() });
+            if (!verdict.ok) {
+                res.status(verdict.status || 400).json({ ok: false, error: verdict.error });
+                return;
+            }
+            const target = backupStoragePath(verdict.tenantId, verdict.name);
+            try {
+                const file = bucket.file(target);
+                const [exists] = await file.exists();
+                if (!exists) {
+                    res.status(404).json({ ok: false, error: 'BACKUP_NOT_FOUND' });
+                    return;
+                }
+                const [metadata] = await file.getMetadata();
+                const [buffer] = await file.download();
+                res.set('content-type', 'application/octet-stream');
+                res.set('x-lamsa-checksum', String(metadata?.metadata?.checksum || ''));
+                res.set('x-lamsa-backup-size', String(buffer.length));
+                if (req.method === 'HEAD') { res.status(200).end(); return; }
+                res.status(200).send(buffer);
+            } catch (error) {
+                logger.error('[backupDownload]', verdict.tenantId, error?.message);
+                res.status(500).json({ ok: false, error: 'BACKUP_DOWNLOAD_FAILED' });
+            }
+            return;
+        }
         if (req.method !== 'POST') {
             res.status(405).json({ ok: false, error: 'METHOD_NOT_ALLOWED' });
             return;

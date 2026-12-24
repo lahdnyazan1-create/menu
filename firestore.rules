@@ -10,6 +10,8 @@ rules_version = '2';
 //   3) عزل المستأجر: كل قراءة تشغيلية تتطلب عضوية في نفس المطعم.
 //   4) كل الحركات المالية/المخزنية تُكتب من السيرفر (Admin SDK)
 //      وليس من المتصفح — allow write: if false.
+//   6) V3: لا كتابة تشغيلية من المتصفح إطلاقاً؛ المنيو/الإعدادات مصدرها SQLite
+//      المحلي، والسحابة تعرض فقط نسخة منشورة/عامة.
 //   5) لا مفاتيح سرية ولا كلمات مرور ولا بيانات اعتماد هنا.
 //
 //  البنية:
@@ -130,14 +132,16 @@ service cloud.firestore {
         ])
       );
 
-      // ---- المنيو ----
+      // ---- المنيو: قراءة فقط سحابياً ----
+      // V3: مصدر المنيو التشغيلي هو SQLite المحلي، ويُرفع فقط كنسخة منشورة
+      // عبر Cloud Function. لا كتابة مباشرة من المتصفح أو مدير المطعم.
       match /categories/{catId} {
         allow read: if tenantActive(tenantId) || canReadTenant(tenantId);
-        allow write: if !platformAdmin() && hasPerm(tenantId, 'menu.manage');
+        allow write: if false;
       }
       match /products/{prodId} {
         allow read: if tenantActive(tenantId) || canReadTenant(tenantId);
-        allow write: if !platformAdmin() && hasPerm(tenantId, 'menu.manage');
+        allow write: if false;
       }
 
       // ---- إصدارات المنيو المنشورة: الكتابة من Cloud Function فقط ----
@@ -200,7 +204,7 @@ service cloud.firestore {
       }
 
       // ---- مجموعات مالية/مخزنية: قراءة فقط من المتصفح ----
-      // كل كتابة تمر عبر Cloud Functions (opsCommitSale / opsRunOperation)
+      // V3: لا كتابة تشغيلية سحابية — المصدر SQLite المحلي
       match /inventoryItems/{id} { allow read: if canReadTenant(tenantId); allow write: if false; }
       match /stockLevels/{id}    { allow read: if canReadTenant(tenantId); allow write: if false; }
       match /stockMoves/{id}     { allow read: if canReadTenant(tenantId); allow write: if false; }

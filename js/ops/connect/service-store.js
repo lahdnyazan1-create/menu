@@ -278,6 +278,80 @@ export function createServiceStore({
             return result;
         },
 
+        // ---------------- كتالوج المنيو الخادمي (Phase 1) ----------------
+        async categories() {
+            if (!transport?.request) throw new Error('التصنيفات تتطلب خدمة مطعم محلية');
+            return transport.request('GET', '/api/v1/categories');
+        },
+
+        async products({ categoryId = null, active = null, limit = 500, cursor = 0 } = {}) {
+            if (!transport?.request) throw new Error('الأصناف تتطلب خدمة مطعم محلية');
+            const params = new URLSearchParams({ limit: String(limit), cursor: String(cursor) });
+            if (categoryId) params.set('categoryId', categoryId);
+            if (active !== null) params.set('active', active ? '1' : '0');
+            return transport.request('GET', `/api/v1/products?${params.toString()}`);
+        },
+
+        async saveCategory(draft = {}) {
+            if (!transport?.request) throw new Error('حفظ التصنيف يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.() || `cat-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const method = draft.id ? 'PATCH' : 'POST';
+            const path = draft.id ? `/api/v1/categories/${encodeURIComponent(draft.id)}` : '/api/v1/categories';
+            const result = await transport.request(method, path, { idempotencyKey, name: draft.name, order: draft.order, active: draft.active });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async deleteCategory(categoryId) {
+            if (!transport?.request) throw new Error('حذف التصنيف يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.() || `cat-del-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('DELETE', `/api/v1/categories/${encodeURIComponent(categoryId)}?idempotencyKey=${encodeURIComponent(idempotencyKey)}`, {});
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async saveProduct(draft = {}) {
+            if (!transport?.request) throw new Error('حفظ الصنف يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.() || `prd-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const method = draft.id ? 'PATCH' : 'POST';
+            const path = draft.id ? `/api/v1/products/${encodeURIComponent(draft.id)}` : '/api/v1/products';
+            const result = await transport.request(method, path, { idempotencyKey, ...draft });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async deleteProduct(productId) {
+            if (!transport?.request) throw new Error('حذف الصنف يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.() || `prd-del-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('DELETE', `/api/v1/products/${encodeURIComponent(productId)}?idempotencyKey=${encodeURIComponent(idempotencyKey)}`, {});
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async publishMenu({ force = false } = {}) {
+            if (!transport?.request) throw new Error('نشر المنيو يتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', '/api/v1/publishing/menu', { force });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async publishingStatus() {
+            if (!transport?.request) throw new Error('حالة النشر تتطلب خدمة مطعم محلية');
+            return transport.request('GET', '/api/v1/publishing/status');
+        },
+
+        async publishingHistory() {
+            if (!transport?.request) throw new Error('سجل النشر يتطلب خدمة مطعم محلية');
+            return transport.request('GET', '/api/v1/publishing/history');
+        },
+
+        async rollbackMenu(version) {
+            if (!transport?.request) throw new Error('التراجع عن النشر يتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', '/api/v1/publishing/rollback', { version: Number(version) });
+            await reloadState({ full: true });
+            return result;
+        },
+
         // ---------------- المحاسبة والضريبة الخادمية (M1.7/M1.8) ----------------
         async journals({ branchId = null, from = null, to = null, limit = 50, cursor = 0 } = {}) {
             if (!transport?.request) throw new Error('القيود تتطلب خدمة مطعم محلية');

@@ -448,9 +448,18 @@
                 db, tenantSlug: tenantId, canEditStatus: false,
                 getPublicLink: (s) => `${publicBase()}/r/${s}`
             });
-            createMenuEditor($('menuMount'), {
-                db, tenantSlug: tenantId, tenantCurrency: t.currency || '₪'
-            });
+            const menuMount = $('menuMount');
+            if (menuMount) {
+                menuMount.innerHTML = `
+                    <div class="card" style="padding:24px;line-height:1.9;">
+                        <h3 style="margin-top:0;"><i class="fa-solid fa-laptop"></i> تحرير المنيو أصبح محلياً</h3>
+                        <p>في إصدار V3 أصبحت SQLite المحلية هي المصدر الوحيد للمنيو التشغيلي.
+                        لا يمكن تعديل الأصناف من لوحة المطعم السحابية.</p>
+                        <p>افتح تطبيق <b>Lamsa Local</b> أو واجهة التشغيل المحلية، عدّل المنيو،
+                        ثم اضغط <b>نشر المنيو</b> ليظهر هنا وفي صفحة العملاء.</p>
+                        <p class="muted">هذه الصفحة للعرض والتصدير ومشاركة الرابط فقط.</p>
+                    </div>`;
+            }
 
             // حالة المنيو/القالب/آخر تعديل/حالة المنتجات + محرر التصميم بنفس مسار الأدمن
             renderManagerStats(t, db).catch(() => {});

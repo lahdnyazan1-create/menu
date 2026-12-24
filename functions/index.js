@@ -5,43 +5,33 @@
 //  js/ops/domain) لضمان أن البيع والاسترداد والجرد حركات ذرّية
 //  لا يمكن التلاعب بها من المتصفح، وأن الدفاتر تبقى متوازنة.
 //
-//  الدوال:
-//   - opsCommitSale      : تنفيذ فاتورة كاملة (مخزون + قيد + ولاء + توصيل)
-//   - opsRunOperation    : عمليات مرخّصة (استرداد، هدر، جرد، تحويل، شراء،
-//                          توصيل، وردية، عمولات، إقفال ضريبة)
+//  V3 — Local-First: لا توجد دوال كتابة تشغيلية سحابية.
+//  الدوال الحالية: منيو عام/طلبات، نشر، ترخيص/أجهزة، نسخ مشفرة، مراقبة.
 //   - opsHealth          : فحص صحة سريع للنشر
 //
 //  الأمان: كل استدعاء يتحقق من هوية المستخدم وعضويته في المستأجر،
 //  ومن حدود الخطة قبل تنفيذ أي عملية.
 // ============================================================
 
-import { onCall, onRequest, HttpsError } from 'firebase-functions/v2/https';
+import { onRequest, HttpsError } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
 import { defineSecret } from 'firebase-functions/params';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 
-import {
-    commitSale, refundSaleCompletely, recordWaste, stockCount, transferStock,
-    createPurchaseOrder, receivePurchaseOrder, receiveDirect, openShift, closeShift,
-    updateDeliveryStatus, assignDelivery, settleDriverCash, payDriverCommission,
-    settleVat, addInventoryItem
-} from './ops/domain/operations.js';
 import { checkLimit, subscriptionState } from './ops/domain/subscription.js';
-import { gateForOperation } from './platform/licensing.js';
-import { createTenantAccess } from './tenant-access.js';
-import { createOpsSync } from './ops-sync.js';
 import { createPlatformFunctions } from './platform-functions.js';
 import { createPublicOrderService, createPublicOrderHandler } from './public-orders.js';
 import { createPublicProfileSync } from './public-profile.js';
 import { createPublishHandler } from './publishing.js';
 import { createBackupUploadHandler } from './backups.js';
 import { createMonitoringHandler } from './monitoring.js';
+import { createOrderDeliveryHandler } from './order-delivery.js';
+import { createLicenseHandler } from './licensing.js';
 
 initializeApp();
 const db = getFirestore();
-const tenantAccess = createTenantAccess({ db });
 
 // ------------------------------------------------------------------
 //  طلبات المنيو العام: استقبال سحابي لا يعتمد على سيرفر المطعم
@@ -73,14 +63,8 @@ function publicOrderRepo() {
                     publishedAt: data.publishedAt ?? null
                 };
             }
-            // توافق مؤقت فقط حتى نشر أول كتالوج. المصدر يُسجَّل في كل طلب
-            // ولا يصبح النشر الحيّ بديلاً دائماً (سقف زمني + علم صريح).
-            const live = await ref.collection('products').get();
-            return {
-                products: live.docs.map(doc => ({ id: doc.id, ...doc.data() })),
-                source: 'live_fallback',
-                version: null
-            };
+            // لا قراءة حية لبيانات المطعم: المنيو العام يعرض النسخة المنشورة فقط.
+            return { products: [], source: 'missing', version: null, active: false };
         },
         async getOrder(slug, id) {
             const snap = await db.collection('tenants').doc(slug).collection('orders').doc(id).get();
@@ -133,6 +117,8 @@ const platformSigningKeySecret = defineSecret('PLATFORM_SIGNING_KEY');
 const publishSecret = defineSecret('PUBLISH_SECRET');
 const backupUploadSecret = defineSecret('BACKUP_UPLOAD_SECRET');
 const monitoringSecret = defineSecret('MONITORING_SECRET');
+const deliverySecret = defineSecret('DELIVERY_SECRET');
+const licenseSecret = defineSecret('LICENSE_SECRET');
 
 function secretValue(secretParam) {
     try {
@@ -316,120 +302,10 @@ async function auditLog(slug, { uid, name, action, detail, entityId = null }) {
 }
 
 // ------------------------------------------------------------------
-//  تنفيذ بيع
+//  أُزيلت كتابة التشغيل السحابية القديمة في V3:
+//  opsCommitSale / opsRunOperation / opsSyncPush / opsSyncPull
+//  المصدر المعتمد هو SQLite المحلي عبر /api/v1/*. لا مسار كتابة تشغيلية سحابي.
 // ------------------------------------------------------------------
-export const opsCommitSale = onCall({ region: 'europe-west1', memory: '512MiB', timeoutSeconds: 60 }, async request => {
-    if (!request.auth) throw new HttpsError('unauthenticated', 'يجب تسجيل الدخول');
-    const { slug, draft, options = {} } = request.data || {};
-    if (!draft || !Array.isArray(draft.lines) || !draft.lines.length) {
-        throw new HttpsError('invalid-argument', 'السلة فارغة');
-    }
-    if (draft.lines.length > 80) throw new HttpsError('invalid-argument', 'عدد الأسطر كبير جداً');
-
-    const member = await requireMember(request.auth.uid, slug, ['owner', 'manager', 'cashier']);
-    // إنفاذ الميزة والصلاحية والترخيص على السيرفر (لا يكفي الدور)
-    const access = await tenantAccess.assertAccess(slug, request.auth.uid, {
-        permission: 'sales.create', feature: 'sales', write: true
-    });
-    const state = await loadState(slug);
-    assertMonthlyLimitFromEntitlements(state, access.entitlements?.limits || {});
-
-    // إغلاق مسبق للتكرار: نفس saleToken لا يُنفّذ مرتين
-    const token = draft.saleToken || options.saleToken;
-    if (token) {
-        const existing = await tenantRef(slug).collection('sales').where('saleToken', '==', token).limit(1).get();
-        if (!existing.empty) {
-            const doc = existing.docs[0];
-            return { ok: true, duplicate: true, sale: { id: doc.id, ...doc.data() } };
-        }
-    }
-
-    // فرض عزل الفرع
-    const branchId = draft.branchId || state.branches[0]?.id;
-    if (!branchId || !state.branches.some(b => b.id === branchId)) {
-        throw new HttpsError('invalid-argument', 'الفرع غير معروف');
-    }
-
-    let result;
-    try {
-        result = commitSale(state, { ...draft, branchId }, { by: member.name || request.auth.uid });
-    } catch (err) {
-        logger.error('[opsCommitSale]', err);
-        throw new HttpsError('failed-precondition', err?.message || 'تعذر تنفيذ الفاتورة');
-    }
-
-    const sale = { ...result.sale, saleToken: token || null, serverAt: FieldValue.serverTimestamp() };
-    result.state.sales = result.state.sales.map(s => (s.id === sale.id ? sale : s));
-
-    await persistState(slug, state, result.state);
-    await auditLog(slug, {
-        uid: request.auth.uid, name: member.name, action: 'sale.commit',
-        entityId: sale.id, detail: `${sale.number} • ${(sale.total / 100).toFixed(2)}`
-    });
-
-    return {
-        ok: true,
-        sale,
-        warnings: result.warnings || [],
-        totals: result.totals
-    };
-});
-
-// ------------------------------------------------------------------
-//  العمليات المرخّصة
-// ------------------------------------------------------------------
-const OPERATIONS = {
-    'sale.refund': { roles: ['owner', 'manager'], run: (state, p, by) => refundSaleCompletely(state, p.saleId, { amount: p.amount, reason: p.reason, by }) },
-    'inventory.waste': { roles: ['owner', 'manager', 'storekeeper'], run: (state, p, by) => recordWaste(state, { ...p, by }) },
-    'inventory.count': { roles: ['owner', 'manager', 'storekeeper'], run: (state, p, by) => stockCount(state, { ...p, by }) },
-    'inventory.transfer': { roles: ['owner', 'manager'], run: (state, p, by) => transferStock(state, { ...p, by }) },
-    'inventory.item.create': { roles: ['owner', 'manager'], run: (state, p, by) =>
-        addInventoryItem(state, p.itemDraft || p, { branchId: p.branchId, openingQty: p.openingQty || 0, by }) },
-    'purchase.create': { roles: ['owner', 'manager', 'storekeeper'], run: (state, p) => createPurchaseOrder(state, p) },
-    'purchase.receive': { roles: ['owner', 'manager', 'storekeeper'], run: (state, p, by) => receivePurchaseOrder(state, p.poId, { ...p, by }) },
-    'purchase.direct': { roles: ['owner', 'manager', 'storekeeper'], run: (state, p, by) => receiveDirect(state, { ...p, by }) },
-    'shift.open': { roles: ['owner', 'manager', 'cashier'], run: (state, p) => openShift(state, p) },
-    'shift.close': { roles: ['owner', 'manager', 'cashier'], run: (state, p, by) => closeShift(state, { ...p, by }) },
-    'delivery.assign': { roles: ['owner', 'manager', 'dispatcher'], run: (state, p, by) => assignDelivery(state, { ...p, by }) },
-    'delivery.status': { roles: ['owner', 'manager', 'dispatcher', 'driver'], run: (state, p, by) => updateDeliveryStatus(state, { ...p, by }) },
-    'driver.settle': { roles: ['owner', 'manager', 'accountant'], run: (state, p, by) => settleDriverCash(state, { ...p, by }) },
-    'driver.pay': { roles: ['owner', 'manager', 'accountant'], run: (state, p, by) => payDriverCommission(state, { ...p, by }) },
-    'vat.settle': { roles: ['owner', 'accountant'], run: (state, p, by) => settleVat(state, { ...p, by }) }
-};
-
-export const opsRunOperation = onCall({ region: 'europe-west1', memory: '512MiB', timeoutSeconds: 60 }, async request => {
-    if (!request.auth) throw new HttpsError('unauthenticated', 'يجب تسجيل الدخول');
-    const { slug, operation, payload = {} } = request.data || {};
-    const spec = OPERATIONS[operation];
-    if (!spec) throw new HttpsError('invalid-argument', `عملية غير معروفة: ${operation}`);
-
-    // العضوية للتحقق من الهوية، ثم بوابة العملية (صلاحية + ميزة + ترخيص)
-    const member = await requireMember(request.auth.uid, slug, []);
-    const gate = gateForOperation(operation);
-    if (gate) {
-        await tenantAccess.assertAccess(slug, request.auth.uid, {
-            permission: gate.permission, feature: gate.feature, write: true
-        });
-    }
-    const state = await loadState(slug);
-
-    let result;
-    try {
-        result = spec.run(state, payload, member.name || request.auth.uid);
-    } catch (err) {
-        logger.error('[opsRunOperation]', operation, err);
-        throw new HttpsError('failed-precondition', err?.message || 'تعذر تنفيذ العملية');
-    }
-
-    await persistState(slug, state, result.state);
-    await auditLog(slug, {
-        uid: request.auth.uid, name: member.name, action: operation,
-        detail: payload.saleId || payload.poId || payload.deliveryId || payload.itemId || ''
-    });
-
-    const { state: _omit, ...summary } = result;
-    return { ok: true, operation, result: summary };
-});
 
 // ------------------------------------------------------------------
 //  مزامنة السحابة ووظائف المنصة — نفس طبقة القواعد المختبَرة
@@ -440,10 +316,16 @@ export const uploadEncryptedBackup = createBackupUploadHandler({
     getSecret: () => secretValue(backupUploadSecret)
 });
 export const monitoringHeartbeat = createMonitoringHandler({ db, getSecret: () => secretValue(monitoringSecret) });
-
-const opsSync = createOpsSync({ db, access: tenantAccess });
-export const opsSyncPush = opsSync.opsSyncPush;
-export const opsSyncPull = opsSync.opsSyncPull;
+export const orderDelivery = createOrderDeliveryHandler({
+    db,
+    getSecret: () => secretValue(deliverySecret),
+    secrets: [deliverySecret]
+});
+export const licenseStatus = createLicenseHandler({
+    db,
+    getSecret: () => secretValue(licenseSecret),
+    secrets: [licenseSecret]
+});
 
 const platformFunctions = createPlatformFunctions({
     db,
@@ -467,6 +349,8 @@ export const platformSavePlan = platformFunctions.platformSavePlan;
 export const platformListAudit = platformFunctions.platformListAudit;
 export const platformPushUpdate = platformFunctions.platformPushUpdate;
 export const platformListAdmins = platformFunctions.platformListAdmins;
+export const platformListDevices = platformFunctions.platformListDevices;
+export const platformRevokeDevice = platformFunctions.platformRevokeDevice;
 export const platformIssueConfig = platformFunctions.platformIssueConfig;
 export const platformInviteOwner = platformFunctions.platformInviteOwner;
 export const tenantResolve = platformFunctions.tenantResolve;
