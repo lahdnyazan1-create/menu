@@ -3,8 +3,8 @@ name: Purge other tenants
 # حذف كل المطاعم ما عدا مطعم واحد (افتراضياً al-arabi).
 # التشغيل الافتراضي «inspect» للقراءة فقط. وضع «delete» يتطلب:
 #   - confirm = DELETE-OTHER-TENANTS
-#   - نسخة احتياطية JSON تُرفع كـ artifact قبل الحذف
-# لا يطبع أي بريد أو هاتف أو سر.
+#   - نسخة احتياطية JSON مؤقتة على runner قبل الحذف (تُحذف بعده)
+# المستودع عام: لا تُرفع نسخة تحتوي بيانات مطاعم كـ artifact.
 on:
   workflow_dispatch:
     inputs:
@@ -114,14 +114,10 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload backup
+      - name: Backup policy notice
         if: always() && inputs.mode == 'delete'
-        uses: actions/upload-artifact@v4
-        with:
-          name: tenants-backup-${{ github.run_id }}
-          path: ${{ env.BACKUP_FILE }}
-          if-no-files-found: warn
-          retention-days: 30
+        run: |
+          echo "::warning title=Backup::أُنشئت نسخة احتياطية مؤقتة على runner فقط. المستودع عام، لذلك لا تُرفع بيانات المطاعم كـ artifact وتُحذف النسخة مع نهاية المهمة."
 
       - name: Cleanup credentials
         if: always()
