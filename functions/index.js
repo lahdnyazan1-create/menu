@@ -136,12 +136,13 @@ function secretValue(secretParam) {
 // ------------------------------------------------------------------
 //  مزامنة السحابة ووظائف المنصة — نفس طبقة القواعد المختبَرة
 // ------------------------------------------------------------------
-export const publishMenu = createPublishHandler({ db, getSecret: () => secretValue(publishSecret) });
+export const publishMenu = createPublishHandler({ db, getSecret: () => secretValue(publishSecret), secrets: [publishSecret] });
 export const uploadEncryptedBackup = createBackupUploadHandler({
     bucket: getStorage().bucket(),
-    getSecret: () => secretValue(backupUploadSecret)
+    getSecret: () => secretValue(backupUploadSecret),
+    secrets: [backupUploadSecret]
 });
-export const monitoringHeartbeat = createMonitoringHandler({ db, getSecret: () => secretValue(monitoringSecret) });
+export const monitoringHeartbeat = createMonitoringHandler({ db, getSecret: () => secretValue(monitoringSecret), secrets: [monitoringSecret] });
 export const orderDelivery = createOrderDeliveryHandler({
     db,
     getSecret: () => secretValue(deliverySecret),

@@ -6,8 +6,8 @@ import { onRequest } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
 import { verifyAndValidateUpload, verifyDownloadRequest, backupStoragePath } from './backups-core.js';
 
-export function createBackupUploadHandler({ bucket, getSecret }) {
-    return onRequest({ region: 'europe-west1', cors: false, invoker: 'public', timeoutSeconds: 300, memory: '512MiB' }, async (req, res) => {
+export function createBackupUploadHandler({ bucket, getSecret, secrets = [] }) {
+    return onRequest({ region: 'europe-west1', cors: false, invoker: 'public', timeoutSeconds: 300, memory: '512MiB', secrets }, async (req, res) => {
         if (req.method === 'GET' || req.method === 'HEAD') {
             const verdict = verifyDownloadRequest({ headers: req.headers, secret: getSecret() });
             if (!verdict.ok) {

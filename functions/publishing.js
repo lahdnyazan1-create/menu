@@ -5,8 +5,8 @@ import { onRequest } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
 import { verifyPublishSignature, normalizePublishPayload, publishedDoc } from './publishing-core.js';
 
-export function createPublishHandler({ db, getSecret }) {
-    return onRequest({ region: 'europe-west1', cors: false, invoker: 'public', timeoutSeconds: 60 }, async (req, res) => {
+export function createPublishHandler({ db, getSecret, secrets = [] }) {
+    return onRequest({ region: 'europe-west1', cors: false, invoker: 'public', timeoutSeconds: 60, secrets }, async (req, res) => {
         if (req.method !== 'POST') {
             res.status(405).json({ ok: false, error: 'METHOD_NOT_ALLOWED' });
             return;
