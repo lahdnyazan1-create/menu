@@ -63,6 +63,23 @@ function makeCtx() {
     };
 }
 
+test('view settings: تبويب البيانات يستخدم نسخ SQLite عند وجود خدمة محلية', () => {
+    const ctx = makeCtx();
+    ctx.vs = { tab: 'data', backups: [{ name: 'safety-1.db', at: new Date().toISOString(), size: 2048, checksum: 'a'.repeat(64), integrity: 'ok' }] };
+    ctx.app.transport = { backup() {}, backups() {}, restore() {} };
+    ctx.app.context = { edition: 'local' };
+    ctx.actions.loadBackups = async () => [];
+
+    const html = settings.default.render(ctx);
+    assert.match(html, /نسخ SQLite الاحتياطية/);
+    assert.match(html, /data-act="create-backup"/);
+    assert.match(html, /data-act="refresh-backups"/);
+    assert.match(html, /data-act="restore-backup"/);
+    assert.match(html, /sha256|SHA-256/i);
+    assert.match(html, /تصدير واستيراد JSON/);
+    assert.ok(!html.includes('undefined'));
+});
+
 for (const [name, view] of Object.entries(VIEWS)) {
     test(`view ${name}: تصدير العقد الأساسي`, () => {
         assert.equal(typeof view.title, 'string');
@@ -106,4 +123,30 @@ test('view settings: تبويب الأجهزة يعرض الحالة الصحي�
     assert.match(withService, /id="devicesPanel"/);
     assert.match(withService, /جارٍ تحميل الأجهزة/);
     assert.match(withService, /الحد الأقصى للأجهزة يأتي من اشتراكك/);
+});
+
+test('view settings: mount لتبويب البيانات يجلب النسخ دون أخطاء نطاق', async () => {
+    const ctx = makeCtx();
+    ctx.vs = { tab: 'data' };
+    ctx.app.transport = { backup() {}, backups() {}, restore() {} };
+    ctx.app.context = { edition: 'local' };
+    let loaded = 0;
+    ctx.actions.loadBackups = async () => { loaded += 1; return [{ name: 'b1.db', at: new Date().toISOString(), size: 1024, checksum: 'b'.repeat(64), integrity: 'ok' }]; };
+
+    const panel = { innerHTML: '', addEventListener() {}, contains() { return false; } };
+    const root = {
+        addEventListener() {},
+        querySelector(selector) {
+            if (selector === '#backupPanel') return panel;
+            if (selector === '#importFile') return null;
+            return null;
+        },
+        querySelectorAll() { return []; },
+        contains() { return false; }
+    };
+
+    settings.default.mount(ctx, root);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(loaded, 1);
+    assert.match(panel.innerHTML, /b1\.db/);
 });

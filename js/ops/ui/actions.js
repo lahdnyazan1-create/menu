@@ -688,6 +688,53 @@ export function createActions(app) {
             }
         },
 
+        // ---------------- نسخ SQLite الحقيقية ----------------
+
+        async loadBackups() {
+            try {
+                const result = await app.store.backups();
+                return result?.backups || [];
+            } catch (err) {
+                fail(err);
+                return [];
+            }
+        },
+
+        async createBackup() {
+            try {
+                const result = await app.store.backup();
+                const backup = result?.backup;
+                ok(`تم إنشاء نسخة موثّقة: ${backup?.name || ''} (${backup?.integrity || 'ok'})`);
+                return backup || null;
+            } catch (err) {
+                fail(err);
+                return null;
+            }
+        },
+
+        async verifyBackup(name) {
+            try {
+                const result = await app.store.verifyBackup(name);
+                ok(result?.ok ? `النسخة سليمة • ${String(result.checksum || '').slice(0, 12)}` : 'النسخة غير صالحة');
+                return result;
+            } catch (err) {
+                fail(err);
+                return null;
+            }
+        },
+
+        async restoreBackup(name) {
+            try {
+                const result = await app.store.restoreBackup(name);
+                ok(`تمت الاستعادة من ${result?.restored || name} والتحقق من سلامتها`);
+                app.rerender();
+                return result;
+            } catch (err) {
+                fail(err);
+                return null;
+            }
+        },
+
         // ---------------- أدوات ----------------
         planInfo() {
             const state = get();
@@ -752,7 +799,10 @@ const ACTION_PERMISSIONS = {
     saveMember: 'staff.manage',
     toggleMember: 'staff.manage',
     importData: 'settings.manage',
-    exportData: 'reports.export'
+    exportData: 'reports.export',
+    createBackup: 'settings.manage',
+    restoreBackup: 'settings.manage',
+    verifyBackup: 'settings.view'
 };
 
 export function guardActions(actions, app) {

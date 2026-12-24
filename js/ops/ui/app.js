@@ -608,7 +608,7 @@ async function startServiceApp({ transport, tenantId, deviceKey, me, context = n
         await engine.load();
     }
 
-    const store = createServiceStore({ engine, initialState, tenantId, deviceId });
+    const store = createServiceStore({ engine, transport, initialState, tenantId, deviceId });
     const sessionContext = context || {
         tenantId,
         features: me?.entitlements?.features || [],

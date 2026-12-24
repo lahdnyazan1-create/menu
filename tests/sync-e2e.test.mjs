@@ -130,6 +130,8 @@ test('e2e: بقاء البيانات بعد إعادة التشغيل والنس
     await engine.enqueue({ type: 'set', store: 'items', id: 'i1', payload: { name: 'دجاج', qty: 12 } });
     await engine.syncNow({ pullFirst: false });
     const backup = await first.transport().backup();
+    assert.equal(backup.backup.integrity, 'ok');
+    assert.match(backup.backup.checksum, /^[a-f0-9]{64}$/);
     await first.closeService();
 
     const second = await startDoctor({ dataDir });
@@ -140,7 +142,9 @@ test('e2e: بقاء البيانات بعد إعادة التشغيل والنس
         const transport = second.transport();
         const before = await transport.pull({ cursor: 0 });
         assert.equal(before.changes.length, 1);
-        await transport.restore(backup.backup.name);
+        const restored = await transport.restore(backup.backup.name);
+        assert.equal(restored.integrity, 'ok');
+        assert.ok(restored.safety?.name?.startsWith('safety-'));
         const after = await transport.pull({ cursor: 0 });
         assert.equal(after.changes.length, 1);
         assert.equal(after.changes[0].data.qty, 12);

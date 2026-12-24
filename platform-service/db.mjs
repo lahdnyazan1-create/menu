@@ -6,7 +6,7 @@
 // ============================================================
 
 import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
-import { mkdirSync, existsSync, readdirSync, statSync, copyFileSync, rmSync } from 'node:fs';
+import { mkdirSync, existsSync, readdirSync, statSync, copyFileSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -280,19 +280,31 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
     }
 
     /** حالة كاملة أو تدريجية منذ seq */
-    function state({ since = 0 } = {}) {
+    function state({ since = 0, limit = null } = {}) {
         const from = Math.max(0, Number(since) || 0);
-        const rows = db.prepare('SELECT store, id, data, version, seq, deleted, updated_at FROM docs WHERE seq > ? ORDER BY seq ASC').all(from);
-        const docs = rows.map(row => ({
+        const maxSeq = Number(getMeta('seq') || 0);
+        const requested = limit == null || limit === '' ? null : Math.floor(Number(limit));
+        if (requested != null && (!Number.isFinite(requested) || requested < 1)) {
+            throw badRequest('حد الصفحة غير صالح');
+        }
+        const pageSize = requested == null ? null : Math.min(requested, 5000);
+        const rows = pageSize == null
+            ? db.prepare('SELECT store, id, data, version, seq, deleted, updated_at FROM docs WHERE seq > ? ORDER BY seq ASC').all(from)
+            : db.prepare('SELECT store, id, data, version, seq, deleted, updated_at FROM docs WHERE seq > ? ORDER BY seq ASC LIMIT ?').all(from, pageSize + 1);
+        const hasMore = pageSize != null && rows.length > pageSize;
+        const page = hasMore ? rows.slice(0, pageSize) : rows;
+        const docs = page.map(row => ({
             store: row.store,
             id: row.id,
             data: row.data ? JSON.parse(row.data) : null,
             version: row.version,
+            seq: row.seq,
             deleted: !!row.deleted,
             updatedAt: row.updated_at
         }));
-        const cursor = Number(getMeta('seq') || 0);
-        return { tenantId: tenant, cursor, docs };
+        const lastSeq = docs.length ? Number(docs[docs.length - 1].seq) : maxSeq;
+        const cursor = pageSize == null ? maxSeq : (Number.isFinite(lastSeq) ? lastSeq : maxSeq);
+        return { tenantId: tenant, cursor, docs, hasMore, nextCursor: hasMore ? cursor : null };
     }
 
     function getDoc(store, id) {
@@ -503,16 +515,83 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         return { tenantId: tenant, docs, ops, pending, audit: auditCount, cursor: Number(getMeta('seq') || 0) };
     }
 
-    async function createBackup({ backupDir } = {}) {
+    function backupMetaPath(file) {
+        return `${file}.meta.json`;
+    }
+
+    function readBackupMeta(file) {
+        try { return JSON.parse(readFileSync(backupMetaPath(file), 'utf8')); } catch { return null; }
+    }
+
+    function sha256File(file) {
+        return crypto.createHash('sha256').update(readFileSync(file)).digest('hex');
+    }
+
+    /** فحص ملف نسخة قبل الاستعادة: سلامة SQLite + schema + بصمة SHA-256 */
+    function verifyBackup(backupFile) {
+        if (!backupFile || !existsSync(backupFile)) {
+            throw Object.assign(new Error('ملف النسخة غير موجود'), { status: 404, code: 'BACKUP_NOT_FOUND' });
+        }
+        const meta = readBackupMeta(backupFile);
+        const checksum = sha256File(backupFile);
+        let integrity = 'unknown';
+        let schemaVersion = null;
+        try {
+            const probe = new DatabaseSync(backupFile, { readOnly: true });
+            try {
+                const row = probe.prepare('PRAGMA integrity_check').get();
+                const value = row ? Object.values(row)[0] : '';
+                integrity = String(value).toLowerCase() === 'ok' ? 'ok' : String(value || 'failed');
+                const schemaRow = probe.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
+                schemaVersion = schemaRow ? Number(schemaRow.value) : null;
+            } finally {
+                probe.close();
+            }
+        } catch (error) {
+            integrity = `error: ${error.message}`;
+        }
+        const checksumOk = !meta?.checksum || meta.checksum === checksum;
+        return {
+            ok: integrity === 'ok' && checksumOk,
+            integrity,
+            checksum,
+            expectedChecksum: meta?.checksum || null,
+            checksumOk,
+            size: statSync(backupFile).size,
+            schemaVersion,
+            meta
+        };
+    }
+
+    async function createBackup({ backupDir, prefix = '' } = {}) {
         const targetDir = backupDir || path.join(dir, 'backups');
         mkdirSync(targetDir, { recursive: true });
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        const target = path.join(targetDir, `${tenant}-${stamp}.db`);
+        const target = path.join(targetDir, `${prefix}${tenant}-${stamp}.db`);
         await sqliteBackup(db, target);
-        db.prepare('INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-            .run('last_backup_at', new Date().toISOString());
-        audit({ actor: 'system', action: 'backup', detail: path.basename(target) });
-        return { file: target, name: path.basename(target), size: statSync(target).size, at: new Date().toISOString() };
+        const verdict = verifyBackup(target);
+        if (!verdict.ok) {
+            rmSync(target, { force: true });
+            throw Object.assign(new Error(`فشل التحقق من النسخة: ${verdict.integrity}`), { status: 500, code: 'BACKUP_INVALID' });
+        }
+        const at = new Date().toISOString();
+        const meta = {
+            version: 1,
+            name: path.basename(target),
+            tenantId: tenant,
+            checksum: verdict.checksum,
+            size: verdict.size,
+            schemaVersion: verdict.schemaVersion,
+            integrity: verdict.integrity,
+            at
+        };
+        writeFileSync(backupMetaPath(target), JSON.stringify(meta, null, 2));
+        if (!prefix) {
+            db.prepare('INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+                .run('last_backup_at', at);
+        }
+        audit({ actor: 'system', action: prefix ? 'backup.safety' : 'backup', detail: path.basename(target) });
+        return { file: target, name: meta.name, size: meta.size, at, checksum: meta.checksum, integrity: meta.integrity, schemaVersion: meta.schemaVersion };
     }
 
     function listBackups({ backupDir } = {}) {
@@ -523,22 +602,48 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
             .map(name => {
                 const full = path.join(targetDir, name);
                 const info = statSync(full);
-                return { name, file: full, size: info.size, at: info.mtime.toISOString() };
+                const meta = readBackupMeta(full);
+                return {
+                    name,
+                    file: full,
+                    size: info.size,
+                    at: meta?.at || info.mtime.toISOString(),
+                    checksum: meta?.checksum || null,
+                    integrity: meta?.integrity || null,
+                    schemaVersion: meta?.schemaVersion ?? null
+                };
             })
             .sort((a, b) => b.at.localeCompare(a.at));
     }
 
-    /** استعادة نسخة: تُغلق القاعدة، تنسخ الملف، وتعيد الفتح — تعيد handle جديداً */
+    /** استعادة نسخة: تتحقق أولاً، ثم تُغلق القاعدة وتنسخ الملف وتعيد الفتح */
     function restore(backupFile) {
-        if (!backupFile || !existsSync(backupFile)) throw new Error('ملف النسخة غير موجود');
+        if (!backupFile || !existsSync(backupFile)) {
+            throw Object.assign(new Error('ملف النسخة غير موجود'), { status: 404, code: 'BACKUP_NOT_FOUND' });
+        }
         if (path.dirname(path.resolve(backupFile)) !== path.resolve(path.join(dir, 'backups')) && !backupDirAllowed(backupFile, dir)) {
-            throw new Error('مسار النسخة غير مسموح');
+            throw Object.assign(new Error('مسار النسخة غير مسموح'), { status: 400, code: 'BACKUP_PATH_DENIED' });
+        }
+        const verdict = verifyBackup(backupFile);
+        if (!verdict.checksumOk) {
+            throw Object.assign(new Error('بصمة النسخة لا تطابق السجل — الملف تغيّر'), { status: 409, code: 'BACKUP_CHECKSUM_MISMATCH' });
+        }
+        if (verdict.integrity !== 'ok') {
+            throw Object.assign(new Error(`النسخة تالفة: ${verdict.integrity}`), { status: 409, code: 'BACKUP_CORRUPT' });
         }
         db.close();
         copyFileSync(backupFile, file);
         rmSync(`${file}-wal`, { force: true });
         rmSync(`${file}-shm`, { force: true });
-        return openTenantDatabase({ dataDir, tenantId: tenant });
+        const next = openTenantDatabase({ dataDir, tenantId: tenant });
+        next.audit({ actor: 'system', action: 'restore', detail: `${path.basename(backupFile)} • ${verdict.checksum.slice(0, 12)}` });
+        next.restoreInfo = {
+            name: path.basename(backupFile),
+            checksum: verdict.checksum,
+            integrity: verdict.integrity,
+            schemaVersion: verdict.schemaVersion
+        };
+        return next;
     }
 
     function close() {
@@ -693,6 +798,7 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         stats,
         createBackup,
         listBackups,
+        verifyBackup,
         restore,
         close,
         raw: db
