@@ -294,7 +294,18 @@ export function createActions(app) {
         },
 
         // ---------------- الورديات ----------------
-        openShift(branchId, openingFloat) {
+        async openShift(branchId, openingFloat) {
+            if (app.store.mode === 'service' && app.store.openShift) {
+                try {
+                    const result = await app.store.openShift(branchId, openingFloat);
+                    ok(result?.duplicate ? 'الوردية مفتوحة مسبقاً' : 'تم فتح الوردية على السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.openShift(get(), { branchId, cashier: app.user?.name || 'cashier', openingFloat });
@@ -305,7 +316,18 @@ export function createActions(app) {
             );
         },
 
-        closeShift(sessionId, countedCash, notes) {
+        async closeShift(sessionId, countedCash, notes) {
+            if (app.store.mode === 'service' && app.store.closeShift) {
+                try {
+                    const result = await app.store.closeShift(sessionId, countedCash, notes);
+                    ok(result?.duplicate ? 'الوردية مقفلة مسبقاً' : 'تم إقفال الوردية على السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(
                 () => {
                     const result = ops.closeShift(get(), { sessionId, countedCash, notes, by: app.user?.name || 'cashier' });

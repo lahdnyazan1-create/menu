@@ -31,7 +31,9 @@
 | M0.6 | Installation ID في SQLite meta | `platform-service/db.mjs` | — | Conflict مع meta | اختبار ترحيل | ID ثابت | حذف المفتاح |
 | M0.7 | `npm run pwa:build` بعد أي تعديل UI | `ops/sw.js` | M0.2 | فشل PWA test | `npm run pwa:check` | 61 أصل/الهاش | إعادة بناء |
 
-**الحالة الفعلية (2026-12-21):** M0.5 ✅ موثّق ومعطّل مع حارس اختبار
+**الحالة الفعلية (2026-12-21):** M1.1/M1.2 كانا مكتملين سابقاً؛ M1.3 أُنجز
+بمسارات `/api/v1/shifts` وربط البيع بالوردية وتقرير Z (6 اختبارات).
+M0.5 ✅ موثّق ومعطّل مع حارس اختبار
 (`tests/m0-foundation.test.mjs`)؛ M0.6 ✅ `installation_id` ثابت في meta
 واختبار إعادة الفتح. **M0 لم يكتمل بعد**: S4/S6 وبقية بنود الأساس مفتوحة.
 
@@ -47,7 +49,7 @@
 |---|---|---|---|---|---|---|---|
 | M1.1 | `POST /api/v1/sales` يحسب الإجمالي/الخصم/الضريبة/الولاء | `platform-service/domain/sales.mjs` (جديد)، `db.mjs` | M0.1 | اختلاف تقريب | اختبار حالات ضريبة | نفس نتائج `opsCommitSale` | استخدام `/api/commit` |
 | M1.2 | `POST /api/v1/sales/{id}/refund` | `domain/sales.mjs` | M1.1 | استرداد مزدوج | اختبار Idempotency | لا استرداد > المدفوع | تعطيل المسار |
-| M1.3 | Cash Sessions + Z-report | `domain/cash.mjs` | M1.1 | فروقات درج | اختبار ورديتين | تقرير مطابق | إرجاع الحقل |
+| M1.3 | Cash Sessions + Z-report ✅ 2026-12-21 | `platform-service/server.mjs`, `js/ops/domain/operations.js` | M1.1 | فروقات درج | `tests/cash-v1.test.mjs` (6) | تقرير مطابق + منع ورديتين | إرجاع الحقل |
 | M1.4 | Inventory Movements + Balances | `domain/inventory.mjs` | M1.1 | رصيد سالب | اختبار جرد/هدر | رصيد دقيق | تعطيل التحقق |
 | M1.5 | Purchasing/Receive | `domain/purchasing.mjs` | M1.4 | مخزون مزدوج | اختبار استلام جزئي | GRN صحيح | — |
 | M1.6 | Recipes + Costing | `domain/recipes.mjs` | M1.4 | تكلفة قديمة | اختبار تعديل سعر | Cost snapshot | — |

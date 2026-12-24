@@ -52,6 +52,9 @@ Content-Type: application/json  # للطلبات المتغيرة
 | GET | `/api/state?since=N&limit=N` | جلسة | Pagination بمؤشر ثابت | حد 1000/صفحة، `INVALID_LIMIT`/`INVALID_CURSOR` |
 | GET | `/api/stats` | جلسة | عدّادات/حجم/seq | — |
 | GET | `/api/audit?limit=N` | `audit.view` | سجل التدقيق | حد 1000 |
+| POST | `/api/v1/shifts` | `shift.manage` | فتح وردية صندوق خادمية | idempotency + وردية واحدة/فرع |
+| POST | `/api/v1/shifts/{id}/close` | `shift.manage` | إقفال الوردية + قيد الفرق | replay لا يضاعف |
+| GET | `/api/v1/shifts/{id}/z-report` | `shift.manage` | تقرير Z + إجماليات | بلا بيانات عملاء |
 | POST | `/api/commit` | `sales.create`/... حسب store | كتابة دفعة وثائق JSON | **نقطة الخطر الأساسية** |
 | GET | `/api/ops/pending` | `sync.view` | بيانات وصفية للعمليات المعلّقة | لا `payload`؛ Pagination `cursor` |
 | GET | `/api/ops/pending?view=payload` | `sync.manage` | حمولات كاملة لعامل مزامنة مصرّح | تدقيق `sync.payload.view` |

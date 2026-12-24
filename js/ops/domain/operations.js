@@ -89,7 +89,7 @@ function cloneState(state) {
         couponUses: { ...(state.couponUses || {}) },
         coupons: [...(state.coupons || [])],
         deliveries: [...(state.deliveries || [])],
-        sessions: [...(state.sessions || [])],
+        sessions: (state.sessions || []).map(session => ({ ...session })),
         drivers: [...(state.drivers || [])],
         purchaseOrders: [...(state.purchaseOrders || [])],
         domains: [...(state.domains || [])],
@@ -910,6 +910,7 @@ export function closeShift(state, { sessionId, countedCash = 0, by = 'cashier', 
     session.closedAt = new Date().toISOString();
     session.countedCash = counted;
     session.expectedCash = totals.expectedCash;
+    session.salesCount = totals.count;
     session.variance = variance;
     session.totals = totals;
     session.notes = notes;

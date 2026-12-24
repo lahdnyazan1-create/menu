@@ -278,6 +278,32 @@ export function createServiceStore({
             return result;
         },
 
+        /** وردية خادمية: السيرفر يفتح/يقفل ويحسب الفرق ويقيّد */
+        async openShift(branchId, openingFloat = 0) {
+            if (!transport?.request) throw new Error('فتح الوردية يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `shift-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/shifts', {
+                idempotencyKey, branchId, openingFloat
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async closeShift(sessionId, countedCash, notes = '') {
+            if (!transport?.request) throw new Error('إقفال الوردية يتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', `/api/v1/shifts/${encodeURIComponent(sessionId)}/close`, {
+                countedCash, notes
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async zReport(sessionId) {
+            if (!transport?.request) throw new Error('تقرير Z يتطلب خدمة مطعم محلية');
+            return transport.request('GET', `/api/v1/shifts/${encodeURIComponent(sessionId)}/z-report`);
+        },
+
         /** استرداد خادمي: المبلغ والقيود وعكس المخزون كلها على السيرفر */
         async refundSale(saleId, amount, reason) {
             if (!transport?.request) throw new Error('الاسترداد الخادمي يتطلب خدمة مطعم محلية');

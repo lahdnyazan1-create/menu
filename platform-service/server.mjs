@@ -25,7 +25,8 @@ import { openTenantDatabase, SCHEMA_VERSION, STATE_MAX_PAGE } from './db.mjs';
 import { hashPassword, verifyPassword, issueToken, verifyToken } from './auth.mjs';
 import { verifyTenantConfig, resolveLocalEntitlements, canWriteStore } from './config.mjs';
 import { accessForOperation } from '../js/platform/access-map.js';
-import { commitSale, refundSaleCompletely } from '../js/ops/domain/operations.js';
+import { commitSale, refundSaleCompletely, openShift, closeShift } from '../js/ops/domain/operations.js';
+import { shiftTotals } from '../js/ops/domain/sales.js';
 import { stateFromDocs, diffState } from '../js/ops/connect/service-store.js';
 import { resolveRolePermissions, isTenantRole, PLATFORM_ROLES } from '../js/platform/roles.js';
 import { TENANT_ROLES } from '../js/platform/roles.js';
@@ -315,6 +316,20 @@ export function buildServerSaleDraft(state, body = {}, { allowCredit = false } =
         throw saleError('UNKNOWN_BRANCH', 'الفرع غير معروف');
     }
 
+    // الوردية سلطة سيرفر: لا نقبل sessionId عشوائياً، ونربط الفاتورة
+    // بالوردية المفتوحة لنفس الفرع إن وُجدت.
+    const openSession = (state.sessions || []).find(session => session.branchId === branchId && session.status === 'open');
+    let sessionId = null;
+    if (body.sessionId != null && body.sessionId !== '') {
+        const requested = (state.sessions || []).find(session => session.id === String(body.sessionId));
+        if (!requested || requested.status !== 'open' || requested.branchId !== branchId) {
+            throw saleError('INVALID_SESSION', 'الوردية غير مفتوحة أو لا تتبع هذا الفرع');
+        }
+        sessionId = requested.id;
+    } else if (openSession) {
+        sessionId = openSession.id;
+    }
+
     const payments = Array.isArray(body.payments)
         ? body.payments.slice(0, 8).map(p => {
             const method = String(p?.method || '');
@@ -351,7 +366,8 @@ export function buildServerSaleDraft(state, body = {}, { allowCredit = false } =
         customerName: body.customerName ? String(body.customerName).slice(0, 120) : null,
         notes: body.notes ? String(body.notes).slice(0, 500) : '',
         table: body.table ? String(body.table).slice(0, 40) : null,
-        allowCredit
+        allowCredit,
+        sessionId
     };
     if (draft.couponCode && !(state.coupons || []).some(c => c.code === draft.couponCode && c.active !== false)) {
         throw saleError('INVALID_COUPON', 'كوبون غير صالح');
@@ -367,7 +383,16 @@ export function stateForServerSale(docs, tenantId) {
     const sequences = (state.sales || [])
         .map(sale => Number(String(sale.number || '').split('-').pop()))
         .filter(Number.isFinite);
-    state.counters = { ...(state.counters || {}), sales: sequences.length ? Math.max(...sequences) : 0 };
+    // عدّادات القيود تُشتق من الأرقام الموجودة حتى لا يتصادم JV بين
+    // فاتورة وإقفال وردية داخل نفس المعاملة.
+    const journalSequences = (state.journals || [])
+        .map(journal => Number(String(journal.id || '').split('-').pop()))
+        .filter(Number.isFinite);
+    state.counters = {
+        ...(state.counters || {}),
+        sales: sequences.length ? Math.max(...sequences) : 0,
+        journal: journalSequences.length ? Math.max(...journalSequences) : 0
+    };
     return state;
 }
 
@@ -1353,6 +1378,155 @@ export function createLocalService({
                     cursor: committed.cursor
                 });
                 return;
+            }
+
+            // ---- ورديات الصندوق: سلطة محلية + تقرير Z ----
+            if (req.method === 'POST' && url.pathname === '/api/v1/shifts') {
+                if (!requirePermission(res, user, 'shift.manage')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب (8 أحرف على الأقل)' });
+                    return;
+                }
+                const branchId = String(body.branchId || '').trim();
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                if (!branchId || !(current.branches || []).some(branch => branch.id === branchId)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                const sessionId = `shift_${sha256(`shift-open:${token}`).slice(0, 24)}`;
+                const stored = db.getDoc('sessions', sessionId);
+                if (stored) {
+                    json(res, 200, { ok: true, duplicate: true, session: { id: stored.id, ...(stored.data || {}) } });
+                    return;
+                }
+                const alreadyOpen = (current.sessions || []).find(session => session.branchId === branchId && session.status === 'open');
+                if (alreadyOpen) {
+                    json(res, 409, { ok: false, error: 'SHIFT_ALREADY_OPEN', message: 'هناك وردية مفتوحة لهذا الفرع', session: alreadyOpen });
+                    return;
+                }
+                let result;
+                try {
+                    result = openShift(current, { branchId, cashier: user.email, openingFloat: body.openingFloat });
+                } catch (error) {
+                    json(res, 400, { ok: false, error: 'SHIFT_REJECTED', message: error.message || 'تعذر فتح الوردية' });
+                    return;
+                }
+                const generatedId = result.session.id;
+                result.state.sessions = result.state.sessions.map(session =>
+                    session.id === generatedId ? { ...session, id: sessionId, openedBy: user.email } : session);
+                const session = result.state.sessions.find(item => item.id === sessionId);
+                const ops = diffState(current, result.state);
+                let committed;
+                try {
+                    committed = db.applyCommit({ idempotencyKey: `shift-open:${token}`, actor: user.email, ops, atomic: true });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت الوردية' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تعارض في البيانات — أعد المحاولة', conflicts: committed.conflicts });
+                    return;
+                }
+                db.audit({ actor: user.email, action: 'shift.open.v1', detail: `${branchId} • ${session?.openingFloat || 0}` });
+                json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), session });
+                return;
+            }
+
+            const shiftPath = url.pathname.match(/^\/api\/v1\/shifts\/([A-Za-z0-9:_\-.]{1,120})(\/close|\/z-report)?$/);
+            if (shiftPath) {
+                const sessionId = shiftPath[1];
+                const action = shiftPath[2] || '';
+                if (req.method === 'POST' && action === '/close') {
+                    if (!requirePermission(res, user, 'shift.manage')) return;
+                    const body = await readBody(req);
+                    const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                    const existing = (current.sessions || []).find(session => session.id === sessionId);
+                    if (!existing) {
+                        json(res, 404, { ok: false, error: 'SHIFT_NOT_FOUND', message: 'الوردية غير موجودة' });
+                        return;
+                    }
+                    if (existing.status !== 'open') {
+                        json(res, 200, { ok: true, duplicate: true, session: existing, totals: existing.totals || null });
+                        return;
+                    }
+                    const counted = Number(body.countedCash);
+                    if (!Number.isInteger(counted) || counted < 0 || counted > 100_000_000) {
+                        json(res, 400, { ok: false, error: 'INVALID_COUNTED_CASH', message: 'النقد المعدود غير صالح' });
+                        return;
+                    }
+                    let result;
+                    try {
+                        result = closeShift(current, {
+                            sessionId,
+                            countedCash: counted,
+                            by: user.email,
+                            notes: String(body.notes || '').slice(0, 500)
+                        });
+                    } catch (error) {
+                        json(res, 400, { ok: false, error: 'SHIFT_REJECTED', message: error.message || 'تعذر إقفال الوردية' });
+                        return;
+                    }
+                    const ops = diffState(current, result.state);
+                    let committed;
+                    try {
+                        committed = db.applyCommit({ idempotencyKey: `shift-close:${sessionId}`, actor: user.email, ops, atomic: true });
+                    } catch (error) {
+                        json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت الإقفال' });
+                        return;
+                    }
+                    if (committed.conflicts?.length) {
+                        json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّرت الوردية أثناء الإقفال — أعد المحاولة', conflicts: committed.conflicts });
+                        return;
+                    }
+                    db.audit({
+                        actor: user.email,
+                        action: 'shift.close.v1',
+                        detail: `${sessionId} • فرق ${result.session.variance}`,
+                        meta: { expectedCash: result.session.expectedCash, countedCash: result.session.countedCash, variance: result.session.variance }
+                    });
+                    json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), session: result.session, totals: result.totals });
+                    return;
+                }
+                if (req.method === 'GET' && action === '/z-report') {
+                    if (!requirePermission(res, user, 'shift.manage')) return;
+                    const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                    const session = (current.sessions || []).find(item => item.id === sessionId);
+                    if (!session) {
+                        json(res, 404, { ok: false, error: 'SHIFT_NOT_FOUND', message: 'الوردية غير موجودة' });
+                        return;
+                    }
+                    const sales = (current.sales || []).filter(sale => sale.sessionId === sessionId);
+                    const totals = session.status === 'closed' && session.totals
+                        ? session.totals
+                        : shiftTotals(sales, { openingFloat: session.openingFloat || 0 });
+                    json(res, 200, {
+                        ok: true,
+                        report: 'Z',
+                        session,
+                        totals,
+                        salesCount: totals.count,
+                        sales: sales.map(sale => ({
+                            id: sale.id, number: sale.number, total: sale.total,
+                            status: sale.status, createdAt: sale.createdAt,
+                            payments: (sale.payments || []).map(payment => ({ method: payment.method, amount: payment.amount }))
+                        }))
+                    });
+                    return;
+                }
+                if (req.method === 'GET' && !action) {
+                    if (!requirePermission(res, user, 'shift.manage')) return;
+                    const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                    const session = (current.sessions || []).find(item => item.id === sessionId);
+                    if (!session) {
+                        json(res, 404, { ok: false, error: 'SHIFT_NOT_FOUND', message: 'الوردية غير موجودة' });
+                        return;
+                    }
+                    const sales = (current.sales || []).filter(sale => sale.sessionId === sessionId);
+                    json(res, 200, { ok: true, session, totals: shiftTotals(sales, { openingFloat: session.openingFloat || 0 }) });
+                    return;
+                }
             }
 
             if (route === 'POST /api/commit') {

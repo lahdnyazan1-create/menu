@@ -36,6 +36,8 @@ UI action → state change → diffState → engine.enqueue
   `sync.manage`؛ كل كشف يُدقَّق (`sync.payload.view`).
 - `POST /api/ops/ack`: يتطلب `sync.manage` ويُدقَّق (`sync.ack`).
 - السجلات المالية append-only (نفس المحتوى = duplicate؛ محتوى مختلف = conflict).
+- الورديات: `POST /api/v1/shifts` ثم `/{id}/close` و`/{id}/z-report`
+  (`shift.manage`)؛ البيع يرتبط تلقائياً بالوردية المفتوحة لنفس الفرع.
 
 ### 1.3 Cloud (موجود جزئياً)
 
