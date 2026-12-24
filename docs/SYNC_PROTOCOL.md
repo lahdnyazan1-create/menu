@@ -232,3 +232,69 @@ sync_failures(id, operation_key, code, message, at)
 - لا يرسل ACK قبل Commit محلي.
 - لا يزامن بيانات تشغيلية كوثائق عامة تتجاوز Domain.
 - لا يستخدم Sync كـ Backup.
+
+---
+
+# V3 — بروتوكول المزامنة المنفذ (2026-12-21)
+
+> يحلّ هذا القسم محل التوصيات أعلاه حيث تتعارض. لم تعد هناك مزامنة
+> بيانات تشغيلية ثنائية الاتجاه.
+
+## 12. المبدأ
+
+| البيانات | الاتجاه | البروتوكول |
+|---|---|---|
+| الكتالوج | Local → Cloud | نشر Snapshot موقّع |
+| الطلبات | Cloud → Local | سحب + تثبيت + ACK |
+| الترخيص | Cloud → Local | register/refresh موقّع |
+| النسخ | Local → Cloud | رفع مشفر (اختياري) |
+| الاستعادة | Cloud → Local | تنزيل مشفر |
+| المبيعات/المخزون/المحاسبة | لا مزامنة | Local فقط |
+
+## 13. الضمانات
+
+- **At-least-once** للتسليم: الطلب يبقى سحابياً حتى ACK.
+- **Idempotent** محلياً: `cloud_id UNIQUE` + `INSERT OR IGNORE`.
+- **مؤشر دائم**: `meta.order_delivery_cursor`.
+- **تراجع**: فشل ACK لا يقدّم المؤشر.
+- **توقيع متبادل**: طلب واستجابة HMAC + timestamp ±5 دقائق.
+- **توقيع كل Order**: منع تغيير أي طلب أثناء النقل.
+
+## 14. الصادر المتين
+
+`outbox_jobs`:
+
+| الحقل | الوظيفة |
+|---|---|
+| `type` | menu.publish/backup.upload/license.refresh/orders.delivery |
+| `status` | pending/running/done/failed |
+| `attempts`, `max_attempts` | retry |
+| `next_run_at` | backoff |
+| `last_error`, `result` | تشخيص |
+| `idempotency_key` | منع التكرار |
+
+- استعادة `running` العالقة عند البدء (>5 دقائق).
+- Backoff تصاعدي حتى 30 دقيقة.
+- `retry`/`cancel` يدويان من API.
+- العامل يعمل مع `listen` ويتوقف مع `close()`.
+
+## 15. أسرار وروابط
+
+| الوظيفة | URL | Secret |
+|---|---|---|
+| نشر | `LAMSA_PUBLISH_URL` | `LAMSA_PUBLISH_SECRET` |
+| طلبات | `LAMSA_DELIVERY_URL` | `LAMSA_DELIVERY_SECRET` |
+| ترخيص | `LAMSA_LICENSE_URL` | `LAMSA_LICENSE_SECRET` |
+| نسخ | `LAMSA_CLOUD_BACKUP_URL` | `LAMSA_BACKUP_UPLOAD_SECRET` |
+
+## 16. ما أُزيل
+
+- `opsSyncPush` / `opsSyncPull`.
+- `/api/commit` من الإنتاج.
+- `live_fallback` للمنيو.
+- أي `onSnapshot` على بيانات تشغيلية في `r/`.
+
+## 17. اختبارات
+
+`sync-e2e`, `sync`, `sync-pending-security`, `order-delivery`,
+`outbox-v1`, `publishing-v1`, `backup-cloud`, `licensing-v1`.

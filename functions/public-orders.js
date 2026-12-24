@@ -208,7 +208,6 @@ export function hashRateKey(slug, ip) {
  *       createOrderIfAbsent, consumeRateLimit
  */
 // سقف زمني للتوافق: بعد هذا التاريخ لا يُسمح بالكتالوج الحيّ إلا بتفعيل صريح.
-export const LIVE_CATALOG_FALLBACK_UNTIL = Date.parse('2027-03-31T00:00:00Z');
 
 function catalogState(catalog) {
     if (!catalog || typeof catalog !== 'object') {
@@ -216,6 +215,10 @@ function catalogState(catalog) {
     }
     const source = String(catalog.source || (catalog.products?.length ? 'published' : 'missing'));
     const version = catalog.version ?? catalog.versionNo ?? null;
+    // المصدر الوحيد المسموح هو النسخة المنشورة صريحاً. لا قراءة حية.
+    if (source !== 'published') {
+        return { source, version, products: [], usable: false };
+    }
     if (catalog.active === false) {
         return { source: 'inactive', version, products: [], usable: false };
     }
@@ -253,19 +256,7 @@ export function createPublicOrderService({ repo, now = () => new Date(), logger 
         const settings = (await repo.getSettings(tenantId)) || {};
         const catalog = catalogState(await repo.getPublishedCatalog(tenantId));
 
-        if (catalog.source === 'live_fallback') {
-            // توافق مؤقت فقط: بعد السقف الزمني يلزم نشر كتالوج صريح.
-            const publicMenu = settings.publicMenu || {};
-            const explicit = publicMenu.allowLiveCatalogFallback;
-            const expired = now().getTime() > LIVE_CATALOG_FALLBACK_UNTIL;
-            if (explicit === false || (expired && explicit !== true)) {
-                throw new PublicOrderError('CATALOG_NOT_PUBLISHED', 'لم يُنشر كتالوج المنيو بعد', 409);
-            }
-            if (!catalog.usable) {
-                throw new PublicOrderError('MENU_UNAVAILABLE', 'المنيو غير متاح حالياً', 409);
-            }
-            logger.warn?.('[publicOrder] live catalog fallback', tenantId);
-        } else if (catalog.source === 'stale') {
+        if (catalog.source === 'stale') {
             throw new PublicOrderError('CATALOG_STALE', 'نسخة المنيو المنشورة قديمة — يلزم إعادة نشر', 409);
         } else if (!catalog.usable) {
             if (catalog.source === 'unpublished') {
@@ -309,7 +300,8 @@ export function createPublicOrderService({ repo, now = () => new Date(), logger 
             clientTotalMinor: priced.clientTotalMinor,
             priceMismatch: priced.priceMismatch,
             idempotencyKeyHash: crypto.createHash('sha256').update(idempotencyKey).digest('hex').slice(0, 16),
-            createdAtIso: createdAt
+            createdAtIso: createdAt,
+            deliveryStatus: 'pending_delivery'
         };
         const created = await repo.createOrderIfAbsent(tenantId, orderId, record);
         if (!created.created) return { duplicate: true, orderId, order: created.order };

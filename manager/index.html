@@ -167,7 +167,7 @@
     <div class="wrap">
         <div class="page-title" style="margin-bottom:18px;">
             <h2>أهلاً بك 👋 <span id="welcomeName"></span></h2>
-            <div class="sub">من هنا تدير بيانات مطعمك وقائمتك الرقمية — أي تعديل يظهر للعملاء فوراً</div>
+            <div class="sub">عرض حالة المطعم والنسخة المنشورة — التعديل يتم في تطبيق Lamsa Local ثم يُنشر للعملاء</div>
         </div>
 
         <div id="noTenantBox" class="no-tenant-box" style="display:none;">
@@ -213,8 +213,8 @@
                     </div>
                 </div>
                 <div class="link-actions" style="margin-top:14px;">
-                    <button class="btn btn-gold btn-sm" id="btnDesignCustomization"><i class="fa-solid fa-wand-magic-sparkles"></i> تخصيص التصميم</button>
-                    <button class="btn btn-ghost btn-sm" id="btnManageProducts"><i class="fa-solid fa-list"></i> إدارة المنتجات</button>
+                    <button class="btn btn-gold btn-sm" id="btnDesignCustomization"><i class="fa-solid fa-laptop"></i> التصميم محلي</button>
+                    <button class="btn btn-ghost btn-sm" id="btnManageProducts"><i class="fa-solid fa-laptop"></i> إدارة المنيو محلياً</button>
                 </div>
             </div>
             <div id="brandingEditorMount"></div>
@@ -256,10 +256,13 @@
     import { getFirestore, doc, getDoc } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-firestore.js";
     import { firebaseConfig } from "../js/firebase-config.js?v=2";
     import { toast, copyText, esc, renderQr, downloadProductsCsv } from "../js/ui-utils.js?v=2";
-    import { createMenuEditor, createTenantInfoEditor, loadMenuFromDb } from "../js/tenant-editor.js?v=2";
-    import { initialize as initBrandingEditor, TEMPLATE_LABELS } from "../js/branding/branding-editor.js";
-    import { initialize as initBrandingPreview } from "../js/branding/branding-preview.js";
-    import { listTemplates } from "../js/templates/template-registry.js";
+    import { loadPublishedMenu } from "../js/tenant-editor.js?v=2";
+    const TEMPLATE_LABELS = {
+        legacy: "القالب الافتراضي (Legacy)",
+        "coffee-house": "Coffee House",
+        luxury: "Luxury",
+        dessert: "Dessert"
+    };
 
     const app = initializeApp(firebaseConfig);
     const auth = getAuth(app);
@@ -328,9 +331,10 @@
             byEl.textContent = by ? `بواسطة: ${by}` : 'بواسطة: النظام';
         }
         try {
-            const { products } = await loadMenuFromDb(db, t.slug);
+            const { products, version } = await loadPublishedMenu(db, t.slug);
             const activeCount = products.filter(p => p.active !== false).length;
             const hiddenCount = products.filter(p => p.active === false).length;
+            if (version && statusEl) statusEl.textContent = `منشور v${version}`;
             const actEl = $('mgrProductsActive');
             const hidEl = $('mgrProductsHidden');
             if (actEl) actEl.textContent = String(activeCount);
@@ -338,44 +342,16 @@
         } catch (_) { /* المنتجات غير متاحة حالياً */ }
     }
 
-    async function initManagerDesignEditor(user) {
-        const container = $('brandingEditorMount');
-        if (!container) return;
-        try {
-            const tenantId = (user && user.tenantId) || null;
-            if (!tenantId) return;
-            const isManager = user.role === 'manager';
-            const permissions = isManager ? (await loadTenantPermissions(db, tenantId)) || { ...MANAGER_DEFAULT_PERMISSIONS } : undefined;
-            // لوحة المعاينة المباشرة
-            const previewContainer = $('brandingPreviewMount');
-            let preview = null;
-            if (previewContainer) {
-                preview = initBrandingPreview(previewContainer, { tenantId, viewUrl: '/r/index.html' });
-            }
-            const editorOptions = {
-                tenantId,
-                db,
-                templateRegistry: listTemplates(),
-                scope: isManager ? 'manager' : 'owner',
-                permissions: isManager ? permissions : undefined,
-                user: isManager ? { role: 'manager', active: true } : undefined,
-                userId: (user && user.uid) || undefined,
-                preview: preview
-            };
-            const editor = initBrandingEditor(container, editorOptions);
-            if (typeof editor.ready?.then === 'function') {
-                editor.ready.then(() => { if (typeof editor.showPreview === 'function') editor.showPreview(); }).catch(() => {});
-            }
-        } catch (err) {
-            console.warn('تعذر تهيئة محرر التصميم للمدير:', err);
-        }
-    }
-
     function bindManagerExtraButtons() {
+        const notice = () => {
+            const m = $('menuMount');
+            if (m) m.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            toast('تحرير المنيو والتصميم متاح في تطبيق Lamsa Local فقط', 'error');
+        };
         const designBtn = $('btnDesignCustomization');
-        if (designBtn) designBtn.addEventListener('click', () => { const c = $('brandingEditorMount'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+        if (designBtn) designBtn.addEventListener('click', notice);
         const menuBtn = $('btnManageProducts');
-        if (menuBtn) menuBtn.addEventListener('click', () => { const m = $('menuMount'); if (m) m.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+        if (menuBtn) menuBtn.addEventListener('click', notice);
     }
 
     onAuthStateChanged(auth, async (user) => {
@@ -435,8 +411,8 @@
             if (csvBtn) {
                 csvBtn.onclick = async () => {
                     try {
-                        const { categories, products } = await loadMenuFromDb(db, tenantId);
-                        if (!products.length) { toast('لا توجد أصناف للتصدير', 'error'); return; }
+                        const { categories, products } = await loadPublishedMenu(db, tenantId);
+                        if (!products.length) { toast('لا توجد نسخة منشورة للتصدير — انشر المنيو من تطبيق Lamsa Local أولاً', 'error'); return; }
                         downloadProductsCsv(products, categories, t.name || tenantId);
                         toast(`تم تصدير ${products.length} صنف إلى CSV`);
                         window.lamsaNotify && lamsaNotify('تصدير CSV', `${products.length} صنف من ${t.name || tenantId}`, 'success');
@@ -444,17 +420,37 @@
                 };
             }
 
-            createTenantInfoEditor($('tenantInfoMount'), {
-                db, tenantSlug: tenantId, canEditStatus: false,
-                getPublicLink: (s) => `${publicBase()}/r/${s}`
-            });
-            createMenuEditor($('menuMount'), {
-                db, tenantSlug: tenantId, tenantCurrency: t.currency || '₪'
-            });
+            const infoMount = $('tenantInfoMount');
+            if (infoMount) {
+                infoMount.innerHTML = `
+                    <div class="panel" style="line-height:1.9;">
+                        <h3><i class="fa-solid fa-store"></i> بيانات المطعم</h3>
+                        <div><b>الاسم:</b> ${esc(t.name || tenantId)}</div>
+                        <div><b>الرابط:</b> <span dir="ltr">/r/${esc(tenantId)}</span></div>
+                        <div><b>العملة:</b> ${esc(t.currency || '₪')}</div>
+                        <div><b>الهاتف:</b> ${esc(t.phone || '—')}</div>
+                        <div class="hint" style="margin-top:10px;">بيانات المطعم التشغيلية تُعدَّل في تطبيق Lamsa Local. هذه اللوحة للعرض والتصدير ومشاركة الرابط فقط.</div>
+                    </div>`;
+            }
+            const menuMount = $('menuMount');
+            if (menuMount) {
+                menuMount.innerHTML = `
+                    <div class="card" style="padding:24px;line-height:1.9;">
+                        <h3 style="margin-top:0;"><i class="fa-solid fa-laptop"></i> تحرير المنيو أصبح محلياً</h3>
+                        <p>في إصدار V3 أصبحت SQLite المحلية هي المصدر الوحيد للمنيو التشغيلي.
+                        لا يمكن تعديل الأصناف من لوحة المطعم السحابية.</p>
+                        <p>افتح تطبيق <b>Lamsa Local</b> أو واجهة التشغيل المحلية، عدّل المنيو،
+                        ثم اضغط <b>نشر المنيو</b> ليظهر هنا وفي صفحة العملاء.</p>
+                        <p class="muted">هذه الصفحة للعرض والتصدير ومشاركة الرابط فقط.</p>
+                    </div>`;
+            }
 
-            // حالة المنيو/القالب/آخر تعديل/حالة المنتجات + محرر التصميم بنفس مسار الأدمن
+            // حالة المنيو/القالب/آخر تعديل/حالة المنتجات — قراءة فقط من النسخة المنشورة
             renderManagerStats(t, db).catch(() => {});
-            initManagerDesignEditor({ role: u.role, tenantId, uid: user.uid }).catch(() => {});
+            const brandingMount = $('brandingEditorMount');
+            if (brandingMount) brandingMount.innerHTML = '';
+            const brandingPreview = $('brandingPreviewMount');
+            if (brandingPreview) brandingPreview.innerHTML = '';
         } catch (err) {
             showLoginError('تعذر التحقق من الحساب: ' + err.message);
         }

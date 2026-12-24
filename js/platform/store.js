@@ -11,6 +11,23 @@ export function createMemoryPlatformStore(seed = {}) {
     const plans = new Map((seed.plans || []).map(p => [p.id, clone(p)]));
     let audit = clone(seed.audit || []);
     const admins = new Map((seed.admins || []).map(a => [a.uid, clone(a)]));
+    const branches = new Map();
+    for (const branch of seed.branches || []) {
+        const list = branches.get(branch.tenantId) || new Map();
+        list.set(branch.id, clone(branch));
+        branches.set(branch.tenantId, list);
+    }
+    const members = new Map();
+    for (const member of seed.members || []) {
+        const list = members.get(member.tenantId) || new Map();
+        list.set(member.uid, clone(member));
+        members.set(member.tenantId, list);
+    }
+    const invoices = new Map((seed.invoices || []).map(i => [i.id, clone(i)]));
+    const templates = new Map((seed.templates || []).map(t => [t.id, clone(t)]));
+    const addons = new Map((seed.addons || []).map(a => [a.id, clone(a)]));
+    let releases = clone(seed.releases || []);
+    const notifications = new Map((seed.notifications || []).map(n => [n.id, clone(n)]));
 
     function clone(value) {
         return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -40,7 +57,75 @@ export function createMemoryPlatformStore(seed = {}) {
             return audit.filter(a => !tenantId || a.tenantId === tenantId).slice(0, limit).map(clone);
         },
         async getAdmin(uid) { return admins.has(uid) ? clone(admins.get(uid)) : null; },
-        async listAdmins() { return [...admins.values()].map(clone); }
+        async listAdmins() { return [...admins.values()].map(clone); },
+
+        async listBranches(tenantId) { return [...(branches.get(tenantId)?.values() || [])].map(clone); },
+        async saveBranch(tenantId, branch) {
+            const list = branches.get(tenantId) || new Map();
+            list.set(branch.id, clone(branch));
+            branches.set(tenantId, list);
+            return clone(branch);
+        },
+        async deleteBranch(tenantId, branchId) {
+            branches.get(tenantId)?.delete(branchId);
+            return true;
+        },
+
+        async listMembers(tenantId) { return [...(members.get(tenantId)?.values() || [])].map(clone); },
+        async saveMember(tenantId, member) {
+            const list = members.get(tenantId) || new Map();
+            list.set(member.uid, clone(member));
+            members.set(tenantId, list);
+            return clone(member);
+        },
+        async deleteMember(tenantId, uid) {
+            members.get(tenantId)?.delete(uid);
+            return true;
+        },
+
+        async listInvoices({ tenantId = null, limit = 500 } = {}) {
+            return [...invoices.values()]
+                .filter(item => !tenantId || item.tenantId === tenantId)
+                .sort((a, b) => String(b.issuedAt).localeCompare(String(a.issuedAt)))
+                .slice(0, limit).map(clone);
+        },
+        async getInvoice(invoiceId) { return invoices.has(invoiceId) ? clone(invoices.get(invoiceId)) : null; },
+        async saveInvoice(invoice) {
+            invoices.set(invoice.id, clone(invoice));
+            return clone(invoice);
+        },
+
+        async listTemplates() { return [...templates.values()].map(clone); },
+        async saveTemplate(template) {
+            templates.set(template.id, clone(template));
+            return clone(template);
+        },
+
+        async listAddons() { return [...addons.values()].map(clone); },
+        async saveAddon(addon) {
+            addons.set(addon.id, clone(addon));
+            return clone(addon);
+        },
+
+        async listReleases({ limit = 50 } = {}) {
+            return releases.slice(0, limit).map(clone);
+        },
+        async saveRelease(release) {
+            releases = [clone(release), ...releases.filter(item => item.id !== release.id)].slice(0, 500);
+            return clone(release);
+        },
+
+        async listNotifications({ limit = 100, tenantId = null } = {}) {
+            return [...notifications.values()]
+                .filter(item => !tenantId || item.audience === 'all' || item.tenantId === tenantId)
+                .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+                .slice(0, limit).map(clone);
+        },
+        async getNotification(notificationId) { return notifications.has(notificationId) ? clone(notifications.get(notificationId)) : null; },
+        async saveNotification(notification) {
+            notifications.set(notification.id, clone(notification));
+            return clone(notification);
+        }
     };
 }
 

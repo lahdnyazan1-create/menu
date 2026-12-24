@@ -79,3 +79,74 @@ node -e "import('./platform-service/migrations/index.mjs').then(async m=>{
 | تسريب مفتاح | مسؤول المنصة | نوع المفتاح، وقت الاكتشاف |
 | تعطل البيع | مدير المطعم | حالة الوردية، آخر فاتورة، رسالة الخطأ |
 | فشل نشر | مسؤول المنصة | `publishing/status` والبصمة |
+
+---
+
+# V3 — Runbooks جديدة
+
+## R-V3-1: عامل الطلبات متوقف
+
+**الأعراض:** `orders` سحابية `pending_delivery` لا تنقص.
+
+```bash
+curl -H "authorization: Bearer $TOKEN" -H "x-device-key: $KEY" \
+  https://host/api/v1/orders/inbox/sync/status
+```
+
+1. تحقق من `configured` و`last.error`.
+2. اختبر الشبكة/الوقت (`STALE_OR_INVALID_TIMESTAMP` = ساعة).
+3. شغّل دورة يدوية:
+   `POST /api/v1/orders/inbox/sync`.
+4. راقب `stored/acknowledged/rejected`.
+5. `BAD_ORDER_SIGNATURE` = سر مختلف أو تعديل؛ لا تعتمد الطلب.
+
+## R-V3-2: مهمة صادر عالقة
+
+```bash
+GET  /api/v1/outbox?status=pending
+POST /api/v1/outbox/{id}/retry
+POST /api/v1/outbox/drain
+```
+
+- `attempts >= maxAttempts` → أصلح السبب ثم retry.
+- `running` عالقة تُعاد تلقائياً بعد 5 دقائق عند restart.
+- لا تحذف صفوف الصادر يدوياً.
+
+## R-V3-3: جهاز ملغى
+
+1. تأكد من `GET /api/v1/licensing/status` → `cloud.revoked=true`.
+2. الكتابة ممنوعة `403 LICENSE_INACTIVE`.
+3. إن كان الإلغاء خاطئاً: أعد تفعيل الجهاز سحابياً ثم `refresh`.
+4. لا تنسخ مفتاح جهاز ملغى.
+
+## R-V3-4: منيو عام لا يظهر
+
+1. `GET /api/v1/publishing/status`.
+2. إن لم يوجد نشر: `POST /api/v1/publishing/menu`.
+3. تحقق من `tenants/{slug}/menu_versions/published`.
+4. تحقق من `public/profile`.
+5. لا تعِد `live_fallback`؛ أصلح النشر.
+
+## R-V3-5: استعادة سحابية
+
+1. `GET /api/backups` → `cloud.last`.
+2. `POST /api/backups/download {name}` للفحص.
+3. `POST /api/backups/download {name, restore:true}`.
+4. تحقق من `integrity` و`safety`.
+5. اختبر بيعاً/تقريراً.
+
+## R-V3-6: تسريب سر
+
+1. أوقف العمال/الخدمة.
+2. دوّر السر في Secret Manager/البيئة.
+3. أعد نشر الدوال (خارج V3) أو حدّث env المحلي.
+4. ألغِ الأجهزة المشبوهة.
+5. راجع السجلات بلا نسخ الأسرار.
+
+## R-V3-7: فشل بناء مثبّت ويندوز
+
+1. تأكد Node 22 + Inno Setup 6.
+2. `npm run desktop:pack:win` منفصلاً.
+3. تحقق من `dist\Lamsa Local-win32-x64\Lamsa Local.exe`.
+4. `ISCC /DAppVersion=3.0.0 tools/windows/Lamsa.iss`.
+5. راجع `dist\installer`.

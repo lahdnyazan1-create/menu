@@ -52,6 +52,9 @@ test('واجهة الأجهزة: تعرض الأجهزة الحقيقية من �
         assert.match(html, /1\.1\.0/, 'إصدار التطبيق غير معروض');
         assert.match(html, /هذا الجهاز/, 'الجهاز الحالي غير مميز');
         assert.match(html, /فعّال/, 'حالة الجهاز غير معروضة');
+        assert.ok(html.includes(t.service.db().tenantId), 'معرّف المطعم غير معروض');
+        assert.match(html, /الترخيص:/, 'حالة الترخيص غير معروضة');
+        assert.match(html, /التسجيل:/, 'حالة التسجيل غير معروضة');
         assert.equal(html.includes('جارٍ تحميل الأجهزة'), false);
     } finally {
         await t.stop();

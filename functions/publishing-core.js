@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 
 const MAX_PRODUCTS = 3000;
 const MAX_CATEGORIES = 200;
-const PUBLIC_PRODUCT_FIELDS = ['id', 'name', 'categoryId', 'category', 'description', 'image', 'images', 'active', 'available', 'prices', 'price', 'sizes', 'modifiers', 'extras', 'tags'];
+const PUBLIC_PRODUCT_FIELDS = ['id', 'name', 'cat', 'categoryId', 'category', 'desc', 'description', 'badge', 'img', 'image', 'images', 'active', 'available', 'prices', 'price', 'hasSizes', 'sizes', 'hasExtras', 'extraData', 'extras', 'modifiers', 'tags', 'order'];
 
 export function canonicalJson(value) {
     if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -67,7 +67,8 @@ export function normalizePublishPayload(input = {}) {
             categories: categories.slice(0, MAX_CATEGORIES).map(category => ({
                 id: String(category?.id || '').slice(0, 120),
                 name: String(category?.name || '').slice(0, 120),
-                sort: Number(category?.sort) || 0
+                order: Number(category?.order ?? category?.sort) || 0,
+                sort: Number(category?.sort ?? category?.order) || 0
             })).filter(category => category.id),
             products: products.slice(0, MAX_PRODUCTS).map(sanitizePublicProduct).filter(product => product.id)
         }

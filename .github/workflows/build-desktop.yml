@@ -39,6 +39,10 @@ jobs:
       - name: Smoke test packaged app
         shell: pwsh
         run: |
+          $env:LAMSA_TENANT_ID = "rest-smoke-ci"
+          node desktop/smoke-fixture.mjs --out dist/smoke --tenant $env:LAMSA_TENANT_ID
+          $env:LAMSA_PLATFORM_PUBLIC_KEY_FILE = (Resolve-Path "dist/smoke/public.pem").Path
+          $env:LAMSA_SMOKE_CONFIG_FILE = (Resolve-Path "dist/smoke/config.json").Path
           $exe = "dist/Lamsa Local-win32-x64/Lamsa Local.exe"
           $process = Start-Process -FilePath $exe -ArgumentList "--smoke" -PassThru -Wait
           $log = Join-Path $env:LOCALAPPDATA "Lamsa Desktop/data/desktop.log"

@@ -59,6 +59,8 @@ export async function bootTenant({
         deviceKey,
         platformPublicKey: publicKey === null ? keys.publicKey : publicKey,
         logger: silent,
+        // اختبارات التخزين القديمة تحتاج /api/commit؛ الإنتاج لا يفعّله.
+        allowLegacyCommit: true,
         ...serviceOptions
     });
     const { port, protocol } = await service.listen({ port: 0, host });

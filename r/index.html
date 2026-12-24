@@ -785,7 +785,7 @@
 
 <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-app.js";
-    import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-firestore.js";
+    import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-firestore.js";
     import { firebaseConfig } from "../js/firebase-config.js";
     const PUBLIC_ORDER_URL = window.LAMSA_PUBLIC_ORDER_URL
         || `https://europe-west1-${firebaseConfig.projectId}.cloudfunctions.net/publicOrder`;
@@ -1167,12 +1167,8 @@
 
     async function boot() {
         try {
-            // وثيقة عامة صريحة الحقول؛ السقوط للوثيقة الأم للتوافق مع المطاعم
-            // التي لم تُنشأ لها وثيقة عامة بعد (قبل نشر قواعد الأمان الجديدة).
-            let snap = await getDoc(doc(db, "tenants", slug, "public", "profile"));
-            if (!snap.exists()) {
-                snap = await getDoc(doc(db, "tenants", slug));
-            }
+            // الملف العام فقط — لا قراءة مباشرة لوثيقة المطعم الأم أو بيانات التشغيل.
+            const snap = await getDoc(doc(db, "tenants", slug, "public", "profile"));
             if (!snap.exists()) {
                 showState('🔍', 'المطعم غير موجود', `لم يتم العثور على مطعم بالرابط «${slug}» — تأكد من صحة الرابط أو تواصل مع المطعم.`);
                 return;
@@ -1183,6 +1179,31 @@
                 showState('⏸️', 'المنيو غير متاح حالياً', 'هذا المطعم أوقف قائمته الرقمية مؤقتاً. نرجو المحاولة لاحقاً.', { showFallbackLogo: true });
                 return;
             }
+
+            // المصدر الوحيد للمنيو التشغيلي هو النسخة المنشورة. لا categories/products الحية.
+            const publishedSnap = await getDoc(doc(db, "tenants", slug, "menu_versions", "published"));
+            if (!publishedSnap.exists()) {
+                showState('📭', 'المنيو لم يُنشر بعد', 'لم ينشر المطعم نسخته العامة بعد. نرجو المحاولة لاحقاً.', { showFallbackLogo: true });
+                return;
+            }
+            const published = publishedSnap.data() || {};
+            if (published.active === false || published.unpublished === true
+                || ['draft', 'archived', 'unpublished'].includes(String(published.status || ''))) {
+                showState('⏸️', 'المنيو غير متاح حالياً', 'النسخة المنشورة من المنيو غير متاحة.', { showFallbackLogo: true });
+                return;
+            }
+            if (published.stale === true || published.status === 'stale') {
+                showState('⚠️', 'المنيو يحتاج تحديثاً', 'النسخة المنشورة قديمة — يرجى التواصل مع المطعم.', { showFallbackLogo: true });
+                return;
+            }
+            const catalog = published.catalog && typeof published.catalog === 'object' ? published.catalog : {};
+            categories = Array.isArray(catalog.categories) ? catalog.categories.filter(c => c && c.id) : [];
+            products = Array.isArray(catalog.products) ? catalog.products.filter(p => p && p.id) : [];
+            if (catalog.tenant && typeof catalog.tenant === 'object') {
+                tenant = { ...catalog.tenant, ...tenant, name: tenant.name || catalog.tenant.name || '' };
+            }
+            window.__LAMSA_PUBLISHED_VERSION__ = published.version ?? published.versionNo ?? null;
+            window.__LAMSA_PUBLISHED_HASH__ = published.hash || null;
 
             // تحميل إعدادات التصميم المنشورة (branding/published) ودمج القالب
             // (على الأرجح القالب الافتراضي legacy؛ فشل قراءة التخصيص
@@ -1230,51 +1251,28 @@
             loadCart();
             window.updateCartUI();
 
-            let catsReady = false;
-            let prodsReady = false;
-            const paint = () => {
-                categories.sort((a, b) => ((a.order ?? 999999) - (b.order ?? 999999)));
-                products.sort((a, b) => ((a.order ?? 999999) - (b.order ?? 999999)));
-                if (categories.length === 0) {
-                    $('dynamicTabs').innerHTML = '';
-                    $('menu-grid').innerHTML = `<div class="empty-state"><i class="fa-solid fa-utensils"></i><p>لا توجد أصناف</p></div>`;
-                    finishSplash();
-                    return;
-                }
-                $('dynamicTabs').innerHTML = categories.map((cat, idx) => {
-                    const id = safeId(cat.id);
-                    if (!id) return '';
-                    return `<button type="button" class="tab ${idx === 0 ? 'active' : ''}" id="tab-${id}" onclick="scrollToCategory('${id}')">${esc(cat.name)}</button>`;
-                }).join('');
-                if (products.length === 0) {
-                    $('menu-grid').innerHTML = `<div class="empty-state"><i class="fa-solid fa-utensils"></i><p>لا توجد أصناف</p></div>`;
-                } else {
-                    renderFullMenu();
-                }
+            categories.sort((a, b) => ((a.order ?? a.sort ?? 999999) - (b.order ?? b.sort ?? 999999)));
+            products.sort((a, b) => ((a.order ?? 999999) - (b.order ?? 999999)));
+            if (categories.length === 0) {
+                $('dynamicTabs').innerHTML = '';
+                $('menu-grid').innerHTML = `<div class="empty-state"><i class="fa-solid fa-utensils"></i><p>لا توجد أصناف</p></div>`;
                 finishSplash();
-            };
-
-            onSnapshot(collection(db, "tenants", slug, "categories"), (snap) => {
-                categories = [];
-                snap.forEach(d => categories.push({ id: d.id, ...d.data() }));
-                catsReady = true;
-                if (prodsReady) paint();
-            }, (err) => {
-                showState('⚠️', 'حدث خلل', 'تعذر تحميل الأقسام — حاول تحديث الصفحة.');
-                console.error(err);
-            });
-            onSnapshot(collection(db, "tenants", slug, "products"), (snap) => {
-                products = [];
-                snap.forEach(d => products.push({ id: d.id, ...d.data() }));
-                prodsReady = true;
-                if (catsReady) paint();
-            }, (err) => {
-                showState('⚠️', 'حدث خلل', 'تعذر تحميل الأصناف — حاول تحديث الصفحة.');
-                console.error(err);
-            });
+                return;
+            }
+            $('dynamicTabs').innerHTML = categories.map((cat, idx) => {
+                const id = safeId(cat.id);
+                if (!id) return '';
+                return `<button type="button" class="tab ${idx === 0 ? 'active' : ''}" id="tab-${id}" onclick="scrollToCategory('${id}')">${esc(cat.name)}</button>`;
+            }).join('');
+            if (products.length === 0) {
+                $('menu-grid').innerHTML = `<div class="empty-state"><i class="fa-solid fa-utensils"></i><p>لا توجد أصناف</p></div>`;
+            } else {
+                renderFullMenu();
+            }
+            finishSplash();
 
         } catch (err) {
-            showState('⚠️', 'حدث خلل', 'تعذر الاتصال بقاعدة البيانات — حاول تحديث الصفحة.');
+            showState('⚠️', 'حدث خلل', 'تعذر تحميل النسخة المنشورة من المنيو — حاول تحديث الصفحة.');
             console.error(err);
         }
     }

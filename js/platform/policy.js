@@ -7,6 +7,7 @@
 // ============================================================
 
 import { resolveEntitlements, checkAccess, resolveMemberPermissions, hasFeature } from './licensing.js';
+import { validatePermissions } from './roles.js';
 import { PLATFORM_PERMISSIONS, hasPermission, resolveRolePermissions } from './roles.js';
 
 export const DENY = {
@@ -47,7 +48,8 @@ export function buildActor({ uid, userDoc = null, memberDoc = null, platformAdmi
             tenantId: memberDoc.tenantId || memberDoc.tenant || null,
             role: memberDoc.role || 'cashier',
             active: memberDoc.active !== false,
-            customRole: memberDoc.customRole || null
+            customRole: memberDoc.customRole || null,
+            permissions: Array.isArray(memberDoc.permissions) ? memberDoc.permissions : null
         }
         : null;
     if (!membership && userDoc?.tenantId) {
@@ -139,13 +141,17 @@ export function authorizeTenant({
     }
 
     // الصلاحيات تُحسب من الدور المحفوظ، لا من الواجهة
-    const permissions = membership
+    const rolePermissions = membership
         ? resolveMemberPermissions({
             role: membership.role,
             customRoles: tenant.customRoles || [],
             scope: 'tenant'
         })
         : [];
+    // تخصيص الصلاحيات يُكتب من لوحة المنصة فقط، ويُقصّ إلى الصلاحيات المعروفة.
+    const permissions = membership && Array.isArray(membership.permissions)
+        ? validatePermissions(membership.permissions, 'tenant')
+        : rolePermissions;
 
     const entitlements = resolveEntitlements({ tenant, plan: pickPlan(plans, tenant.planId), now });
 

@@ -33,9 +33,11 @@ export function createPublishHandler({ db, getSecret }) {
             return;
         }
         const ref = db.collection('tenants').doc(payload.tenantId).collection('menu_versions');
+        const platformRef = db.collection('platformTenants').doc(payload.tenantId);
         try {
             const result = await db.runTransaction(async transaction => {
                 const current = await transaction.get(ref.doc('published'));
+                const platformDoc = await transaction.get(platformRef);
                 const data = current.exists ? current.data() || {} : {};
                 if (data.hash === payload.hash && data.active !== false && data.unpublished !== true) {
                     return { duplicate: true, version: data.version ?? data.versionNo ?? payload.version, id: 'published' };
@@ -46,6 +48,17 @@ export function createPublishHandler({ db, getSecret }) {
                     transaction.set(ref.doc(`v${nextVersion}-${payload.hash.slice(0, 8)}`), { ...data, archivedAt: new Date().toISOString() });
                 }
                 transaction.set(ref.doc('published'), doc);
+                if (platformDoc.exists) {
+                    transaction.set(platformRef, {
+                        publishedMenu: {
+                            version: nextVersion,
+                            hash: payload.hash,
+                            publishedAt: payload.publishedAt,
+                            productCount: doc.productCount
+                        },
+                        updatedAt: new Date().toISOString()
+                    }, { merge: true });
+                }
                 return { duplicate: false, version: nextVersion, id: 'published' };
             });
             res.status(200).json({ ok: true, ...result });

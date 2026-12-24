@@ -417,6 +417,40 @@ export function createActions(app) {
             );
         },
 
+        // ---------------- نشر المنيو ----------------
+        async publishMenu({ force = false } = {}) {
+            if (app.store.mode !== 'service' || !app.store.publishMenu) {
+                fail(new Error('النشر السحابي متاح فقط عند الاتصال بخدمة المطعم'));
+                return null;
+            }
+            try {
+                const result = await app.store.publishMenu({ force });
+                if (result?.unchanged) ok('المنيو منشور مسبقاً — لا تغييرات');
+                else ok(`تم نشر المنيو — الإصدار ${result?.version ?? ''}`);
+                app.rerender();
+                return result;
+            } catch (err) {
+                fail(err);
+                return null;
+            }
+        },
+
+        async rollbackMenu(version) {
+            if (app.store.mode !== 'service' || !app.store.rollbackMenu) {
+                fail(new Error('التراجع عن النشر متاح فقط عند الاتصال بخدمة المطعم'));
+                return null;
+            }
+            try {
+                const result = await app.store.rollbackMenu(version);
+                ok(`تم التراجع ونشر الإصدار ${result?.version ?? ''}`);
+                app.rerender();
+                return result;
+            } catch (err) {
+                fail(err);
+                return null;
+            }
+        },
+
         // ---------------- الورديات ----------------
         async openShift(branchId, openingFloat) {
             if (app.store.mode === 'service' && app.store.openShift) {
@@ -692,7 +726,18 @@ export function createActions(app) {
         },
 
         // ---------------- الإعدادات ----------------
-        saveCategory(draft = {}) {
+        async saveCategory(draft = {}) {
+            if (app.store.mode === 'service' && app.store.saveCategory) {
+                try {
+                    const result = await app.store.saveCategory(draft);
+                    ok(draft.id ? 'تم تحديث التصنيف على السيرفر' : 'تمت إضافة التصنيف على السيرفر');
+                    app.rerender();
+                    return result?.category || result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(() => {
                 const name = String(draft.name || '').trim();
                 if (!name) throw new Error('اسم التصنيف مطلوب');
@@ -711,7 +756,18 @@ export function createActions(app) {
             }, 'تم حفظ التصنيف');
         },
 
-        deleteCategory(categoryId) {
+        async deleteCategory(categoryId) {
+            if (app.store.mode === 'service' && app.store.deleteCategory) {
+                try {
+                    const result = await app.store.deleteCategory(categoryId);
+                    ok('تم حذف التصنيف من السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(() => {
                 const state = get();
                 if ((state.products || []).some(p => p.cat === categoryId)) {
@@ -721,7 +777,34 @@ export function createActions(app) {
             }, 'تم حذف التصنيف');
         },
 
-        saveProduct(draft = {}) {
+        async saveProduct(draft = {}) {
+            if (app.store.mode === 'service' && app.store.saveProduct) {
+                try {
+                    const current = get();
+                    const existing = draft.id ? (current.products || []).find(product => product.id === draft.id) : null;
+                    const price = Number(draft.price);
+                    const prices = { ...(existing?.prices || {}) };
+                    if (Number.isFinite(price) && price >= 0) prices['عادي'] = price;
+                    if (!Object.keys(prices).length) throw new Error('سعر الصنف مطلوب');
+                    const result = await app.store.saveProduct({
+                        ...(draft.id ? { id: draft.id } : {}),
+                        name: draft.name,
+                        cat: draft.cat,
+                        prices,
+                        desc: draft.desc,
+                        img: draft.img,
+                        active: draft.active !== false,
+                        hasSizes: Boolean(existing?.hasSizes),
+                        extras: existing?.extras || []
+                    });
+                    ok(draft.id ? 'تم تحديث الصنف على السيرفر' : 'تمت إضافة الصنف على السيرفر');
+                    app.rerender();
+                    return result?.product || result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(() => {
                 const name = String(draft.name || '').trim();
                 if (!name) throw new Error('اسم الصنف مطلوب');
@@ -754,16 +837,44 @@ export function createActions(app) {
             }, draft.id ? 'تم تحديث الصنف' : 'تمت إضافة الصنف');
         },
 
-        toggleProduct(productId) {
+        async toggleProduct(productId) {
+            if (app.store.mode === 'service' && app.store.saveProduct) {
+                try {
+                    const product = (get().products || []).find(entry => entry.id === productId);
+                    if (!product) throw new Error('الصنف غير موجود');
+                    await app.store.saveProduct({
+                        ...product,
+                        id: productId,
+                        active: product.active === false
+                    });
+                    ok('تم تحديث حالة الصنف على السيرفر');
+                    app.rerender();
+                    return true;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(() => {
                 set(state => ({
                     ...state,
-                    products: (state.products || []).map(p => p.id === productId ? { ...p, active: p.active === false } : p)
+                    products: (state.products || []).map(p => p.id === productId ? { ...p, active: p.active !== false ? false : true } : p)
                 }));
             }, 'تم تحديث حالة الصنف');
         },
 
-        deleteProduct(productId) {
+        async deleteProduct(productId) {
+            if (app.store.mode === 'service' && app.store.deleteProduct) {
+                try {
+                    const result = await app.store.deleteProduct(productId);
+                    ok('تم حذف الصنف من السيرفر');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
             return perform(() => {
                 set(state => ({
                     ...state,

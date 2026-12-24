@@ -162,32 +162,6 @@ export function createLocalTransport({
     };
 }
 
-/**
- * نقل سحابي عبر Cloud Functions.
- * الدوال تتحقق من العضوية والميزة والترخيص على السيرفر.
- */
-export function createCloudTransport({ callFunction, tenantId } = {}) {
-    if (!callFunction) throw new Error('callFunction مطلوب');
-    return {
-        mode: 'cloud',
-        async push({ ops = [] } = {}) {
-            const result = await callFunction('opsSyncPush', { tenantId, ops });
-            if (!result?.ok) throw new Error(result?.error || 'فشل دفع العمليات');
-            return {
-                applied: result.applied || [],
-                duplicates: result.duplicates || [],
-                conflicts: result.conflicts || [],
-                cursor: result.cursor ?? null
-            };
-        },
-        async pull({ cursor = null } = {}) {
-            const result = await callFunction('opsSyncPull', { tenantId, cursor });
-            if (!result?.ok) throw new Error(result?.error || 'فشل سحب التغييرات');
-            return { changes: result.changes || [], cursor: result.cursor ?? cursor };
-        }
-    };
-}
-
 /** تخزين طابور المزامنة في IndexedDB (وليس LocalStorage) */
 export function createIndexedDbSyncStorage({ dbName = 'lamsa-sync', storeName = 'state', key = 'global' } = {}) {
     let dbPromise = null;

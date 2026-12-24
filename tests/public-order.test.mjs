@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     normalizePublicOrder, pricePublicOrder, createPublicOrderService,
-    createPublicOrderHandler, PublicOrderError, LIVE_CATALOG_FALLBACK_UNTIL
+    createPublicOrderHandler, PublicOrderError
 } from '../functions/public-orders.js';
 
 const products = [
@@ -108,6 +108,8 @@ test('public order: idempotency — نفس المفتاح لا يُنشئ طلب
     const first = await service.submit({ slug: 'demo-restaurant', body, ip: '1.2.3.4' });
     assert.equal(first.duplicate, false);
     assert.equal(first.order.total, 51);
+    assert.equal(first.order.deliveryStatus, 'pending_delivery', 'الطلب يدخل قائمة التسليم المحلي');
+    assert.ok(first.order.createdAtIso);
     const second = await service.submit({ slug: 'demo-restaurant', body, ip: '1.2.3.4' });
     assert.equal(second.duplicate, true);
     assert.equal(second.orderId, first.orderId);
@@ -179,37 +181,25 @@ test('public catalog: مفقود/غير منشور/قديم/موقوف لا يت
     );
 });
 
-test('public catalog: البديل الحي مؤقت ومُسجَّل، وبعد السقف يلزم تفعيل صريح', async () => {
+test('public catalog: المصدر الحي/غير المنشور مرفوض دائماً', async () => {
     const live = { products, source: 'live_fallback', version: null };
-    const before = await createPublicOrderService({
-        repo: fakeRepo({ catalog: live }), logger: silent
-    }).submit({
-        slug: 'demo-restaurant',
-        body: { idempotencyKey: 'catalog-live-0001', order: order([{ productId: 'p1', qty: 1 }]) }
-    });
-    assert.equal(before.order.catalogSource, 'live_fallback');
-    assert.equal(before.order.catalogVersion, null);
-
-    const future = () => new Date(LIVE_CATALOG_FALLBACK_UNTIL + 1000);
+    await assert.rejects(
+        () => createPublicOrderService({ repo: fakeRepo({ catalog: live }), logger: silent }).submit({
+            slug: 'demo-restaurant',
+            body: { idempotencyKey: 'catalog-live-0001', order: order([{ productId: 'p1', qty: 1 }]) }
+        }),
+        error => error.code === 'MENU_UNAVAILABLE'
+    );
     await assert.rejects(
         () => createPublicOrderService({
-            repo: fakeRepo({ catalog: live }), now: future, logger: silent
+            repo: fakeRepo({ catalog: live, settings: { vatRate: 0, publicMenu: { allowLiveCatalogFallback: true } } }),
+            logger: silent
         }).submit({
             slug: 'demo-restaurant',
-            body: { idempotencyKey: 'catalog-live-0002', order: order([{ productId: 'p1', qty: 1 }]) }
+            body: { idempotencyKey: 'catalog-live-0003', order: order([{ productId: 'p1', qty: 1 }]) }
         }),
-        error => error.code === 'CATALOG_NOT_PUBLISHED'
+        error => error.code === 'MENU_UNAVAILABLE'
     );
-
-    const explicit = await createPublicOrderService({
-        repo: fakeRepo({ catalog: live, settings: { vatRate: 0, publicMenu: { allowLiveCatalogFallback: true } } }),
-        now: future,
-        logger: silent
-    }).submit({
-        slug: 'demo-restaurant',
-        body: { idempotencyKey: 'catalog-live-0003', order: order([{ productId: 'p1', qty: 1 }]) }
-    });
-    assert.equal(explicit.order.catalogSource, 'live_fallback');
 
     const published = await createPublicOrderService({
         repo: fakeRepo({ catalog: { products, source: 'published', version: 7 } }), logger: silent

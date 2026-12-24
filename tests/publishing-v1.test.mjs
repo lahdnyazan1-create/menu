@@ -153,3 +153,75 @@ test('publishing v1: بناء الكتالوج نقي ويستبعد غير ال
     assert.equal(catalog.categories.length, 1);
     assert.equal(catalog.products[0].cost, undefined);
 });
+
+test('publishing v1: سجل الإصدارات والتراجع إلى إصدار منشور سابق', async () => {
+    const cloud = await fakeCloud();
+    process.env.LAMSA_PUBLISH_URL = cloud.url;
+    process.env.LAMSA_PUBLISH_SECRET = SECRET;
+    const t = await bootTenant();
+    try {
+        await seed(t);
+        const first = await t.call('POST', '/api/v1/publishing/menu', {});
+        assert.equal(first.status, 200);
+        const history1 = await t.call('GET', '/api/v1/publishing/history');
+        assert.equal(history1.body.history.length, 1);
+        assert.equal(history1.body.history[0].version, 1);
+        const originalHash = history1.body.history[0].hash;
+
+        const product = (await t.call('GET', '/api/v1/products')).body.rows[0];
+        const changed = await t.call('PATCH', `/api/v1/products/${product.id}`, {
+            idempotencyKey: 'publishing-price-change', prices: { 'عادي': 25 }
+        });
+        assert.equal(changed.status, 200);
+        const second = await t.call('POST', '/api/v1/publishing/menu', {});
+        assert.equal(second.status, 200);
+        assert.equal(second.body.version, 2);
+        assert.notEqual(second.body.hash, originalHash);
+
+        const rollback = await t.call('POST', '/api/v1/publishing/rollback', { version: 1 });
+        assert.equal(rollback.status, 200, JSON.stringify(rollback.body));
+        assert.equal(rollback.body.version, 3);
+        assert.equal(rollback.body.hash, originalHash);
+        assert.equal(rollback.body.rolledBackFrom, 1);
+        assert.equal(cloud.requests.length, 3);
+        assert.equal(cloud.requests[2].body.catalog.products[0].prices['عادي'], 20);
+
+        const history = await t.call('GET', '/api/v1/publishing/history');
+        assert.equal(history.body.history.length, 3);
+        assert.equal(history.body.history[0].version, 3);
+
+        const missing = await t.call('POST', '/api/v1/publishing/rollback', { version: 99 });
+        assert.equal(missing.status, 404);
+        assert.equal(missing.body.error, 'PUBLISH_VERSION_NOT_FOUND');
+    } finally {
+        await t.stop();
+        cloud.server.close();
+        delete process.env.LAMSA_PUBLISH_URL;
+        delete process.env.LAMSA_PUBLISH_SECRET;
+    }
+});
+
+test('publishing v1: النشر عبر الصادر المتين يعمل ويُستأنف', async () => {
+    const cloud = await fakeCloud();
+    process.env.LAMSA_PUBLISH_URL = cloud.url;
+    process.env.LAMSA_PUBLISH_SECRET = SECRET;
+    const t = await bootTenant({ serviceOptions: { autoStartOutbox: false, autoStartDelivery: false } });
+    try {
+        await seed(t);
+        const queued = await t.call('POST', '/api/v1/publishing/menu', { queue: true, idempotencyKey: 'publish-queue-1' });
+        assert.equal(queued.status, 202, JSON.stringify(queued.body));
+        assert.equal(queued.body.job.type, 'menu.publish');
+        const drained = await t.call('POST', '/api/v1/outbox/drain', {});
+        assert.equal(drained.status, 200);
+        assert.equal(drained.body.results[0].ok, true, JSON.stringify(drained.body.results[0]));
+        assert.equal(drained.body.results[0].job.status, 'done');
+        assert.equal(cloud.requests.length, 1);
+        const history = await t.call('GET', '/api/v1/publishing/history');
+        assert.equal(history.body.history.length, 1);
+    } finally {
+        await t.stop();
+        cloud.server.close();
+        delete process.env.LAMSA_PUBLISH_URL;
+        delete process.env.LAMSA_PUBLISH_SECRET;
+    }
+});
