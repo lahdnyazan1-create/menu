@@ -21,6 +21,17 @@ import { DEFAULT_PLANS } from './platform/plans.js';
 import { createFirestorePlatformStore } from './platform-store.mjs';
 import { createTenantAccess } from './tenant-access.js';
 import { resolveMemberPermissions } from './platform/licensing.js';
+import { TENANT_ROLES } from './platform/roles.js';
+import {
+    saasOverview, listBranches, saveBranch, deleteBranch,
+    listMembers, saveMember, removeMember,
+    setSubscription, listInvoices, createInvoice, setInvoiceStatus,
+    listTemplates, saveTemplate, assignTemplate,
+    getMenuExperience, saveMenuExperience,
+    listAddons, saveAddon, setTenantAddon,
+    listNotifications, createNotification, markNotificationRead,
+    listReleases, createRelease, getOnboarding, setOnboardingStep
+} from './platform/saas.js';
 
 const REGION = 'europe-west1';
 
@@ -322,6 +333,9 @@ export function createPlatformFunctions({ db, env = process.env, signingKeySecre
         /** أجهزة المطعم المسجلة سحابياً (لتشخيص الإلغاء والدعم). */
         platformListDevices: callable('platformListDevices', async request => {
             const { actor } = await platformActor(request);
+            const { authorizePlatform } = await import('./platform/policy.js');
+            const check = authorizePlatform({ actor, permission: 'platform.devices.view' });
+            if (!check.allowed) throw new HttpsError('permission-denied', check.reason);
             const tenantId = String(request.data?.tenantId || '');
             if (!tenantId) throw Object.assign(new Error('المطعم مطلوب'), { code: 'INVALID_INPUT' });
             const snap = await db.collection('tenants').doc(tenantId).collection('devices').limit(200).get();
@@ -334,6 +348,9 @@ export function createPlatformFunctions({ db, env = process.env, signingKeySecre
         /** إلغاء جهاز (revocation) — يصبح للقراءة فقط عند أول تحديث ترخيص. */
         platformRevokeDevice: callable('platformRevokeDevice', async request => {
             const { actor } = await platformActor(request);
+            const { authorizePlatform } = await import('./platform/policy.js');
+            const check = authorizePlatform({ actor, permission: 'platform.devices.manage' });
+            if (!check.allowed) throw new HttpsError('permission-denied', check.reason);
             const tenantId = String(request.data?.tenantId || '');
             const installationId = String(request.data?.installationId || '');
             if (!tenantId || !installationId) {
@@ -353,6 +370,198 @@ export function createPlatformFunctions({ db, env = process.env, signingKeySecre
                 detail: `إلغاء جهاز: ${installationId}`
             });
             return { installationId, status: 'revoked', revokedAt: at };
+        }),
+
+        // ---------------- SaaS: فروع/مستخدمون/فوترة/قوالب/إضافات/إشعارات ----------------
+        platformSaasOverview: callable('platformSaasOverview', async request => {
+            const { actor } = await platformActor(request);
+            return { overview: await saasOverview({ actor, store }) };
+        }),
+
+        platformListBranches: callable('platformListBranches', async request => {
+            const { actor } = await platformActor(request);
+            return { branches: await listBranches({ actor, store, tenantId: String(request.data?.tenantId || '') }) };
+        }),
+
+        platformSaveBranch: callable('platformSaveBranch', async request => {
+            const { actor } = await platformActor(request);
+            return { branch: await saveBranch({ actor, store, tenantId: String(request.data?.tenantId || ''), branch: request.data?.branch || {} }) };
+        }),
+
+        platformDeleteBranch: callable('platformDeleteBranch', async request => {
+            const { actor } = await platformActor(request);
+            return deleteBranch({ actor, store, tenantId: String(request.data?.tenantId || ''), branchId: String(request.data?.branchId || '') });
+        }),
+
+        platformListMembers: callable('platformListMembers', async request => {
+            const { actor } = await platformActor(request);
+            return { members: await listMembers({ actor, store, tenantId: String(request.data?.tenantId || '') }) };
+        }),
+
+        /** دعوة عضو فريق: ينشئ حساب مصادقة + عضوية بدور وصلاحيات محسوبة على السيرفر. */
+        platformInviteMember: callable('platformInviteMember', async request => {
+            const { actor } = await platformActor(request);
+            const { authorizePlatform } = await import('./platform/policy.js');
+            const check = authorizePlatform({ actor, permission: 'platform.tenants.manage' });
+            if (!check.allowed) throw new HttpsError('permission-denied', check.reason);
+            const tenantId = String(request.data?.tenantId || '');
+            const email = String(request.data?.email || '').trim().toLowerCase();
+            const name = String(request.data?.name || '').slice(0, 80);
+            const role = String(request.data?.role || 'cashier');
+            const permissions = Array.isArray(request.data?.permissions) ? request.data.permissions : null;
+            if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpsError('invalid-argument', 'بريد المستخدم غير صالح');
+            if (!TENANT_ROLES[role]) throw new HttpsError('invalid-argument', 'دور المستخدم غير معروف');
+            const tenant = await store.getTenant(tenantId);
+            if (!tenant) throw new HttpsError('not-found', 'المطعم غير موجود');
+            const currentMembers = await store.listMembers(tenantId);
+            if (!currentMembers.some(item => item.email === email)) {
+                const plan = await store.getPlan(tenant.planId);
+                const limit = Number(tenant.limits?.users ?? plan?.limits?.users ?? 0);
+                if (limit && currentMembers.filter(item => item.active !== false).length >= limit) {
+                    throw new HttpsError('failed-precondition', `حد المستخدمين في الباقة (${limit}) مكتمل`);
+                }
+            }
+            const auth = getAuth();
+            let userRecord;
+            try { userRecord = await auth.getUserByEmail(email); }
+            catch { userRecord = await auth.createUser({ email, displayName: name || email, disabled: false }); }
+            const userRef = db.doc(`users/${userRecord.uid}`);
+            const userSnap = await userRef.get();
+            const existingUser = userSnap.exists ? userSnap.data() : {};
+            if (existingUser.tenantId && existingUser.tenantId !== tenantId) {
+                throw new HttpsError('failed-precondition', 'هذا البريد مرتبط بمطعم آخر');
+            }
+            const userPatch = {
+                name: name || existingUser.name || email,
+                email,
+                active: true,
+                tenantId,
+                role,
+                updatedAt: new Date().toISOString()
+            };
+            if (Array.isArray(permissions)) userPatch.permissions = permissions;
+            await userRef.set(userPatch, { merge: true });
+            const member = await saveMember({
+                actor, store, tenantId,
+                member: { uid: userRecord.uid, name: name || existingUser.name || email.split('@')[0], email, role, permissions, active: true }
+            });
+            const resetLink = await auth.generatePasswordResetLink(email);
+            return { member, resetLink };
+        }),
+
+        platformSaveMember: callable('platformSaveMember', async request => {
+            const { actor } = await platformActor(request);
+            const member = await saveMember({
+                actor, store,
+                tenantId: String(request.data?.tenantId || ''),
+                member: request.data?.member || {}
+            });
+            return { member };
+        }),
+
+        platformRemoveMember: callable('platformRemoveMember', async request => {
+            const { actor } = await platformActor(request);
+            return removeMember({ actor, store, tenantId: String(request.data?.tenantId || ''), uid: String(request.data?.uid || '') });
+        }),
+
+        platformSetSubscription: callable('platformSetSubscription', async request => {
+            const { actor } = await platformActor(request);
+            return { tenant: await setSubscription({ actor, store, tenantId: String(request.data?.tenantId || ''), subscription: request.data?.subscription || {} }) };
+        }),
+
+        platformListInvoices: callable('platformListInvoices', async request => {
+            const { actor } = await platformActor(request);
+            return { invoices: await listInvoices({ actor, store, tenantId: request.data?.tenantId || null, limit: request.data?.limit || 200 }) };
+        }),
+
+        platformCreateInvoice: callable('platformCreateInvoice', async request => {
+            const { actor } = await platformActor(request);
+            return { invoice: await createInvoice({ actor, store, tenantId: String(request.data?.tenantId || ''), invoice: request.data?.invoice || {} }) };
+        }),
+
+        platformSetInvoiceStatus: callable('platformSetInvoiceStatus', async request => {
+            const { actor } = await platformActor(request);
+            return { invoice: await setInvoiceStatus({ actor, store, invoiceId: String(request.data?.invoiceId || ''), status: String(request.data?.status || ''), method: request.data?.method || null, reference: request.data?.reference || null }) };
+        }),
+
+        platformListTemplates: callable('platformListTemplates', async request => {
+            const { actor } = await platformActor(request);
+            return { templates: await listTemplates({ actor, store }) };
+        }),
+
+        platformSaveTemplate: callable('platformSaveTemplate', async request => {
+            const { actor } = await platformActor(request);
+            return { template: await saveTemplate({ actor, store, template: request.data?.template || {} }) };
+        }),
+
+        platformAssignTemplate: callable('platformAssignTemplate', async request => {
+            const { actor } = await platformActor(request);
+            return { tenant: await assignTemplate({ actor, store, tenantId: String(request.data?.tenantId || ''), templateId: String(request.data?.templateId || '') }) };
+        }),
+
+        platformGetMenuExperience: callable('platformGetMenuExperience', async request => {
+            const { actor } = await platformActor(request);
+            return getMenuExperience({ actor, store, tenantId: String(request.data?.tenantId || '') });
+        }),
+
+        platformSaveMenuExperience: callable('platformSaveMenuExperience', async request => {
+            const { actor } = await platformActor(request);
+            return { tenant: await saveMenuExperience({ actor, store, tenantId: String(request.data?.tenantId || ''), experience: request.data?.experience || {} }) };
+        }),
+
+        platformListAddons: callable('platformListAddons', async request => {
+            const { actor } = await platformActor(request);
+            return { addons: await listAddons({ actor, store }) };
+        }),
+
+        platformSaveAddon: callable('platformSaveAddon', async request => {
+            const { actor } = await platformActor(request);
+            return { addon: await saveAddon({ actor, store, addon: request.data?.addon || {} }) };
+        }),
+
+        platformSetTenantAddon: callable('platformSetTenantAddon', async request => {
+            const { actor } = await platformActor(request);
+            return { tenant: await setTenantAddon({ actor, store, tenantId: String(request.data?.tenantId || ''), addonId: String(request.data?.addonId || ''), enabled: request.data?.enabled === true }) };
+        }),
+
+        platformListNotifications: callable('platformListNotifications', async request => {
+            const { actor } = await platformActor(request);
+            return { notifications: await listNotifications({ actor, store, limit: request.data?.limit || 100, tenantId: request.data?.tenantId || null }) };
+        }),
+
+        platformCreateNotification: callable('platformCreateNotification', async request => {
+            const { actor } = await platformActor(request);
+            return { notification: await createNotification({ actor, store, notification: request.data?.notification || {} }) };
+        }),
+
+        platformMarkNotificationRead: callable('platformMarkNotificationRead', async request => {
+            const { actor } = await platformActor(request);
+            return { notification: await markNotificationRead({ actor, store, notificationId: String(request.data?.notificationId || '') }) };
+        }),
+
+        platformListReleases: callable('platformListReleases', async request => {
+            const { actor } = await platformActor(request);
+            return { releases: await listReleases({ actor, store, limit: request.data?.limit || 50 }) };
+        }),
+
+        platformCreateRelease: callable('platformCreateRelease', async request => {
+            const { actor } = await platformActor(request);
+            return { release: await createRelease({ actor, store, release: request.data?.release || {} }) };
+        }),
+
+        platformGetOnboarding: callable('platformGetOnboarding', async request => {
+            const { actor } = await platformActor(request);
+            return await getOnboarding({ actor, store, tenantId: String(request.data?.tenantId || '') });
+        }),
+
+        platformSetOnboardingStep: callable('platformSetOnboardingStep', async request => {
+            const { actor } = await platformActor(request);
+            return await setOnboardingStep({
+                actor, store,
+                tenantId: String(request.data?.tenantId || ''),
+                stepId: String(request.data?.stepId || ''),
+                done: request.data?.done === true
+            });
         }),
 
         /**

@@ -18,6 +18,10 @@ rules_version = '2';
 //    platformTenants/{slug}            → سجل المنصة (ترخيص/ميزات/حدود/تخزين)
 //    platformPlans/{planId}            → قوالب الباقات
 //    platformAudit/{logId}             → سجل تدقيق المنصة (كتابة سيرفر فقط)
+//    platformTenants/{id}/branches     → فروع إدارية (قراءة مسؤول المنصة)
+//    platformTenants/{id}/members      → عضوية وصلاحيات (قراءة مسؤول المنصة)
+//    platformInvoices/Templates/Addons/Releases/Notifications
+//                                      → مجموعات SaaS (قراءة مسؤول المنصة فقط)
 //    users/{uid}                       → بطاقة المستخدم (تُدار من السيرفر)
 //    tenants/{slug}                    → بيانات المطعم العامة/التشغيلية
 //    tenants/{slug}/members/{uid}      → العضوية والدور والصلاحيات
@@ -76,6 +80,37 @@ service cloud.firestore {
     match /platformTenants/{tenantId} {
       allow read: if platformAdmin();
       allow write: if false; // الكتابة عبر Cloud Functions فقط
+
+      match /branches/{branchId} {
+        allow read: if platformAdmin();
+        allow write: if false;
+      }
+      match /members/{uid} {
+        allow read: if platformAdmin();
+        allow write: if false;
+      }
+    }
+
+    // مجموعات SaaS المركزية: قراءة لمسؤول المنصة فقط، كتابة سيرفر فقط
+    match /platformInvoices/{invoiceId} {
+      allow read: if platformAdmin();
+      allow write: if false;
+    }
+    match /platformTemplates/{templateId} {
+      allow read: if platformAdmin();
+      allow write: if false;
+    }
+    match /platformAddons/{addonId} {
+      allow read: if platformAdmin();
+      allow write: if false;
+    }
+    match /platformReleases/{releaseId} {
+      allow read: if platformAdmin();
+      allow write: if false;
+    }
+    match /platformNotifications/{notificationId} {
+      allow read: if platformAdmin();
+      allow write: if false;
     }
 
     match /platformPlans/{planId} {
