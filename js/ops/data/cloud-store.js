@@ -1,5 +1,11 @@
 // ============================================================
-//  Lamsa Ops — مخزن سحابي (Firebase / Firestore)
+//  Lamsa Ops — مخزن سحابي (Firebase / Firestore) — معطّل عمداً
+//
+//  الحالة (M0.5): هذا الملف **غير مستورد** في إقلاع التطبيق
+//  (js/ops/ui/app.js يستخدم service-store عبر LAN). أُبقي كمسار
+//  مرجعي موثّق للمرحلة السحابية، وأي تفعيل يتطلب مراجعة أمنية
+//  كاملة أولاً. لا تعده للواجهة دون اختبار صلاحيات/قواعد.
+// ============================================================
 //  يقرأ مستأجراً واحداً من tenants/{slug} ويشترك حياً في مجموعات
 //  التشغيل، ويكتب عبر Cloud Functions (المسار الآمن للعمليات
 //  المركّبة مثل البيع) مع fallback لكتابة المستندات المباشرة.
@@ -9,6 +15,8 @@
 //   2) Functions: opsCommitSale / opsReceivePurchaseOrder / ... (functions/)
 //   3) تفعيل المزايا: tenants/{slug}.features / plan
 // ============================================================
+
+export const CLOUD_STORE_STATUS = 'legacy-disabled';
 
 const COLLECTIONS = [
     'branches', 'members', 'categories', 'products', 'inventoryItems', 'stockLevels',

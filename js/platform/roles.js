@@ -40,7 +40,7 @@ export const TENANT_ROLES = {
             'delivery.view', 'delivery.assign', 'delivery.status', 'driver.settle', 'driver.pay',
             'branches.view', 'branches.manage', 'staff.view', 'staff.manage',
             'menu.manage', 'settings.view', 'settings.manage', 'domains.manage', 'audit.view',
-            'devices.view', 'devices.manage'
+            'devices.view', 'devices.manage', 'sync.view', 'sync.manage'
         ]
     },
     cashier: {
@@ -118,7 +118,9 @@ export const PERMISSIONS = {
     'domains.manage': 'إدارة النطاقات',
     'devices.view': 'عرض الأجهزة المتصلة',
     'devices.manage': 'إدارة الأجهزة وإلغاؤها',
-    'audit.view': 'عرض سجل التدقيق'
+    'audit.view': 'عرض سجل التدقيق',
+    'sync.view': 'عرض حالة المزامنة (بيانات وصفية)',
+    'sync.manage': 'إدارة المزامنة وتأكيد العمليات وكشف الحمولات'
 };
 
 export const TENANT_PERMISSION_IDS = Object.keys(PERMISSIONS);

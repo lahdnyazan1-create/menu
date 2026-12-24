@@ -31,6 +31,10 @@
 | M0.6 | Installation ID في SQLite meta | `platform-service/db.mjs` | — | Conflict مع meta | اختبار ترحيل | ID ثابت | حذف المفتاح |
 | M0.7 | `npm run pwa:build` بعد أي تعديل UI | `ops/sw.js` | M0.2 | فشل PWA test | `npm run pwa:check` | 61 أصل/الهاش | إعادة بناء |
 
+**الحالة الفعلية (2026-12-21):** M0.5 ✅ موثّق ومعطّل مع حارس اختبار
+(`tests/m0-foundation.test.mjs`)؛ M0.6 ✅ `installation_id` ثابت في meta
+واختبار إعادة الفتح. **M0 لم يكتمل بعد**: S4/S6 وبقية بنود الأساس مفتوحة.
+
 **مخرج M0:** لا تغيير سلوكي ملحوظ، لكن النسخ/الاستعادة صحيحة والـ API مؤصّل.
 
 ---

@@ -30,6 +30,7 @@ import { stateFromDocs, diffState } from '../js/ops/connect/service-store.js';
 import { resolveRolePermissions, isTenantRole, PLATFORM_ROLES } from '../js/platform/roles.js';
 import { TENANT_ROLES } from '../js/platform/roles.js';
 import { SYSTEM_IDS } from '../js/platform/catalog.js';
+import { validateImport, IMPORT_SCHEMA, IMPORT_MAX_BYTES } from '../js/ops/domain/import-schema.js';
 
 const MAX_BODY = 2 * 1024 * 1024;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -1403,17 +1404,66 @@ export function createLocalService({
             }
 
             if (route === 'GET /api/ops/pending') {
-                if (!requirePermission(res, user, 'settings.view') && !(user.permissions || []).includes('*')) return;
-                const limit = Number(url.searchParams.get('limit') || 200);
-                json(res, 200, { ok: true, ops: db.pendingOps({ limit }) });
+                // حالة المزامنة: بيانات وصفية فقط افتراضياً. الحمولات الشخصية/المالية
+                // لا تُكشف إلا لصلاحية sync.manage ويُسجَّل كل كشف في التدقيق.
+                if (!requirePermission(res, user, 'sync.view')) return;
+                const view = String(url.searchParams.get('view') || 'metadata').toLowerCase();
+                if (!['metadata', 'payload'].includes(view)) {
+                    json(res, 400, { ok: false, error: 'INVALID_VIEW', message: 'view يجب أن تكون metadata أو payload' });
+                    return;
+                }
+                const rawLimit = url.searchParams.get('limit');
+                if (rawLimit != null && (!/^[1-9][0-9]*$/.test(rawLimit) || Number(rawLimit) > 1000)) {
+                    json(res, 400, { ok: false, error: 'INVALID_LIMIT', message: 'حد الصفحة يجب أن يكون بين 1 و1000' });
+                    return;
+                }
+                const rawCursor = url.searchParams.get('cursor');
+                if (rawCursor != null && !/^(0|[1-9][0-9]*)$/.test(rawCursor)) {
+                    json(res, 400, { ok: false, error: 'INVALID_CURSOR', message: 'cursor غير صالح' });
+                    return;
+                }
+                if (view === 'payload' && !requirePermission(res, user, 'sync.manage')) return;
+                const result = db.pendingOps({
+                    limit: Number(rawLimit || 200),
+                    cursor: Number(rawCursor || 0),
+                    includePayload: view === 'payload'
+                });
+                if (view === 'payload') {
+                    db.audit({
+                        actor: user.email,
+                        action: 'sync.payload.view',
+                        detail: `كشف ${result.ops.length} حمولة معلّقة`,
+                        meta: { count: result.ops.length, cursor: Number(rawCursor || 0), limit: Number(rawLimit || 200) }
+                    });
+                }
+                json(res, 200, {
+                    ok: true,
+                    view,
+                    redacted: view !== 'payload',
+                    ops: result.ops,
+                    hasMore: result.hasMore,
+                    nextCursor: result.nextCursor
+                });
                 return;
             }
 
             if (route === 'POST /api/ops/ack') {
-                if (!requirePermission(res, user, 'settings.manage')) return;
+                // التأكيد تعديل حالة مزامنة: يتطلب sync.manage ويُدقَّق بلا كشف المفاتيح.
+                if (!requirePermission(res, user, 'sync.manage')) return;
                 const body = await readBody(req);
-                const updated = db.markPushed(body.keys || []);
-                json(res, 200, { ok: true, updated });
+                const keys = body.keys;
+                if (!Array.isArray(keys) || keys.length > 1000 || keys.some(key => typeof key !== 'string' || !key || key.length > 200)) {
+                    json(res, 400, { ok: false, error: 'INVALID_KEYS', message: 'قائمة مفاتيح غير صالحة (الحد 1000)' });
+                    return;
+                }
+                const updated = db.markPushed(keys);
+                db.audit({
+                    actor: user.email,
+                    action: 'sync.ack',
+                    detail: `${updated} عملية مؤكدة`,
+                    meta: { requested: keys.length, updated }
+                });
+                json(res, 200, { ok: true, updated, requested: keys.length });
                 return;
             }
 
@@ -1548,6 +1598,88 @@ export function createLocalService({
                     permissions, active: body.active
                 });
                 json(res, 200, { ok: true, user: updated });
+                return;
+            }
+
+            // ---- استيراد JSON: تحقق/معاينة ثم تطبيق ذرّي بعد نسخة أمان موثقة ----
+            if (route === 'POST /api/import/preview' || route === 'POST /api/import/apply') {
+                if (!requirePermission(res, user, 'settings.manage')) return;
+                const body = await readBody(req);
+                const raw = body.json ?? body.data ?? body.import;
+                if (raw == null) {
+                    json(res, 400, { ok: false, error: 'IMPORT_REQUIRED', message: 'ملف الاستيراد مطلوب' });
+                    return;
+                }
+                const text = typeof raw === 'string' ? raw : JSON.stringify(raw);
+                if (new TextEncoder().encode(text).length > IMPORT_MAX_BYTES) {
+                    json(res, 413, { ok: false, error: 'FILE_TOO_LARGE', message: 'حجم ملف الاستيراد كبير' });
+                    return;
+                }
+                const currentState = stateFromDocs(db.state({ since: 0 }).docs);
+                const report = validateImport(text, { currentState });
+                const response = {
+                    ok: report.ok,
+                    dryRun: route.endsWith('/preview'),
+                    schema: IMPORT_SCHEMA,
+                    accepted: report.accepted,
+                    plan: report.plan,
+                    records: report.records,
+                    errors: report.errors,
+                    warnings: report.warnings,
+                    skipped: report.skipped
+                };
+                if (!report.ok) {
+                    json(res, 422, { ...response, ok: false, error: 'IMPORT_INVALID', message: 'الملف يحتوي أخطاء — لم يُكتب شيء' });
+                    return;
+                }
+                if (route.endsWith('/preview')) {
+                    json(res, 200, { ...response, ok: true });
+                    return;
+                }
+
+                // التطبيق لا يبدأ أبداً بلا نسخة أمان موجودة وسليمة.
+                const backupName = String(body.backupName || '').trim();
+                const backup = backupName ? db.listBackups().find(item => item.name === backupName) : null;
+                if (!backup) {
+                    json(res, 400, { ok: false, error: 'BACKUP_REQUIRED', message: 'نسخة أمان SQLite موثقة مطلوبة قبل التطبيق' });
+                    return;
+                }
+                const verdict = db.verifyBackup(backup.file);
+                if (!verdict.ok) {
+                    json(res, 409, { ok: false, error: 'BACKUP_NOT_VERIFIED', message: 'نسخة الأمان غير سليمة — لم يُكتب شيء', integrity: verdict.integrity });
+                    return;
+                }
+
+                const key = `import:${sha256(text)}`;
+                const prepared = report.ops.map(op => {
+                    const existing = op.type === 'set' ? db.getDoc(op.store, op.id) : null;
+                    return { ...op, baseVersion: existing ? existing.version : null };
+                });
+                let committed;
+                try {
+                    committed = db.applyCommit({ idempotencyKey: key, actor: user.email, ops: prepared, atomic: true });
+                } catch (error) {
+                    const status = error?.status || 500;
+                    json(res, status, { ok: false, error: error?.code || 'IMPORT_FAILED', message: error?.message || 'تعذر تطبيق الاستيراد' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّرت البيانات أثناء الاستيراد — أعد المعاينة', conflicts: committed.conflicts });
+                    return;
+                }
+                db.audit({
+                    actor: user.email,
+                    action: 'import.apply',
+                    detail: `${backupName} • +${report.plan.additions} ~${report.plan.updates} =${report.plan.unchanged}`,
+                    meta: { backup: backupName, checksum: verdict.checksum, records: report.records }
+                });
+                json(res, 200, {
+                    ...response,
+                    ok: true,
+                    applied: true,
+                    duplicate: Boolean(committed.duplicate),
+                    backup: { name: backupName, checksum: verdict.checksum, integrity: verdict.integrity }
+                });
                 return;
             }
 

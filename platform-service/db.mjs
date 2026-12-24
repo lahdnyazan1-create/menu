@@ -142,6 +142,8 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
     if (!has('seq')) metaSet.run('seq', '0');
     if (!has('device_key_hash') && deviceKey) metaSet.run('device_key_hash', hashKey(deviceKey));
     if (!has('created_at')) metaSet.run('created_at', new Date().toISOString());
+    // هوية تركيب ثابتة داخل SQLite (لا تُشتق من الجهاز ولا تُرسل للعميل).
+    if (!has('installation_id')) metaSet.run('installation_id', crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex'));
 
     let deviceKeyPlain = null;
     if (!has('device_key_hash')) {
@@ -495,21 +497,32 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         }
     }
 
-    function pendingOps({ limit = 200 } = {}) {
-        const rows = db.prepare(`SELECT key, type, store, id, payload, base_version, append_only, created_at
+    function pendingOps({ limit = 200, cursor = 0, includePayload = false } = {}) {
+        const size = Math.max(1, Math.min(1000, Number(limit) || 200));
+        const after = Math.max(0, Number(cursor) || 0);
+        // الصفحات تُرتّب بـ rowid الثابت: لا تكرار ولا فقدان عند إضافة عمليات جديدة.
+        const rows = db.prepare(`SELECT rowid AS seq, key, type, store, id, payload, base_version, append_only, created_at
             FROM ops_log WHERE pushed = 0 AND key NOT LIKE '%:commit'
-              AND store NOT IN ('_commit')
-            ORDER BY applied_at ASC LIMIT ?`).all(Math.max(1, Math.min(1000, Number(limit) || 200)));
-        return rows.map(row => ({
-            key: row.key,
-            type: row.type,
-            store: row.store,
-            id: row.id,
-            payload: row.payload ? JSON.parse(row.payload) : null,
-            baseVersion: row.base_version,
-            appendOnly: !!row.append_only,
-            createdAt: row.created_at
-        }));
+              AND store NOT IN ('_commit') AND rowid > ?
+            ORDER BY rowid ASC LIMIT ?`).all(after, size + 1);
+        const hasMore = rows.length > size;
+        const page = rows.slice(0, size);
+        const ops = page.map(row => {
+            const meta = {
+                seq: Number(row.seq),
+                key: row.key,
+                type: row.type,
+                store: row.store,
+                id: row.id,
+                baseVersion: row.base_version,
+                appendOnly: !!row.append_only,
+                createdAt: row.created_at,
+                hasPayload: Boolean(row.payload)
+            };
+            if (includePayload) meta.payload = row.payload ? JSON.parse(row.payload) : null;
+            return meta;
+        });
+        return { ops, hasMore, nextCursor: page.length ? Number(page[page.length - 1].seq) : after };
     }
 
     function markPushed(keys = []) {
@@ -869,6 +882,7 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         countRateLimits,
         pendingOps,
         markPushed,
+        installationId: () => getMeta('installation_id'),
         listAudit,
         audit,
         stats,

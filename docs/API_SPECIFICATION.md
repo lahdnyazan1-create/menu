@@ -49,12 +49,13 @@ Content-Type: application/json  # للطلبات المتغيرة
 | GET | `/api/me` | جلسة | المستخدم + الاستحقاقات | `storage` من config |
 | POST | `/api/auth/password` | جلسة | تغيير كلمة المرور | يبطل الجلسات ويعيد token جديداً |
 | GET | `/api/config` | جلسة | Config الحالي/الترخيص | يعيد config كاملاً |
-| GET | `/api/state?since=N` | جلسة | كل الوثائق بعد seq | بلا Pagination |
+| GET | `/api/state?since=N&limit=N` | جلسة | Pagination بمؤشر ثابت | حد 1000/صفحة، `INVALID_LIMIT`/`INVALID_CURSOR` |
 | GET | `/api/stats` | جلسة | عدّادات/حجم/seq | — |
 | GET | `/api/audit?limit=N` | `audit.view` | سجل التدقيق | حد 1000 |
 | POST | `/api/commit` | `sales.create`/... حسب store | كتابة دفعة وثائق JSON | **نقطة الخطر الأساسية** |
-| GET | `/api/ops/pending` | `settings.view` أو `*` | عمليات غير مدفوعة للسحابة | لا Sync Agent يستدعيها |
-| POST | `/api/ops/ack` | `settings.manage` | تعليم عمليات كمُرسلة | يدوي/بلا عامل |
+| GET | `/api/ops/pending` | `sync.view` | بيانات وصفية للعمليات المعلّقة | لا `payload`؛ Pagination `cursor` |
+| GET | `/api/ops/pending?view=payload` | `sync.manage` | حمولات كاملة لعامل مزامنة مصرّح | تدقيق `sync.payload.view` |
+| POST | `/api/ops/ack` | `sync.manage` | تعليم عمليات كمُرسلة | تدقيق `sync.ack` بلا مفاتيح |
 | GET | `/api/devices` | `devices.view` | قائمة الأجهزة + الحد | — |
 | POST | `/api/devices` | `devices.manage` | إنشاء جهاز ومفتاح | المفتاح يُعرض مرة واحدة |
 | PATCH | `/api/devices` | `devices.manage` | إعادة تسمية/إلغاء | منع إلغاء الجهاز الحالي |
@@ -65,6 +66,8 @@ Content-Type: application/json  # للطلبات المتغيرة
 | POST | `/api/backup` | `settings.manage` | SQLite backup | يعيد مسار/حجم |
 | GET | `/api/backups` | `settings.view` | قائمة النسخ | — |
 | POST | `/api/restore` | `settings.manage` | استعادة نسخة | نسخ ملف فوق القاعدة |
+| POST | `/api/import/preview` | `settings.manage` | Dry-run صارم لملف JSON أساسي | لا كتابة؛ 422 `IMPORT_INVALID` |
+| POST | `/api/import/apply` | `settings.manage` | تطبيق ذرّي بعد نسخة موثقة | 400 `BACKUP_REQUIRED`/409 `BACKUP_NOT_VERIFIED` |
 
 ### 2.1 شكل `/api/commit`
 

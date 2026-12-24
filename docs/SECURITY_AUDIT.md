@@ -184,27 +184,33 @@ allow update: if hasPerm(tenantId, 'sales.view')
 
 ---
 
-### S10 — Medium: استيراد JSON بلا Schema
+### S10 — Medium: استيراد JSON بلا Schema — **مُغلق (2026-12-21)**
 
-**الدليل:** `js/ops/ui/actions.js` (`importData`) →
+**الحالة:** `js/ops/domain/import-schema.js` يفرض إصداراً/حقولاً/أنواعاً/حدوداً
+ومراجع، والسيرفر يقدم `POST /api/import/preview|apply` مع نسخة موثقة وتطبيق
+ذرّي وتدقيق. الواجهة تفصل «بيانات JSON» عن نسخة SQLite.
+**الدليل (قبل الإصلاح):** `js/ops/ui/actions.js` (`importData`) →
 `service-store.importJson` → `replaceState` → `diffState` → `/api/commit`.
 
 **الأثر:** يعتمد فقط على `access-map` لمنع المتاجر؛ لا تحقق من شكل/أنواع
 الحقول. ملف تالف قد يفسد الأرصدة/التقارير أو يزرع حقولاً غير متوقعة.
 كما أن الواجهة تسميه «نسخة احتياطية» وهو ليس SQLite.
 
-**التوصية:** Schema/حدود لكل متجر، Dry-run + تقرير فروقات، ونسخة قبل
-الاستيراد، وتسمية صريحة «استيراد بيانات JSON».
+**اختبارات:** `tests/import-security.test.mjs` (11 حالة: صالح/قديم/تالف/
+ضخم/مكرر/مراجع/خطر/صلاحيات/نسخة/rollback).
 
 ---
 
-### S11 — Medium: قائمة عمليات المزامنة تكشف حمولات
+### S11 — Medium: قائمة عمليات المزامنة تكشف حمولات — **مُغلق (2026-12-21)**
 
-**الدليل:** `GET /api/ops/pending` متاح بـ `settings.view` ويعيد `payload`.
+**الحالة:** `sync.view` للبيانات الوصفية فقط، و`sync.manage` للحمولات/ACK،
+مع تدقيق وتقسيم صفحات. `settings.view` لم تعد تكفي.
+**الدليل (قبل الإصلاح):** `GET /api/ops/pending` متاح بـ `settings.view` ويعيد `payload`.
 
 **الأثر:** حمولات مبيعات/عملاء قد تحتوي بيانات شخصية لمن يملك عرض الإعدادات.
 
-**التوصية:** صلاحية `sync.manage`، وتقليل الحقول، وإخفاء الحمولات الحساسة.
+**اختبارات:** `tests/sync-pending-security.test.mjs` (7 حالات: صلاحيات،
+حجب الحمولات، تدقيق، صفحات، ACK، مدخلات، عزل مستأجرين).
 
 ---
 
@@ -276,8 +282,8 @@ allow update: if hasPerm(tenantId, 'sales.view')
 | S7 | Medium | آلة حالات + صلاحية | M2.4 |
 | S8 | Medium | Limiter دائم | M3.7 |
 | S9 | Medium | Pagination | M0.4 |
-| S10 | Medium | Schema + Dry-run | M1.11 |
-| S11 | Medium | صلاحية Sync | M2.2 |
+| S10 | Medium | Schema + Dry-run | ✅ 2026-12-21 |
+| S11 | Medium | صلاحية Sync | ✅ 2026-12-21 |
 
 ---
 

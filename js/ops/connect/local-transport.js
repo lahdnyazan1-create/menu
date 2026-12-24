@@ -142,8 +142,13 @@ export function createLocalTransport({
 
         async health() { return request('GET', '/health'); },
         async stats() { return request('GET', '/api/stats'); },
-        async pending(limit = 200) { return request('GET', `/api/ops/pending?limit=${limit}`); },
-        async ack(keys) { return request('POST', '/api/ops/ack', { keys }); },
+        // افتراضياً بيانات وصفية فقط؛ الحمولات الكاملة تتطلب sync.manage على السيرفر.
+        async pending(limit = 200, { view = 'metadata', cursor = 0 } = {}) {
+            const params = new URLSearchParams({ limit: String(limit), view, cursor: String(cursor) });
+            return request('GET', `/api/ops/pending?${params.toString()}`, undefined, { allowStatus: [403] });
+        },
+        async pendingPayloads(limit = 200, cursor = 0) { return this.pending(limit, { view: 'payload', cursor }); },
+        async ack(keys) { return request('POST', '/api/ops/ack', { keys }, { allowStatus: [403] }); },
         async me() { return request('GET', '/api/me'); },
         async devices() { return request('GET', '/api/devices'); },
         async createDevice(payload) { return request('POST', '/api/devices', payload); },

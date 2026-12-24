@@ -8,6 +8,8 @@
 //  * الحالة المحلية في الذاكرة نسخة عرض فقط، وتُعاد من السيرفر.
 // ============================================================
 
+import { validateImport, applyImportOps, buildExport } from '../domain/import-schema.js';
+
 const STATE_STORES = {
     branches: 'branches',
     members: 'members',
@@ -317,14 +319,29 @@ export function createServiceStore({
         },
 
         exportJson() {
-            return JSON.stringify(state, null, 2);
+            return JSON.stringify(buildExport(state), null, 2);
         },
 
-        /** استيراد ملف: يمر كعمليات مدقّقة على السيرفر، لا كتابة مباشرة */
+        async previewImport(json) {
+            if (!transport?.request) throw new Error('معاينة الاستيراد تتطلب خدمة مطعم محلية');
+            return transport.request('POST', '/api/import/preview', { json }, { allowStatus: [422] });
+        },
+
+        async applyImport(json, backupName) {
+            if (!transport?.request) throw new Error('تطبيق الاستيراد يتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', '/api/import/apply', { json, backupName });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        /** استيراد محلي/قديم: يمر بالتحقق نفسه، والسيرفر يبقى السلطة عند التطبيق */
         importJson(json) {
-            const parsed = typeof json === 'string' ? JSON.parse(json) : json;
-            if (!parsed || !Array.isArray(parsed.products)) throw new Error('ملف غير صالح');
-            store.replaceState({ ...parsed, meta: { ...(parsed.meta || {}), importedAt: new Date().toISOString() } });
+            const report = validateImport(json, { currentState: state });
+            if (!report.ok) {
+                const first = report.errors[0];
+                throw new Error(first ? `${first.path}: ${first.message}` : 'ملف استيراد غير صالح');
+            }
+            store.replaceState(applyImportOps(state, report.ops));
             return state;
         },
 

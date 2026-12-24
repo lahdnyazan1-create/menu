@@ -706,10 +706,34 @@ export function createActions(app) {
             ok('تم تصدير نسخة كاملة من البيانات');
         },
 
-        importData(jsonText) {
+        async importData(jsonText) {
             try {
-                app.store.importJson(jsonText);
-                ok('تم استيراد البيانات');
+                if (!app.store.previewImport) {
+                    app.store.importJson(jsonText);
+                    ok('تم استيراد بيانات JSON الأساسية');
+                    app.rerender();
+                    return;
+                }
+                const preview = await app.store.previewImport(jsonText);
+                if (!preview?.ok) {
+                    const details = (preview?.errors || []).slice(0, 3)
+                        .map(error => `${error.path}: ${error.message}`).join(' • ');
+                    throw new Error(`لم يُستورد شيء — ${details || 'ملف غير صالح'}`);
+                }
+                if (!preview.plan.additions && !preview.plan.updates) {
+                    ok('لا تغييرات — كل السجلات مطابقة أو متجاهلة');
+                    return;
+                }
+                const message = `معاينة الاستيراد:\nإضافات: ${preview.plan.additions}\nتحديثات: ${preview.plan.updates}\nبدون تغيير: ${preview.plan.unchanged}\nمتجاهل: ${(preview.skipped || []).length}\n\nسيتم إنشاء نسخة SQLite موثقة ثم التطبيق ذرّياً. هل تريد المتابعة؟`;
+                const confirmed = typeof globalThis.confirm === 'function' ? globalThis.confirm(message) : false;
+                if (!confirmed) return;
+                const created = await app.store.backup();
+                const backupName = created?.backup?.name;
+                if (!backupName) throw new Error('تعذر إنشاء نسخة الأمان — لم يُستورد شيء');
+                const verified = await app.store.verifyBackup(backupName);
+                if (!verified?.ok) throw new Error('نسخة الأمان غير موثقة — لم يُستورد شيء');
+                const result = await app.store.applyImport(jsonText, backupName);
+                ok(`تم استيراد JSON بأمان • +${result.plan.additions} ~${result.plan.updates}`);
                 app.rerender();
             } catch (err) {
                 fail(err);
