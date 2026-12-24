@@ -55,6 +55,9 @@ test('heartbeat v1: grace يسمح بالكتابة، وانتهاء المهل�
         const imported = await expired.call('POST', '/api/import/apply', {});
         assert.equal(imported.status, 403);
         assert.equal(imported.body.error, 'LICENSE_INACTIVE', 'لا يوجد مسار استيراد يتجاوز الترخيص');
+        const preview = await expired.call('POST', '/api/import/preview', { json: '{}' });
+        assert.ok(preview.status < 500, 'معاينة الاستيراد للقراءة تبقى متاحة');
+        assert.notEqual(preview.body.error, 'LICENSE_INACTIVE');
         const read = await expired.call('GET', '/api/v1/categories');
         assert.equal(read.status, 200, 'القراءة تبقى متاحة');
         const backup = await expired.call('POST', '/api/backup', { encrypt: false });

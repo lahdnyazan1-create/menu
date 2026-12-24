@@ -89,7 +89,7 @@ signature = HMAC-SHA256(secret, message)
 - `license.register:<tenant>:<installationId>` مرة واحدة.
 - `license.refresh:<tenant>:<YYYY-MM-DD>` يومياً (UTC).
 - انتهاء/إلغاء/إيقاف ⇒ كل كتابة جديدة `403`، مع بقاء:
-  الدخول، القراءة، التصدير، النسخ المحلي، ووكيل الترخيص.
+  الدخول، القراءة، التصدير، النسخ المحلي، ووكيل الترخيص، ومعاينة الاستيراد.
 
 ## 5. ما أُزيل نهائياً
 
@@ -104,8 +104,8 @@ signature = HMAC-SHA256(secret, message)
 - `npm test`: **386 اختباراً / 378 ناجح / 0 فشل / 8 تخطٍ** (Java غير متاح).
 - `npm run check`: **14/14**.
 - `npm run smoke`: **18/18**.
-- Windows packaged smoke: نجح سابقاً في CI؛ **مثبّت Inno لم يُشغّل فعلياً**.
-- `firestore.rules` emulator: لم يُشغّل محلياً (لا Java)؛ CI مهيأ بJava.
+- Windows packaged smoke: نجح في CI (run `51636191629`، commit `50d257f`)؛ **مثبّت Inno لم يُشغّل فعلياً**.
+- `firestore.rules` emulator: نجح في CI (`emulator` — run `51636199694`)؛ لم يُشغّل محلياً لغياب Java.
 - لا Firebase deploy، لا Billing، لا بيانات إنتاج.
 
 ## 7. الحواجز المتبقية قبل الإنتاج

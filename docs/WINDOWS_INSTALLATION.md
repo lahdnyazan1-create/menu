@@ -128,7 +128,7 @@ node platform-service/setup-windows.mjs --tenant bl-lbn --email owner@example.co
 | البند | الحالة |
 |---|---|
 | `Lamsa.iss` + `build-installer.ps1` | ✅ موجودان ومفحوصان ثابتاً (`windows-packaging` 5/5) |
-| حزمة Electron على Windows CI | ✅ نجحت سابقاً |
+| حزمة Electron على Windows CI | ✅ run `51636191629` |
 | SMOKE داخل الحزمة | ✅ يتحقق من الجلسة والترخيص ويكتب تصنيفاً في SQLite |
 | بناء `Lamsa-Setup-*.exe` بـInno | ❌ لم يُنفّذ في بيئة Linux |
 | تثبيت فعلي + UAC/Defender | ❌ لم يُنفّذ |

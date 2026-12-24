@@ -1062,6 +1062,7 @@ export function createLocalService({
             const licenseBypass = url.pathname === '/api/auth/login'
                 || url.pathname === '/api/local/session'
                 || url.pathname === '/api/platform/config'
+                || url.pathname === '/api/import/preview'
                 || url.pathname.startsWith('/api/v1/licensing')
                 || url.pathname.startsWith('/api/v1/outbox')
                 || url.pathname === '/api/backup'

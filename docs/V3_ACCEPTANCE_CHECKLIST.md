@@ -105,7 +105,7 @@
 - [x] `npm run smoke`: **18/18**.
 - [x] `node --check` للملفات المعدلة.
 - [x] 11 مستنداً محدّثاً + تقرير نهائي عربي.
-- [ ] rules emulator محلياً (Java غير متاح) — CI مهيأ.
+- [~] rules emulator محلياً (Java غير متاح) — **نجح في CI** (`emulator`, run `51636199694`).
 - [ ] staging acceptance.
 
 ## I. حواجز خارجية

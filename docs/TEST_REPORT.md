@@ -14,9 +14,10 @@
 | `npm run check` | ✅ **14/14** | محاسبة/مخزون/ضريبة/واجهات |
 | `npm run smoke` | ✅ **18/18** | 13 مساراً + بيع + سجل + لا أخطاء JS |
 | `npm run pwa:check` | ✅ 62 أصلاً | آخر تحقق قبل هذه الدورة |
-| `npm run test:rules` | ⚠️ 0 ناجح / 8 تخطٍ | Java غير مثبت؛ CI يشغّله |
+| `npm run test:rules` | ⚠️ 0 ناجح / 8 تخطٍ محلياً | Java غير مثبت محلياً |
+| PR `emulator` | ✅ pass (56s) | run `51636199694` على GitHub |
 | `node --check` | ✅ | كل الملفات المعدلة/الجديدة |
-| Windows packaged smoke | ✅ سابقاً (CI) | **ليس** تثبيت Inno فعلي |
+| Windows packaged smoke | ✅ CI `51636191629` | الحزمة فقط، **ليس** تثبيت Inno فعلي |
 
 **الحكم:** لا فشل محلي. لا ادعاء باختبار قواعد Firestore محلياً أو مثبّت ويندوز.
 
@@ -87,6 +88,6 @@
 - [x] لا كتابة تشغيلية سحابية.
 - [x] لا TODO في ميزة أساسية.
 - [x] `check` و`smoke` ناجحان.
-- [ ] rules emulator محلياً (Java) — CI مهيأ.
+- [~] rules emulator محلياً (Java) — نجح في CI، ولم يُشغّل محلياً.
 - [ ] تثبيت Windows فعلي + UAC.
 - [ ] staging + موافقة مالك.
