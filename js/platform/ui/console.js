@@ -10,6 +10,7 @@ import { SYSTEM_GROUPS, SYSTEMS, STORAGE_MODES, SYSTEM_IDS } from '../catalog.js
 import { DEFAULT_PLANS } from '../plans.js';
 import { licenseState } from '../licensing.js';
 import { PLATFORM_VERSION } from '../api.js';
+import { SAAS_ROUTES, renderSaasPage } from './saas-pages.js';
 
 const state = {
     user: null,
@@ -22,7 +23,19 @@ const state = {
     loading: false,
     selected: null,
     tab: 'license',
-    errors: {}
+    errors: {},
+    saas: null,
+    invoices: [],
+    templates: [],
+    addons: [],
+    notifications: [],
+    releases: [],
+    pageTenant: {},
+    branchesByTenant: {},
+    membersByTenant: {},
+    devicesByTenant: {},
+    onboardingByTenant: {},
+    menuByTenant: {}
 };
 
 const $ = selector => document.querySelector(selector);
@@ -193,7 +206,7 @@ function bindShell() {
     });
     window.addEventListener('hashchange', () => {
         const route = location.hash.replace(/^#\/?/, '') || 'overview';
-        if (['overview', 'tenants', 'plans', 'audit'].includes(route)) {
+        if (['overview', 'tenants', 'plans', 'audit', ...SAAS_ROUTES].includes(route)) {
             state.route = route;
             render();
         }
@@ -214,7 +227,13 @@ async function loadAll() {
     const results = await Promise.allSettled([
         call('platformOverview'),
         call('platformListTenants'),
-        call('platformListPlans')
+        call('platformListPlans'),
+        call('platformSaasOverview'),
+        call('platformListInvoices', { limit: 300 }),
+        call('platformListTemplates'),
+        call('platformListAddons'),
+        call('platformListNotifications', { limit: 100 }),
+        call('platformListReleases', { limit: 50 })
     ]);
     if (results[0].status === 'fulfilled') state.overview = results[0].value.overview;
     else toast(results[0].reason?.message || 'تعذّر تحميل الملخص', 'err');
@@ -227,6 +246,12 @@ async function loadAll() {
     } else {
         state.plans = Object.values(DEFAULT_PLANS);
     }
+    if (results[3].status === 'fulfilled') state.saas = results[3].value.overview || null;
+    if (results[4].status === 'fulfilled') state.invoices = results[4].value.invoices || [];
+    if (results[5].status === 'fulfilled') state.templates = results[5].value.templates || [];
+    if (results[6].status === 'fulfilled') state.addons = results[6].value.addons || [];
+    if (results[7].status === 'fulfilled') state.notifications = results[7].value.notifications || [];
+    if (results[8].status === 'fulfilled') state.releases = results[8].value.releases || [];
     try { state.audit = (await call('platformListAudit', { limit: 100 })).entries || []; }
     catch { state.audit = []; }
     state.loading = false;
@@ -247,7 +272,11 @@ function render() {
     if (state.route === 'overview') renderOverview(main);
     else if (state.route === 'tenants') renderTenants(main);
     else if (state.route === 'plans') renderPlans(main);
-    else renderAudit(main);
+    else if (SAAS_ROUTES.includes(state.route)) {
+        renderSaasPage(main, state.route, {
+            state, call, toast, render, loadAll, openModal, closeModal
+        });
+    } else renderAudit(main);
 }
 
 function pageHead(title, subtitle, actions = []) {
@@ -286,6 +315,28 @@ function renderOverview(main) {
         kpi('منتهية', totals.expired, 'danger'),
         kpi('موقوفة', totals.suspended, 'danger')
     ]));
+
+    const saas = state.saas?.totals || null;
+    if (saas) {
+        main.appendChild(el('div', { class: 'cards', style: 'margin-top:14px' }, [
+            kpi('فروع', saas.branches || 0),
+            kpi('مستخدمون', saas.users || 0),
+            kpi('اشتراكات نشطة', saas.activeSubscriptions || 0, 'ok'),
+            kpi('إيراد شهري متكرر', `${((saas.mrrMinor || 0) / 100).toLocaleString('ar-EG')} ₪`),
+            kpi('مستحقات', `${((saas.outstandingMinor || 0) / 100).toLocaleString('ar-EG')} ₪`, (saas.outstandingMinor || 0) > 0 ? 'warn' : ''),
+            kpi('إشعارات غير مقروءة', saas.unreadNotifications || 0, (saas.unreadNotifications || 0) > 0 ? 'warn' : '')
+        ]));
+    }
+    if (state.saas?.alerts?.length) {
+        const alertsPanel = el('section', { class: 'panel' }, [el('h3', { text: 'مركز التنبيهات' }), el('div', { class: 'sub', text: `${state.saas.alerts.length} تنبيه يحتاج مراجعة` })]);
+        alertsPanel.appendChild(el('div', { class: 'feature-list' }, state.saas.alerts.slice(0, 6).map(alert => el('div', { class: `feature-item alert ${alert.severity}` }, [
+            el('i', { class: `fa-solid ${alert.severity === 'critical' ? 'fa-circle-exclamation' : alert.severity === 'warning' ? 'fa-triangle-exclamation' : 'fa-circle-info'}` }),
+            el('div', {}, [el('strong', { text: alert.title }), el('div', { class: 'muted', text: alert.message })]),
+            el('span', { class: 'mono muted', text: alert.tenantId || '—' })
+        ]))));
+        alertsPanel.appendChild(el('div', { class: 'toolbar' }, el('button', { class: 'btn small', onclick: () => { state.route = 'notifications'; location.hash = '#/notifications'; render(); } }, 'فتح مركز الإشعارات')));
+        main.appendChild(alertsPanel);
+    }
 
     const modes = state.overview?.storageModes || {};
     main.appendChild(el('div', { class: 'cards', style: 'margin-top:14px' }, [
@@ -771,15 +822,16 @@ function openPushUpdate() {
     const version = el('input', { dir: 'ltr', placeholder: '1.2.0' });
     const channel = el('select', {}, Object.entries({ stable: 'مستقر', beta: 'تجريبي', canary: 'محدود' })
         .map(([id, label]) => el('option', { value: id, text: label })));
+    const releaseNotes = el('textarea', { rows: '2', placeholder: 'ملاحظات الإصدار (اختياري)' });
     const note = el('div', { class: 'hint', text: `سيُحدَّث إصدار ${state.tenants.length} مطعم. كل ترقية تتطلب نسخة احتياطية قبل التنفيذ، ولا يمكن تخفيض الإصدار.` });
     const submit = el('button', { class: 'btn gold' }, 'نشر التحديث');
     submit.addEventListener('click', async () => {
         submit.disabled = true;
         try {
-            const result = await call('platformPushUpdate', {
-                targetVersion: version.value.trim(), channel: channel.value
+            const result = await call('platformCreateRelease', {
+                release: { version: version.value.trim(), channel: channel.value, notes: releaseNotes.value.trim() }
             });
-            toast(`نُشر الإصدار على ${result.applied?.length || 0} مطعم`);
+            toast(`نُشر الإصدار على ${result.release?.upgradeCount ?? 0} مطعم`);
             closeModal();
             await loadAll();
             render();
@@ -795,6 +847,7 @@ function openPushUpdate() {
             el('button', { class: 'icon-btn', 'data-close': true }, '✕')
         ]),
         el('div', { class: 'grid-2' }, [field('الإصدار الهدف', version), field('القناة', channel)]),
+        field('ملاحظات الإصدار', releaseNotes),
         note,
         el('div', { class: 'toolbar', style: 'margin-top:14px' }, [submit])
     ]));

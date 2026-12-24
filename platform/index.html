@@ -30,7 +30,7 @@
             <input id="password" type="password" autocomplete="current-password" required dir="ltr">
             <button type="submit" class="btn primary" id="login-btn">دخول</button>
             <div class="err" id="login-err" hidden></div>
-            <p class="hint">لا يوجد تسجيل حساب أو شراء اشتراك داخل المنصة. إدارة الاشتراكات والتحصيل تتم خارج النظام.</p>
+            <p class="hint">لا يوجد تسجيل ذاتي. الاشتراكات والفواتير سجلات إدارية داخل اللوحة؛ لا توجد بوابة دفع إلكتروني.</p>
         </form>
     </div>
 
@@ -45,9 +45,26 @@
             </div>
             <nav id="nav">
                 <button data-route="overview"><i class="fa-solid fa-gauge-high"></i> نظرة عامة</button>
+                <div class="nav-group">المطاعم</div>
                 <button data-route="tenants"><i class="fa-solid fa-store"></i> المطاعم</button>
+                <button data-route="onboarding"><i class="fa-solid fa-list-check"></i> التهيئة الأولى</button>
+                <button data-route="branches"><i class="fa-solid fa-code-branch"></i> الفروع</button>
+                <button data-route="users"><i class="fa-solid fa-users"></i> المستخدمون</button>
+                <div class="nav-group">التجارة</div>
+                <button data-route="subscriptions"><i class="fa-solid fa-arrows-rotate"></i> الاشتراكات</button>
+                <button data-route="billing"><i class="fa-solid fa-file-invoice-dollar"></i> الفوترة</button>
                 <button data-route="plans"><i class="fa-solid fa-layer-group"></i> الباقات</button>
+                <div class="nav-group">التجربة</div>
+                <button data-route="templates"><i class="fa-solid fa-palette"></i> القوالب والهوية</button>
+                <button data-route="menu"><i class="fa-solid fa-wand-magic-sparkles"></i> استوديو المنيو</button>
+                <button data-route="addons"><i class="fa-solid fa-puzzle-piece"></i> الإضافات</button>
+                <div class="nav-group">التشغيل</div>
+                <button data-route="devices"><i class="fa-solid fa-mobile-screen"></i> الأجهزة</button>
+                <button data-route="licenses"><i class="fa-solid fa-key"></i> التراخيص</button>
+                <button data-route="releases"><i class="fa-solid fa-code-branch"></i> الإصدارات</button>
+                <button data-route="notifications"><i class="fa-solid fa-bell"></i> الإشعارات</button>
                 <button data-route="audit"><i class="fa-solid fa-clipboard-list"></i> سجل التدقيق</button>
+                <button data-route="ops"><i class="fa-solid fa-book"></i> التشغيل</button>
             </nav>
             <div class="sidebar-foot">
                 <div id="who" class="who"></div>
