@@ -4,9 +4,7 @@
 // ============================================================
 
 import crypto from 'node:crypto';
-import {
-    canonicalJson, deliverySignature, orderSignature
-} from '../../functions/order-delivery-core.js';
+import { deliverySignature, orderSignature } from './signatures.mjs';
 
 function jsonMeta(db, key) {
     try { return JSON.parse(db.raw.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value || 'null'); } catch { return null; }

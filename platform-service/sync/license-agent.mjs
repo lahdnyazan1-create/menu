@@ -2,9 +2,7 @@
 //  Lamsa — وكيل الترخيص السحابي (Phase 4)
 //  يسجّل التثبيت، يجدّد الحالة، ويطبّق الإلغاء محلياً (read-only).
 // ============================================================
-import {
-    canonicalJson, licenseSignature, verifyLicenseRequest
-} from '../../functions/licensing-core.js';
+import { licenseSignature } from './signatures.mjs';
 
 function readMeta(db, key) {
     try { return JSON.parse(db.raw.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value || 'null'); } catch { return null; }
@@ -105,5 +103,5 @@ export function createLicenseAgent({
         return merged;
     }
 
-    return { state, register, refresh, verifyRequest: verifyLicenseRequest, canonicalJson };
+    return { state, register, refresh };
 }

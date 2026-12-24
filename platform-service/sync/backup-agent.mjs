@@ -6,7 +6,7 @@
 import crypto from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { backupDownloadSignature } from '../../functions/backups-core.js';
+import { backupDownloadSignature } from './signatures.mjs';
 
 export function backupSignature({ tenantId, name, checksum, size }, secret) {
     const payload = `${tenantId}\n${name}\n${checksum}\n${size}`;

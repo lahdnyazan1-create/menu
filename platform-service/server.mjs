@@ -49,7 +49,7 @@ import { createBackupAgent } from './sync/backup-agent.mjs';
 import { createOrderDeliveryWorker } from './sync/order-delivery-worker.mjs';
 import { createLicenseAgent } from './sync/license-agent.mjs';
 import { createOutbox } from './sync/outbox.mjs';
-import { buildMonitoringPayload, monitoringSignature } from '../functions/monitoring-core.js';
+import { buildMonitoringPayload, monitoringSignature } from './sync/signatures.mjs';
 import { UNITS } from '../js/ops/domain/inventory.js';
 import { stateFromDocs, diffState } from '../js/ops/connect/service-store.js';
 import { resolveRolePermissions, isTenantRole, PLATFORM_ROLES } from '../js/platform/roles.js';
