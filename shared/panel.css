@@ -124,7 +124,7 @@ body {
 
 /* ---------- البطاقات واللوحات ---------- */
 .panel, .dash-panel {
-    background: var(--p-surface) !important;
+    background: var(--p-surface);
     border: 1px solid var(--p-line) !important;
     border-radius: var(--p-radius) !important;
     box-shadow: var(--p-shadow-soft) !important;
