@@ -14,12 +14,19 @@ export const PLATFORM_ROLES = {
             'platform.plans.view', 'platform.plans.manage',
             'platform.license.manage', 'platform.entitlements.manage',
             'platform.audit.view', 'platform.versions.manage',
-            'platform.storage.manage'
+            'platform.storage.manage', 'platform.billing.view',
+            'platform.billing.manage', 'platform.devices.view',
+            'platform.devices.manage', 'platform.templates.manage',
+            'platform.addons.manage', 'platform.notifications.manage',
+            'platform.onboarding.manage', 'platform.menu.manage'
         ]
     },
     platform_support: {
         label: 'دعم فني (قراءة)',
-        permissions: ['platform.tenants.view', 'platform.audit.view', 'platform.plans.view']
+        permissions: [
+            'platform.tenants.view', 'platform.audit.view', 'platform.plans.view',
+            'platform.billing.view', 'platform.devices.view'
+        ]
     }
 };
 
@@ -130,7 +137,12 @@ export const PLATFORM_PERMISSIONS = [
     'platform.tenants.view', 'platform.tenants.manage',
     'platform.plans.view', 'platform.plans.manage',
     'platform.license.manage', 'platform.entitlements.manage',
-    'platform.audit.view', 'platform.versions.manage', 'platform.storage.manage'
+    'platform.audit.view', 'platform.versions.manage', 'platform.storage.manage',
+    'platform.billing.view', 'platform.billing.manage',
+    'platform.devices.view', 'platform.devices.manage',
+    'platform.templates.manage', 'platform.addons.manage',
+    'platform.notifications.manage', 'platform.onboarding.manage',
+    'platform.menu.manage'
 ];
 
 export const ADMIN_CUSTOM_CLAIM = 'platformAdmin';
