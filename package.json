@@ -19,7 +19,8 @@
         "platform:cert": "node platform-service/make-cert.mjs",
         "desktop": "electron .",
         "desktop:pack:win": "electron-packager . \"Lamsa Local\" --platform=win32 --arch=x64 --out=dist --overwrite --asar=false --icon=ops/icons/icon.ico --app-version=1.0.0 --ignore=\"^/(node_modules|functions|tests|docs|platform|r|local|tools|dist|desktop-build|\\.git|\\.github)(/|$)\" --ignore=\"\\.md$\" --ignore=\"^/(admin.html|run-tests.mjs|project_context.txt)$\"",
-        "test:rules": "node --test tests/rules-emulator.test.mjs"
+        "test:rules": "node --test tests/rules-emulator.test.mjs",
+        "desktop:installer:win": "powershell -ExecutionPolicy Bypass -File tools/windows/build-installer.ps1"
     },
     "devDependencies": {
         "@electron/packager": "^20.3.1",
