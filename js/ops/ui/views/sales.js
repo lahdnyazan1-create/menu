@@ -44,7 +44,7 @@ export default {
 
         const revenue = sum(all.map(s => s.total));
         const refunds = sum(all.map(s => s.refund?.amount || 0));
-        const openDue = sum(all.filter(s => s.status === 'open').map(s => s.due || 0));
+        const openDue = sum(all.filter(s => s.due > 0).map(s => s.due || 0));
 
         ctx.vs.pageActions = [
             button({ label: 'بيع جديد', act: 'goto-pos', tone: 'primary', icon: 'cash-register' }),
@@ -55,7 +55,7 @@ export default {
         <div class="grid grid-4">
             ${kpiCard({ label: `مبيعات ${ctx.period.label}`, value: ctx.fmt(revenue), icon: 'receipt', hint: `${num(all.length)} فاتورة` })}
             ${kpiCard({ label: 'متوسط الفاتورة', value: ctx.fmt(all.length ? Math.round(revenue / all.length) : 0), icon: 'calculator', tone: 'info', hint: 'صافي الإيراد لكل فاتورة' })}
-            ${kpiCard({ label: 'مبالغ آجلة', value: ctx.fmt(openDue), icon: 'clock', tone: openDue ? 'warn' : 'default', hint: `${num(all.filter(s => s.status === 'open').length)} فاتورة غير مسددة` })}
+            ${kpiCard({ label: 'مبالغ آجلة', value: ctx.fmt(openDue), icon: 'clock', tone: openDue ? 'warn' : 'default', hint: `${num(all.filter(s => s.due > 0).length)} فاتورة غير مسددة` })}
             ${kpiCard({ label: 'مرتجع/مسترد', value: ctx.fmt(refunds), icon: 'rotate-left', tone: refunds ? 'danger' : 'default', hint: 'معكوس محاسبياً ومخزونياً' })}
         </div>
 

@@ -148,19 +148,23 @@ export function priceCart(cart = {}, options = {}) {
 
 export function validatePayments(payments, total) {
     const list = (payments || []).map(p => ({ method: p.method || 'cash', amount: Math.max(0, Math.round(Number(p.amount) || 0)), ref: p.ref || null }));
-    const paid = sum(list.map(p => p.amount));
+    // «آجل» ليس تحصيلاً: هو جزء من المتبقي على العميل. الخلط بينه وبين النقد
+    // كان يجعل فاتورة آجلة كاملة تبدو مدفوعة بلا أي مستحقات.
+    const credit = sum(list.filter(p => p.method === 'credit').map(p => p.amount));
+    const collected = sum(list.filter(p => p.method !== 'credit').map(p => p.amount));
     const cashPaid = sum(list.filter(p => p.method === 'cash').map(p => p.amount));
-    const change = Math.max(0, paid - total);
-    const due = Math.max(0, total - paid);
+    const change = Math.max(0, collected - total);
+    const due = Math.max(0, total - collected);
     const cashPortionOfChange = Math.min(change, cashPaid);
     return {
         payments: list,
-        paid,
+        paid: collected,
+        credit,
         due,
         change,
         // الباقي لا يجوز أن يتجاوز المدفوع نقداً
         changeValid: change <= cashPaid,
-        status: due === 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid',
+        status: due === 0 ? 'paid' : collected > 0 ? 'partial' : 'unpaid',
         netCash: Math.max(0, cashPaid - cashPortionOfChange)
     };
 }
@@ -168,15 +172,23 @@ export function validatePayments(payments, total) {
 /** بناء كائن الفاتورة النهائي من السلة المسعّرة */
 export function buildSale({ totals, cart = {}, meta = {} }) {
     const now = new Date();
-    // نطبّق كل دفعة على المتبقي فقط — الباقي (change) ليس تحصيلاً
+    // نطبّق المدفوعات النقدية أولاً على المتبقي، ثم الآجل على ما تبقى منه.
+    // الباقي (change) ليس تحصيلاً، والآجل ليس نقداً محصلاً.
     let remaining = Math.round(totals.total || 0);
-    const payments = (meta.payments || []).map(p => {
+    let collected = 0;
+    const applyPayment = p => {
         const tendered = Math.max(0, Math.round(Number(p.amount) || 0));
-        const applied = p.method === 'credit' ? tendered : Math.min(tendered, Math.max(0, remaining));
-        if (p.method !== 'credit') remaining -= applied;
+        const applied = Math.min(tendered, Math.max(0, remaining));
+        remaining -= applied;
+        if (p.method !== 'credit') collected += applied;
         return { ...p, amount: applied, tendered };
-    }).filter(p => p.amount > 0);
-    const paid = sum(payments.map(p => p.amount));
+    };
+    const prepared = meta.payments || [];
+    const payments = [
+        ...prepared.filter(p => p.method !== 'credit').map(applyPayment),
+        ...prepared.filter(p => p.method === 'credit').map(applyPayment)
+    ].filter(p => p.amount > 0);
+    const paid = collected;
     return {
         id: meta.id || newId('sale'),
         number: meta.number || null,
@@ -216,7 +228,7 @@ export function buildSale({ totals, cart = {}, meta = {} }) {
         paid,
         change: meta.change || 0,
         due: Math.max(0, Math.round(totals.total || 0) - paid),
-        status: meta.status || 'paid',
+        status: meta.status || (Math.max(0, Math.round(totals.total || 0) - paid) === 0 ? 'paid' : 'open'),
         loyaltyEarned: meta.loyaltyEarned || 0,
         loyaltyRedeemedPoints: meta.loyaltyRedeemedPoints || 0,
         loyaltyRedeemedValue: totals.discountBreakdown?.loyalty || 0,
@@ -257,6 +269,7 @@ export function shiftTotals(sales, { openingFloat = 0 } = {}) {
     const byMethod = {};
     let gross = 0;
     let refunds = 0;
+    let cashRefunds = 0;
     let cashSales = 0;
     let changeGiven = 0;
 
@@ -264,6 +277,12 @@ export function shiftTotals(sales, { openingFloat = 0 } = {}) {
         gross += sale.total || 0;
         if (sale.status === 'refunded' || sale.status === 'partial_refund') {
             refunds += sale.refund?.amount || 0;
+            // الاسترداد الآجل لا يخرج من الدرج؛ لا يُخصم من النقد المتوقع.
+            const entries = Array.isArray(sale.refunds) && sale.refunds.length
+                ? sale.refunds
+                : [{ amount: sale.refund?.amount || 0 }];
+            cashRefunds += entries.reduce((total, refund) => total
+                + (refund.cashRefund !== undefined ? Number(refund.cashRefund) || 0 : Number(refund.amount) || 0), 0);
         }
         for (const p of sale.payments || []) {
             byMethod[p.method] = (byMethod[p.method] || 0) + (p.amount || 0);
@@ -272,11 +291,12 @@ export function shiftTotals(sales, { openingFloat = 0 } = {}) {
         changeGiven += sale.change || 0;
     }
 
-    const netCashSales = cashSales - refunds;
+    const netCashSales = cashSales - cashRefunds;
     return {
         count: valid.length,
         gross,
         refunds,
+        cashRefunds,
         netSales: gross - refunds,
         byMethod,
         cashSales,

@@ -62,7 +62,7 @@ export function createActions(app) {
                         return result?.sale || null;
                     } catch (err) {
                         console.error('[ops] server sale failed', err);
-                        app.toast(err.message || 'تعذر تسجيل الفاتورة على السيرفر — لم تُحفظ', 'error');
+                        app.toast(err.message || 'تعذر تسجيل الفاتورة على السيرفر — لم تُحفظ', 'danger');
                         return null;
                     }
                 }
@@ -79,6 +79,9 @@ export function createActions(app) {
                     }
                 }
                 const result = ops.commitSale(get(), draft, { by: app.user?.name || 'cashier' });
+                if (result.sale.due > 0 && !draft.allowCredit) {
+                    throw new Error('المبلغ المدفوع أقل من إجمالي الفاتورة');
+                }
                 set(result.state);
                 ok(`تم تسجيل الفاتورة ${result.sale.number}`);
                 app.rerender();
@@ -99,7 +102,7 @@ export function createActions(app) {
                     return result?.sale || null;
                 } catch (err) {
                     console.error('[ops] server refund failed', err);
-                    app.toast(err.message || 'تعذر تنفيذ الاسترداد — لم يُحفظ', 'error');
+                    app.toast(err.message || 'تعذر تنفيذ الاسترداد — لم يُحفظ', 'danger');
                     return null;
                 }
             }
@@ -311,7 +314,18 @@ export function createActions(app) {
 
         addSupplier(draft) {
             return perform(() => {
-                set(state => ({ ...state, suppliers: [...state.suppliers, { ...draft, id: newId('sup'), rating: 4, balance: 0, payments: [] }] }));
+                const openingBalance = Math.max(0, Math.round(Number(draft.openingBalance) || 0));
+                set(state => ({
+                    ...state,
+                    suppliers: [...state.suppliers, {
+                        ...draft,
+                        id: newId('sup'),
+                        rating: 4,
+                        balance: openingBalance,
+                        openingBalance,
+                        payments: []
+                    }]
+                }));
             }, 'تمت إضافة المورد');
         },
 

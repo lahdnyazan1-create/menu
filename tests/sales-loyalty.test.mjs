@@ -67,9 +67,12 @@ test('sales: الدفع المقسّم والباقي والآجل', () => {
     assert.equal(overpayCash.change, 1000);
     assert.equal(overpayCash.changeValid, false); // الباقي أكبر من المدفوع نقداً
 
+    // «آجل» ليس تحصيلاً: يبقى كامل المبلغ مستحقاً على العميل حتى يُسدد.
     const credit = validatePayments([{ method: 'credit', amount: 1000 }], 5280);
-    assert.equal(credit.status, 'partial');
-    assert.equal(credit.due, 4280);
+    assert.equal(credit.status, 'unpaid');
+    assert.equal(credit.paid, 0);
+    assert.equal(credit.credit, 1000);
+    assert.equal(credit.due, 5280);
 });
 
 test('sales: بناء الفاتورة وتقرير الوردية', () => {

@@ -47,9 +47,10 @@ export default {
         const branchPerf = ops.branchPerformance(state, { from: period.from, to: period.to }).slice(0, 4);
 
         const lowStock = (state.items || []).map(item => {
-            const level = (state.levels || []).find(l => l.itemId === item.id && (scope ? l.branchId === scope : true));
-            return { item, level };
-        }).filter(r => r.level && r.item.reorderPoint && r.level.qty <= r.item.reorderPoint)
+            const levels = (state.levels || []).filter(l => l.itemId === item.id && (scope ? l.branchId === scope : true));
+            const qty = levels.reduce((total, l) => total + (Number(l.qty) || 0), 0);
+            return { item, level: { ...(levels[0] || {}), qty }, hasLevel: levels.length > 0 };
+        }).filter(r => r.hasLevel && r.item.reorderPoint && r.level.qty <= r.item.reorderPoint)
             .sort((a, b) => (a.level.qty / Math.max(1, a.item.reorderPoint)) - (b.level.qty / Math.max(1, b.item.reorderPoint)))
             .slice(0, 5);
 
@@ -303,6 +304,8 @@ export default {
                 const session = (state.sessions || []).find(s => s.status === 'open' && (ctx.branchId === 'all' || s.branchId === ctx.branchId));
                 if (!session) return;
                 const totals = shiftTotals(state.sales.filter(s => s.sessionId === session.id), { openingFloat: session.openingFloat });
+                const cashOut = ops.shiftCashOut(state, session);
+                const expected = Math.max(0, totals.expectedCash - cashOut);
                 ctx.app.openModal({
                     title: 'إقفال الوردية',
                     size: 'narrow',
@@ -310,15 +313,25 @@ export default {
                         <dl class="kv">
                             <div><dt>الفواتير</dt><dd>${num(totals.count)}</dd></div>
                             <div><dt>إجمالي المبيعات</dt><dd>${ctx.fmt(totals.netSales)}</dd></div>
-                            <div><dt>النقد المتوقع</dt><dd>${ctx.fmt(totals.expectedCash)}</dd></div>
+                            <div><dt>مدفوعات نقدية من الدرج</dt><dd>${ctx.fmt(cashOut)}</dd></div>
+                            <div><dt>النقد المتوقع</dt><dd>${ctx.fmt(expected)}</dd></div>
                         </dl>
                         <label class="field"><span class="field-label">النقد المعدود فعلياً</span>
-                            <input name="counted" type="number" min="0" step="0.01" value="${(totals.expectedCash / 100).toFixed(2)}"></label>
+                            <input name="counted" type="number" min="0" step="0.01" value="${(expected / 100).toFixed(2)}"></label>
                         <label class="field"><span class="field-label">ملاحظات</span><input name="notes" type="text" placeholder="اختياري"></label>
                         <div id="shiftVariance" class="notice">الفرق: 0.00</div>
                     </div>`,
                     footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="confirm-close">إقفال الوردية</button>`,
                     onMount(modalRoot) {
+                        const counted = modalRoot.querySelector('[name=counted]');
+                        const variance = modalRoot.querySelector('#shiftVariance');
+                        const updateVariance = () => {
+                            const value = Math.round((Number(counted.value) || 0) * 100) - expected;
+                            variance.textContent = `الفرق: ${ctx.fmt(value)}`;
+                            variance.className = value === 0 ? 'notice text-ok' : 'notice text-danger';
+                        };
+                        counted.addEventListener('input', updateVariance);
+                        updateVariance();
                         bindActs(modalRoot, {
                             'confirm-close': () => {
                                 const counted = Math.round(Number(modalRoot.querySelector('[name=counted]').value) * 100);
