@@ -2355,7 +2355,13 @@ export function createLocalService({
                         return;
                     }
                     const stored = db.raw.prepare('SELECT result FROM ops_log WHERE key = ?').get(idempotencyKey);
-                    json(res, 200, { ok: true, duplicate: true, result: stored ? JSON.parse(stored.result || '{}') : null });
+                    const previous = stored ? JSON.parse(stored.result || '{}') : null;
+                    // إعادة الطلب الناجح نفسه تُرجع القيد الأصلي من الحالة الحالية، بلا قيد أو أثر رصيد جديد.
+                    const appliedJournal = (previous?.applied || []).find(entry => entry.store === 'journals');
+                    const journal = appliedJournal
+                        ? (current.journals || []).find(entry => entry.id === appliedJournal.id) || null
+                        : null;
+                    json(res, 200, { ok: true, duplicate: true, journal, result: previous });
                     return;
                 }
                 const branchId = body.branchId ? String(body.branchId) : null;
@@ -2385,6 +2391,25 @@ export function createLocalService({
                 const payableDebit = payableLines.reduce((total, line) => total + (Number(line.debit) || 0), 0);
                 const payableCredit = payableLines.reduce((total, line) => total + (Number(line.credit) || 0), 0);
                 const settled = Math.max(0, Math.round(payableDebit - payableCredit));
+                let supplierBase = 0;
+                if (supplier) {
+                    // نحسب من دفاتر السيرفر نفسها (أوامر الشراء + السدادات المرتبطة) وليس من رصيد الواجهة.
+                    // من قراءة current حتى applyCommit لا يوجد await، لذلك الطلبات المتزامنة تُسلسل
+                    // على حلقة الحدث ولا يستطيع طلبان تجاوز الرصيد معاً.
+                    supplierBase = supplierBalance(current, supplierId);
+                    const projected = supplierBase + payableCredit - payableDebit;
+                    if (projected < 0) {
+                        json(res, 409, {
+                            ok: false,
+                            error: 'SUPPLIER_OVERPAYMENT',
+                            message: `المبلغ يتجاوز الرصيد المستحق للمورد (${(supplierBase / 100).toFixed(2)})`,
+                            balance: supplierBase,
+                            requested: settled,
+                            maxAllowed: Math.max(0, supplierBase + payableCredit)
+                        });
+                        return;
+                    }
+                }
                 const number = Math.max(0, Number(current.counters?.journal) || 0) + 1;
                 const journal = createJournal({
                     date: new Date(`${normalized.date}T12:00:00.000Z`),
@@ -2398,11 +2423,7 @@ export function createLocalService({
                 journal.id = sequenceRef('JV', number, Number(normalized.date.slice(0, 4)));
                 let next = { ...current, journals: [...(current.journals || []), journal] };
                 if (supplier) {
-                    const stored = supplier.balance;
-                    const base = stored !== undefined && stored !== null && stored !== '' && Number.isFinite(Number(stored))
-                        ? Number(stored)
-                        : supplierBalance(current, supplierId);
-                    const balance = Math.max(0, Math.round(base + payableCredit - payableDebit));
+                    const balance = Math.max(0, Math.round(supplierBase + payableCredit - payableDebit));
                     const suppliers = (current.suppliers || []).map(entry => entry.id === supplierId
                         ? {
                             ...entry,

@@ -54,6 +54,11 @@ export default {
             .slice(0, 5);
 
         const openDeliveries = (state.deliveries || []).filter(d => ['pending', 'assigned', 'picked_up', 'on_the_way'].includes(d.status));
+        const supplierDues = (state.suppliers || [])
+            .map(supplier => ({ supplier, balance: ops.supplierBalance(state, supplier.id) }))
+            .filter(entry => entry.balance > 0)
+            .sort((a, b) => b.balance - a.balance);
+        const totalSupplierDues = supplierDues.reduce((total, entry) => total + entry.balance, 0);
         const recentSales = [...(state.sales || [])].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 6);
         const insights = buildInsights({ ...state, sales: state.sales.filter(s => scope ? s.branchId === scope : true) }, { now: new Date() }).slice(0, 3);
 
@@ -127,8 +132,7 @@ export default {
                 <button class="quick-action" data-act="quick-po"><i class="fa-solid fa-file-invoice"></i><b>أمر شراء</b><small>فتح صفحة المشتريات</small></button>
                 <button class="quick-action" data-act="quick-stock"><i class="fa-solid fa-truck-ramp-box"></i><b>استلام مخزون</b><small>توريد أو استلام مباشر</small></button>
                 ${recentSales[0] ? `<button class="quick-action" data-act="quick-repeat"><i class="fa-solid fa-rotate-right"></i><b>تكرار آخر فاتورة</b><small>${esc(recentSales[0].number || '')} • ${ctx.fmt(recentSales[0].total || 0)}</small></button>` : ''}
-                <button class="quick-action muted" data-act="quick-debt" disabled><i class="fa-solid fa-hand-holding-dollar"></i><b>تسديد دين</b><small>قريباً — مرتبط بالعملاء</small></button>
-                <button class="quick-action muted" data-act="quick-table" disabled><i class="fa-solid fa-chair"></i><b>حجز طاولة</b><small>قريباً — الطاولات والحجوزات</small></button>
+                <button class="quick-action" data-act="quick-suppliers"><i class="fa-solid fa-hand-holding-dollar"></i><b>مستحقات الموردين</b><small>${totalSupplierDues > 0 ? `${ctx.fmt(totalSupplierDues)} • ${num(supplierDues.length)} مورد` : 'لا مستحقات حالياً'}</small></button>
             </div>`
         })}
 
@@ -178,14 +182,17 @@ export default {
                     : emptyState('code-branch', 'لا فروع', '')
             })}
             ${panel({
-                title: 'تنبيهات المخزون',
-                subtitle: 'مواد تحت حد إعادة الطلب',
+                title: 'المخزون والمستحقات',
+                subtitle: 'مواد تحت حد الطلب ومستحقات موردين تحتاج متابعة',
                 actions: button({ label: 'المخزون', act: 'goto-inventory', tone: 'ghost', size: 'sm' }),
-                body: lowStock.length ? lowStock.map(({ item, level }) => `
+                body: `${supplierDues.length ? `<div class="seg-metric" style="margin-bottom:10px">
+                        <div><b>مستحقات الموردين</b><br><span>${num(supplierDues.length)} مورد • أعلاها ${esc(supplierDues[0].supplier.name)}</span></div>
+                        <button class="btn sm warn" data-act="quick-suppliers">كشف</button>
+                    </div>` : ''}${lowStock.length ? lowStock.map(({ item, level }) => `
                     <div class="seg-metric">
                         <div><b>${esc(item.name)}</b><br><span>${esc(level.branchId === undefined ? '' : '')}المتوفر ${num(level.qty)} ${esc(item.unit === 'piece' ? 'حبة' : item.unit)} • حد الطلب ${num(item.reorderPoint)}</span></div>
                         ${badge(level.qty <= 0 ? 'نفد' : 'منخفض', level.qty <= 0 ? 'danger' : 'warn')}
-                    </div>`).join('') : emptyState('circle-check', 'كل المواد بحالة جيدة', '')
+                    </div>`).join('') : emptyState('circle-check', 'كل المواد بحالة جيدة', '')}`
             })}
         </div>
 
@@ -224,13 +231,26 @@ export default {
             'goto-settings': () => { location.hash = '#/settings'; },
             'goto-pos': () => { location.hash = '#/pos'; },
             'goto-sales': () => { location.hash = '#/sales'; },
-            'goto-inventory': () => { location.hash = '#/inventory'; },
+            'goto-inventory': () => {
+                ctx.app.viewState.inventory = { ...(ctx.app.viewState.inventory || {}), tab: 'items' };
+                location.hash = '#/inventory';
+            },
             'goto-branches': () => { location.hash = '#/branches'; },
             'goto-ai': () => { location.hash = '#/ai'; },
             'quick-pos': () => { location.hash = '#/pos'; },
             'quick-poll': () => { location.hash = '#/pos'; },
-            'quick-po': () => { location.hash = '#/inventory'; },
-            'quick-stock': () => { location.hash = '#/inventory'; },
+            'quick-po': () => {
+                ctx.app.viewState.inventory = { ...(ctx.app.viewState.inventory || {}), tab: 'po' };
+                location.hash = '#/inventory';
+            },
+            'quick-stock': () => {
+                ctx.app.viewState.inventory = { ...(ctx.app.viewState.inventory || {}), tab: 'items' };
+                location.hash = '#/inventory';
+            },
+            'quick-suppliers': () => {
+                ctx.app.viewState.inventory = { ...(ctx.app.viewState.inventory || {}), tab: 'suppliers' };
+                location.hash = '#/inventory';
+            },
             'quick-expense': () => openExpenseModal(ctx),
             'quick-customer': () => openCustomerModal(ctx),
             'quick-report': () => openDailyReport(ctx),

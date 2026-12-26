@@ -175,9 +175,11 @@ export default {
                 const input = root.querySelector('#importFile');
                 input?.click();
             },
-            'create-backup': async () => {
-                const backup = await ctx.actions.createBackup();
+            'create-backup': async el => {
+                const encrypt = Boolean(root.querySelector('#backupEncrypt')?.checked);
+                const backup = await ctx.actions.createBackup({ encrypt });
                 if (backup) await loadBackups(ctx, root);
+                if (el) el.blur?.();
             },
             'refresh-backups': () => loadBackups(ctx, root),
             'verify-backup': el => ctx.actions.verifyBackup(el.dataset.name, el.dataset.encrypted === 'true'),
@@ -292,8 +294,9 @@ async function loadBackups(ctx, root) {
     const summary = root?.querySelector?.('#backupSummary');
     if (summary) {
         const latest = backups[0];
+        const encryptedCount = backups.filter(entry => entry.encrypted).length;
         summary.textContent = backups.length
-            ? `${backups.length} نسخة محفوظة • آخر نسخة: ${formatDate(latest.at, { withTime: true })}${latest.encrypted ? ' (مشفرة)' : ''}`
+            ? `${num(backups.length)} نسخة محفوظة • ${num(encryptedCount)} مشفرة • آخر نسخة: ${formatDate(latest.at, { withTime: true })}${latest.encrypted ? ' (مشفرة)' : ''}`
             : 'لا توجد نسخ محفوظة بعد.';
     }
     if (container) {
@@ -479,6 +482,10 @@ function renderTab(ctx, { tab, state, sub, plan, isLocal = false }) {
                         <button class="btn primary" data-act="create-backup"><i class="fa-solid fa-database"></i> إنشاء نسخة</button>
                     </div>
                 </div>
+                <label class="notice mt-16" style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                    <input type="checkbox" id="backupEncrypt">
+                    <span>نسخة مشفرة AES-256-GCM — تتطلب <code>LAMSA_BACKUP_KEY</code> على الخدمة</span>
+                </label>
                 <div class="divider"></div>
                 <div id="backupSummary" class="notice">—</div>
                 <div id="backupPanel">${backupListMarkup(ctx.vs.backups)}</div>`

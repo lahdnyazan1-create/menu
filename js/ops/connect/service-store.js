@@ -633,9 +633,9 @@ export function createServiceStore({
         },
 
         /** نسخة SQLite حقيقية من الخدمة المحلية (لا تُستبدل بتصدير JSON) */
-        async backup() {
+        async backup({ encrypt = false } = {}) {
             if (!transport?.backup) throw new Error('النسخ الاحتياطي يتطلب خدمة مطعم محلية');
-            return transport.backup();
+            return transport.backup({ encrypt });
         },
 
         async backups() {

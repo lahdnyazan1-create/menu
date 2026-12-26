@@ -4,13 +4,35 @@
 
 export function bindActs(root, handlers = {}) {
     if (!root) return;
+
+    // أي handler يرجع Promise يُعلَّم كعنصر مشغول: يمنع النقر المزدوج ويعرض مؤشر تحميل.
+    const run = (handler, el, event, ...args) => {
+        if (el?.dataset?.busy === '1') return null;
+        const result = handler(el, event, ...args);
+        if (!result || typeof result.then !== 'function') return result;
+        if (el?.dataset) el.dataset.busy = '1';
+        if (el?.classList) el.classList.add('is-busy');
+        el?.setAttribute?.('aria-busy', 'true');
+        const wasDisabled = Boolean(el?.disabled);
+        if (el && 'disabled' in el) el.disabled = true;
+        Promise.resolve(result)
+            .catch(error => console.error('[ops action]', error))
+            .finally(() => {
+                if (el?.dataset) delete el.dataset.busy;
+                if (el?.classList) el.classList.remove('is-busy');
+                el?.removeAttribute?.('aria-busy');
+                if (el && 'disabled' in el) el.disabled = wasDisabled;
+            });
+        return result;
+    };
+
     root.addEventListener('click', (event) => {
         const el = event.target.closest('[data-act]');
         if (!el || !root.contains(el)) return;
         const handler = handlers[el.dataset.act];
         if (handler) {
             event.preventDefault();
-            handler(el, event);
+            run(handler, el, event);
         }
     });
     root.addEventListener('change', (event) => {
@@ -25,7 +47,7 @@ export function bindActs(root, handlers = {}) {
         const handler = handlers[`submit:${form.dataset.form}`];
         if (handler) {
             event.preventDefault();
-            handler(form, event);
+            run(handler, form, event);
         }
     });
 }

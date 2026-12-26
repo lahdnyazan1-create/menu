@@ -418,6 +418,10 @@ export function createActions(app) {
             if (cents <= 0) return failOnly('أدخل مبلغاً صحيحاً');
             const supplier = (get().suppliers || []).find(entry => entry.id === supplierId);
             if (!supplier) return failOnly('المورد غير موجود');
+            const available = ops.supplierBalance(get(), supplierId);
+            if (cents > available) {
+                return failOnly(`المبلغ يتجاوز الرصيد المستحق (${(available / 100).toFixed(2)})`);
+            }
             const result = await app.actions.addJournal({
                 date: date || new Date().toISOString().slice(0, 10),
                 memo: memo || `سداد مورد: ${supplier.name}`,
@@ -1147,11 +1151,11 @@ export function createActions(app) {
             }
         },
 
-        async createBackup() {
+        async createBackup({ encrypt = false } = {}) {
             try {
-                const result = await app.store.backup();
+                const result = await app.store.backup({ encrypt: encrypt === true });
                 const backup = result?.backup;
-                ok(`تم إنشاء نسخة موثّقة: ${backup?.name || ''} (${backup?.integrity || 'ok'})`);
+                ok(`تم إنشاء نسخة ${encrypt ? 'مشفرة ' : ''}موثّقة: ${backup?.name || ''} (${backup?.integrity || 'ok'})`);
                 return backup || null;
             } catch (err) {
                 fail(err);

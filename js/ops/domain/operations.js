@@ -42,16 +42,23 @@ export const DEFAULT_SETTINGS = {
  */
 export function supplierBalance(state, supplierId) {
     const supplier = (state.suppliers || []).find(entry => entry.id === supplierId);
+    const owed = (state.purchaseOrders || [])
+        .filter(po => po.supplierId === supplierId)
+        .reduce((total, po) => total + Math.max(0, Math.round((Number(po.total) || 0) - (Number(po.paid) || 0))), 0);
+    // صافي أثر قيود المورد على الذمم الدائنة: مدين السداد يخفّض، دائن التسوية يرفع.
+    const settled = (state.journals || [])
+        .filter(journal => journal.refType === 'supplier' && journal.refId === supplierId)
+        .reduce((total, journal) => total + (journal.lines || [])
+            .filter(line => line.account === ACCOUNTS.PAYABLE)
+            .reduce((sumValue, line) => sumValue + (Number(line.debit) || 0) - (Number(line.credit) || 0), 0), 0);
+    // الدفاتر هي المصدر: أوامر الشراء ناقص أثر سدادات/تسويات المورد. الرصيد المخزّن
+    // يُستخدم فقط كرصيد افتتاحي لمورد لا توجد له حركات في الدفاتر بعد.
+    if (owed > 0 || settled !== 0) return Math.max(0, owed - settled);
     const stored = supplier?.balance;
     if (stored !== undefined && stored !== null && stored !== '' && Number.isFinite(Number(stored))) {
         return Math.max(0, Math.round(Number(stored)));
     }
-    const owed = (state.purchaseOrders || [])
-        .filter(po => po.supplierId === supplierId)
-        .reduce((total, po) => total + Math.max(0, Math.round((Number(po.total) || 0) - (Number(po.paid) || 0))), 0);
-    const settled = supplierPayments(state, supplierId)
-        .reduce((total, entry) => total + entry.amount, 0);
-    return Math.max(0, owed - settled);
+    return 0;
 }
 
 /** سدادات المورد المسجلة كقيود مرتبطة به (مرجع supplier/refId). */

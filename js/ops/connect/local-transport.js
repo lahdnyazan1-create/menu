@@ -155,7 +155,9 @@ export function createLocalTransport({
         async revokeDevice(id, reason = '') { return request('PATCH', '/api/devices', { id, revoke: true, reason }); },
         async renameDevice(id, name) { return request('PATCH', '/api/devices', { id, name }); },
         async rotateDeviceKey() { return request('POST', '/api/devices/rotate', {}); },
-        async backup() { return request('POST', '/api/backup'); },
+        async backup({ encrypt = false } = {}) {
+            return request('POST', '/api/backup', { encrypt: encrypt === true });
+        },
         async backups() { return request('GET', '/api/backups'); },
 
         /** تنزيل نسخة احتياطية كثنائي (db/enc) بجلسة مصرّح لها */

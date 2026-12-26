@@ -452,12 +452,16 @@ export default {
             const supplier = state().suppliers.find(entry => entry.id === supplierId);
             if (!supplier) return;
             const balance = ops.supplierBalance(state(), supplierId);
+            if (balance <= 0) {
+                ctx.app.toast('لا يوجد رصيد مستحق لهذا المورد', 'info');
+                return;
+            }
             const today = new Date().toISOString().slice(0, 10);
             ctx.app.openModal({
                 title: `سداد للمورد — ${supplier.name}`,
                 size: 'narrow',
                 body: `<form id="supplierPayForm" class="form-grid">
-                    <label class="field"><span class="field-label">المبلغ</span><input name="amount" type="number" min="0.01" step="0.01" required value="${(balance / 100).toFixed(2)}"></label>
+                    <label class="field"><span class="field-label">المبلغ</span><input name="amount" type="number" min="0.01" step="0.01" max="${(balance / 100).toFixed(2)}" required value="${(balance / 100).toFixed(2)}"></label>
                     <label class="field"><span class="field-label">التاريخ</span><input name="date" type="date" value="${today}" required></label>
                     <label class="field"><span class="field-label">طريقة السداد</span><select name="paymentAccount">
                         <option value="1000">نقداً — الصندوق</option>
@@ -534,7 +538,24 @@ export default {
                     ],
                     rows: payments,
                     emptyText: 'لا سدادات مسجلة'
-                })}`
+                })}`,
+                footer: `<button class="btn ghost" data-act="export-supplier"><i class="fa-solid fa-file-csv"></i> تصدير كشف الحساب</button>
+                         <button class="btn primary" data-act="close-modal">إغلاق</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        'export-supplier': () => {
+                            const rows = [['النوع', 'التاريخ', 'المرجع', 'المبلغ', 'البيان']];
+                            for (const po of orders) {
+                                rows.push(['أمر شراء', po.createdAt || '', po.number || po.id, ((po.total || 0) / 100).toFixed(2), `مسدد ${((po.paid || 0) / 100).toFixed(2)}`]);
+                            }
+                            for (const entry of payments) {
+                                rows.push(['سداد', entry.at || '', entry.journalId, (entry.amount / 100).toFixed(2), entry.memo || '']);
+                            }
+                            downloadCsv(`supplier-${supplier.id}-${new Date().toISOString().slice(0, 10)}.csv`, rows);
+                            ctx.app.toast('تم تصدير كشف حساب المورد', 'ok');
+                        }
+                    });
+                }
             });
         }
 
@@ -600,7 +621,12 @@ export default {
 function renderTab(ctx, { tab, items, branchId, state }) {
     if (tab === 'po') {
         const rows = [...(state.purchaseOrders || [])].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-        return table({
+        return `<div class="toolbar">
+            <div class="search-box" style="max-width:320px"><i class="fa-solid fa-magnifying-glass"></i>
+                <input type="search" placeholder="رقم الأمر أو المورد…" data-filter-scope="#poTable"></div>
+            <span class="notice" style="margin-inline-start:auto">${num(rows.length)} أمر شراء</span>
+        </div>
+        <div id="poTable">${table({
             columns: [
                 { label: 'الأمر', render: p => `<div class="cell-main">${esc(p.number)}</div><span class="cell-sub">${formatDate(p.createdAt)}</span>` },
                 { label: 'المورد', render: p => esc(state.suppliers.find(s => s.id === p.supplierId)?.name || '—') },
@@ -615,13 +641,18 @@ function renderTab(ctx, { tab, items, branchId, state }) {
                 </div>` }
             ],
             rows,
-            emptyText: 'لا أوامر شراء — أنشئ أمراً من زر «أمر شراء»'
-        });
+            emptyText: 'لا أوامر شراء — أنشئ أمراً من زر «أمر شراء»',
+            rowAttrs: p => `data-filter-item data-filter-text="${esc(p.number)} ${esc(state.suppliers.find(s => s.id === p.supplierId)?.name || '')} ${esc(p.status)}"`
+        })}<div class="empty-inline hidden" data-filter-empty><i class="fa-regular fa-face-frown"></i><span>لا نتائج</span></div></div>`;
     }
 
     if (tab === 'suppliers') {
-        return `<div class="toolbar"><span class="notice">إدارة الموردين وشروط الدفع</span><button class="btn sm primary" data-act="add-supplier" style="margin-inline-start:auto"><i class="fa-solid fa-plus"></i> مورد جديد</button></div>` +
-            table({
+        return `<div class="toolbar">
+            <div class="search-box" style="max-width:320px"><i class="fa-solid fa-magnifying-glass"></i>
+                <input type="search" placeholder="ابحث باسم المورد أو الهاتف…" data-filter-scope="#suppliersTable"></div>
+            <button class="btn sm primary" data-act="add-supplier" style="margin-inline-start:auto"><i class="fa-solid fa-plus"></i> مورد جديد</button>
+        </div>
+        <div id="suppliersTable">` + table({
                 columns: [
                     { label: 'المورد', render: s => `<div class="cell-main">${esc(s.name)}</div><span class="cell-sub">${esc(s.phone || '')}</span>` },
                     { label: 'شروط الدفع', render: s => esc(s.terms || '—') },
@@ -632,14 +663,18 @@ function renderTab(ctx, { tab, items, branchId, state }) {
                         const payments = ops.supplierPayments(state, s.id);
                         return `<div class="cell-main" style="${balance > 0 ? 'color:var(--danger)' : ''}">${ctx.fmt(balance)}</div><span class="cell-sub">${num(payments.length)} سداد${payments.length ? ` • آخرها ${formatDate(payments[payments.length - 1].at)}` : ''}</span>`;
                     } },
-                    { label: 'الإجراءات', align: 'center', render: s => `<div style="display:flex;gap:4px;justify-content:center">
-                        <button class="btn sm ghost" data-act="supplier-ledger" data-id="${esc(s.id)}" title="كشف الحساب"><i class="fa-solid fa-file-lines"></i></button>
-                        <button class="btn sm primary" data-act="pay-supplier" data-id="${esc(s.id)}" title="سداد للمورد"><i class="fa-solid fa-money-bill-transfer"></i></button>
-                    </div>` }
+                    { label: 'الإجراءات', align: 'center', render: s => {
+                        const due = ops.supplierBalance(state, s.id) > 0;
+                        return `<div style="display:flex;gap:4px;justify-content:center">
+                            <button class="btn sm ghost" data-act="supplier-ledger" data-id="${esc(s.id)}" title="كشف الحساب"><i class="fa-solid fa-file-lines"></i></button>
+                            <button class="btn sm primary" data-act="pay-supplier" data-id="${esc(s.id)}" title="${due ? 'سداد للمورد' : 'لا يوجد رصيد مستحق'}" ${due ? '' : 'disabled'}><i class="fa-solid fa-money-bill-transfer"></i></button>
+                        </div>`;
+                    } }
                 ],
                 rows: state.suppliers || [],
-                emptyText: 'لا موردين'
-            });
+                emptyText: 'لا موردين',
+                rowAttrs: s => `data-filter-item data-filter-text="${esc(s.name)} ${esc(s.phone || '')} ${esc(s.terms || '')}"`
+            }) + `<div class="empty-inline hidden" data-filter-empty><i class="fa-regular fa-face-frown"></i><span>لا نتائج</span></div></div>`;
     }
 
     if (tab === 'moves') {

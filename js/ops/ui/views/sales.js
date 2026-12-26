@@ -73,7 +73,7 @@ export default {
                     { id: 'dine_in', label: 'صالة', count: sorted.filter(s => s.channel === 'dine_in').length },
                     { id: 'takeaway', label: 'سفري', count: sorted.filter(s => s.channel === 'takeaway').length },
                     { id: 'delivery', label: 'توصيل', count: sorted.filter(s => s.channel === 'delivery').length },
-                    { id: 'open', label: 'آجلة', count: sorted.filter(s => s.status === 'open').length },
+                    { id: 'open', label: 'آجلة', count: sorted.filter(s => s.status === 'open' || s.due > 0).length },
                     { id: 'refunded', label: 'مستردة', count: sorted.filter(s => s.status === 'refunded' || s.status === 'partial_refund').length }
                 ],
                 active: activeTab,
@@ -112,13 +112,14 @@ export default {
             export: () => {
                 const rows = [['رقم الفاتورة', 'التاريخ', 'الفرع', 'القناة', 'العميل', 'الإجمالي', 'الضريبة', 'التكلفة', 'الحالة']];
                 const state = ctx.state;
-                for (const s of (state.sales || [])) {
-                    if (ctx.branchId !== 'all' && s.branchId !== ctx.branchId) continue;
+                // التصدير يحترم الفترة والفرع المعروضين، لا كل تاريخ المطعم.
+                const periodSales = salesInPeriod(state, { from: ctx.period.from, to: ctx.period.to, branchId: ctx.branchId });
+                for (const s of periodSales) {
                     const branch = state.branches.find(b => b.id === s.branchId);
                     rows.push([s.number, s.createdAt, branch?.name || s.branchId, CHANNEL_LABELS[s.channel] || s.channel, s.customerName || '', (s.total / 100).toFixed(2), (s.taxTotal / 100).toFixed(2), ((s.costTotal || 0) / 100).toFixed(2), STATUS_MAP[s.status]?.label || s.status]);
                 }
                 downloadCsv(`sales-${new Date().toISOString().slice(0, 10)}.csv`, rows);
-                ctx.app.toast('تم تصدير المبيعات', 'ok');
+                ctx.app.toast(`تم تصدير ${periodSales.length} فاتورة ضمن ${ctx.period.label}`, 'ok');
             },
             receipt: el => {
                 const sale = ctx.state.sales.find(s => s.id === el.dataset.id);
