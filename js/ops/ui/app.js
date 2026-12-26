@@ -9,7 +9,8 @@ import { createSyncEngine, createMemorySyncStorage } from '../../platform/sync.j
 import { createIndexedDbSyncStorage } from '../connect/local-transport.js';
 import * as ops from '../domain/operations.js';
 import { money, num, esc } from './components.js';
-import { periodRange } from '../core/dates.js';
+import { bindActs } from './dom.js';
+import { periodRange, startOfDay, endOfDay, formatDate } from '../core/dates.js';
 import { subscriptionState } from '../domain/subscription.js';
 
 import dashboard from './views/dashboard.js';
@@ -100,7 +101,9 @@ export function createApp(store, session = {}) {
         const state = app.store.getState();
         const settings = ops.settingsOf(state);
         const branch = app.branchId === 'all' ? null : (state.branches || []).find(b => b.id === app.branchId) || null;
-        const period = periodRange(app.period);
+        const period = app.period === 'custom'
+            ? customPeriodRange(app)
+            : periodRange(app.period);
         if (!app.viewState[route]) app.viewState[route] = {};
         return {
             app,
@@ -189,8 +192,8 @@ function paintSidebar(app) {
     return `
     <aside class="sidebar" id="sidebar">
         <div class="brand">
-            <div class="brand-logo"><i class="fa-solid fa-utensils"></i></div>
-            <div class="brand-text"><b>Lamsa Ops</b><small>منصة تشغيل المطاعم</small></div>
+            <div class="brand-logo">${state.tenant?.logo ? `<img src="${esc(state.tenant.logo)}" alt="">` : '<i class="fa-solid fa-utensils"></i>'}</div>
+            <div class="brand-text"><b>Lamsa Ops</b><small>${esc(state.tenant?.name || 'منصة تشغيل المطاعم')}</small></div>
         </div>
         ${groups}
         <div class="sidebar-foot">
@@ -216,8 +219,12 @@ function paintTopbar(app) {
     ].join('');
     const periods = [
         ['today', 'اليوم'], ['yesterday', 'أمس'], ['last7', 'آخر 7 أيام'],
-        ['last30', 'آخر 30 يوم'], ['thisMonth', 'هذا الشهر'], ['lastMonth', 'الشهر الماضي']
+        ['last30', 'آخر 30 يوم'], ['thisWeek', 'هذا الأسبوع'], ['thisMonth', 'هذا الشهر'],
+        ['lastMonth', 'الشهر الماضي'], ['thisYear', 'هذا العام'], ['custom', 'فترة مخصصة']
     ];
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const customFrom = app.customFrom || todayKey;
+    const customTo = app.customTo || todayKey;
 
     return `
     <header class="topbar">
@@ -231,15 +238,121 @@ function paintTopbar(app) {
             ${view.needsPeriod ? `<select class="branch-select" data-act-change="period" aria-label="الفترة">
                 ${periods.map(([id, label]) => `<option value="${id}" ${app.period === id ? 'selected' : ''}>${label}</option>`).join('')}
             </select>` : ''}
+            ${view.needsPeriod && app.period === 'custom' ? `<span class="custom-range">
+                <input type="date" data-act-change="custom-from" value="${esc(customFrom)}" aria-label="من تاريخ">
+                <span class="muted">→</span>
+                <input type="date" data-act-change="custom-to" value="${esc(customTo)}" aria-label="إلى تاريخ">
+            </span>` : ''}
             <span class="mode-pill"><i class="fa-solid fa-circle"></i>${app.store.mode === 'cloud' ? 'سحابي' : app.store.mode === 'service' ? 'محلي متصل' : 'محلي'}</span>
             <button class="icon-btn" data-act="theme" title="الوضع الليلي"><i class="fa-solid fa-${app.theme === 'dark' ? 'sun' : 'moon'}"></i></button>
             <button class="icon-btn" data-act="help" title="دليل الاستخدام"><i class="fa-solid fa-circle-question"></i></button>
-            <div class="user-chip">
+            <button class="user-chip" data-act="account-menu" title="حسابي وخيارات الدخول">
                 <span class="avatar" style="width:32px;height:32px;background:#b08d4f;font-size:0.8rem">${esc((app.user?.name || '؟').slice(0, 2))}</span>
                 <div><b>${esc(app.user?.name || 'غير مسجّل')}</b><small>${esc(state.tenant?.name || app.context.name || '')}</small></div>
-            </div>
+                <i class="fa-solid fa-chevron-down" style="font-size:0.6rem;color:var(--muted)"></i>
+            </button>
         </div>
     </header>`;
+}
+
+const ROLE_LABELS = {
+    owner: 'مالك', manager: 'مدير', accountant: 'محاسب', cashier: 'كاشير',
+    inventory: 'أمين مخزن', kitchen: 'مطبخ', driver: 'سائق', waiter: 'نادل',
+    admin: 'مدير منصة', support: 'دعم'
+};
+
+function openAccountMenu(app) {
+    const state = app.store.getState();
+    const branch = app.branchId === 'all'
+        ? 'كل الفروع'
+        : ((state.branches || []).find(b => b.id === app.branchId)?.name || '—');
+    const role = ROLE_LABELS[app.user?.role] || app.user?.role || 'مستخدم';
+    const permissions = Array.isArray(app.permissions) ? app.permissions.length : 0;
+    const canChangePassword = Boolean(app.transport?.request);
+    const isDesktop = app.context?.edition === 'desktop';
+    const modal = app.openModal({
+        title: 'حسابي',
+        size: 'narrow',
+        body: `<div class="account-card">
+            <div class="account-head">
+                <span class="avatar" style="width:56px;height:56px;font-size:1.1rem;background:#b08d4f">${esc((app.user?.name || '؟').slice(0, 2))}</span>
+                <div>
+                    <b>${esc(app.user?.name || 'غير مسجّل')}</b>
+                    <div class="small muted">${esc(role)} • ${esc(state.tenant?.name || app.context.name || '')}</div>
+                    ${app.user?.email ? `<div class="small muted mono" dir="ltr">${esc(app.user.email)}</div>` : ''}
+                </div>
+            </div>
+            <dl class="kv">
+                <div><dt>الفرع الحالي</dt><dd>${esc(branch)}</dd></div>
+                <div><dt>وضع التشغيل</dt><dd>${app.store.mode === 'service' ? 'محلي متصل' : app.store.mode === 'cloud' ? 'سحابي' : 'محلي'}</dd></div>
+                <div><dt>الصلاحيات</dt><dd>${permissions ? `${permissions} صلاحية` : 'كل الصلاحيات'}</dd></div>
+                <div><dt>الجلسة</dt><dd>${app.writable === false ? 'قراءة فقط — الترخيص غير فعّال' : 'نشطة'}</dd></div>
+            </dl>
+            ${isDesktop ? '<div class="notice">نسخة سطح المكتب تفتح الجلسة تلقائياً على هذا الجهاز؛ استخدم قفل الجهاز أو حساب نظام التشغيل لإنهاء الجلسة.</div>' : ''}
+        </div>`,
+        footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button>
+                 ${app.can('settings.view') ? '<button class="btn ghost" data-act="account-settings"><i class="fa-solid fa-gear"></i> الإعدادات</button>' : ''}
+                 ${canChangePassword ? '<button class="btn ghost" data-act="account-password"><i class="fa-solid fa-key"></i> كلمة المرور</button>' : ''}
+                 ${isDesktop ? '' : '<button class="btn danger" data-act="logout"><i class="fa-solid fa-right-from-bracket"></i> خروج</button>'}`,
+        onMount(modalRoot) {
+            bindActs(modalRoot, {
+                'account-settings': () => { app.closeModal(); app.route = 'settings'; location.hash = '#/settings'; paintShell(app); },
+                'account-password': () => openChangePassword(app)
+            });
+        }
+    });
+    return modal;
+}
+
+function openChangePassword(app) {
+    app.openModal({
+        title: 'تغيير كلمة المرور',
+        size: 'narrow',
+        body: `<form id="passwordForm" class="stack">
+            <div class="banner warn"><i class="fa-solid fa-shield-halved"></i><div class="banner-text">
+                <b>كل الجلسات الأخرى ستُغلق</b><p>بعد التغيير يُمنح هذا الجهاز جلسة جديدة، وتحتاج بقية الأجهزة لتسجيل الدخول من جديد.</p>
+            </div></div>
+            <label class="field"><span class="field-label">كلمة المرور الحالية</span><input name="current" type="password" autocomplete="current-password" required></label>
+            <label class="field"><span class="field-label">كلمة المرور الجديدة</span><input name="next" type="password" autocomplete="new-password" minlength="8" required></label>
+            <label class="field"><span class="field-label">تأكيد كلمة المرور</span><input name="confirm" type="password" autocomplete="new-password" minlength="8" required></label>
+            <div class="notice" id="passwordNote">8 أحرف على الأقل.</div>
+        </form>`,
+        footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save-password"><i class="fa-solid fa-key"></i> تغيير كلمة المرور</button>`,
+        onMount(modalRoot) {
+            bindActs(modalRoot, {
+                'save-password': async () => {
+                    const form = modalRoot.querySelector('#passwordForm');
+                    const data = Object.fromEntries(new FormData(form).entries());
+                    const note = modalRoot.querySelector('#passwordNote');
+                    if (String(data.next || '').length < 8) {
+                        note.textContent = 'كلمة المرور الجديدة قصيرة (8 أحرف على الأقل).';
+                        note.className = 'notice text-danger';
+                        return;
+                    }
+                    if (data.next !== data.confirm) {
+                        note.textContent = 'كلمتا المرور غير متطابقتين.';
+                        note.className = 'notice text-danger';
+                        return;
+                    }
+                    try {
+                        const result = await app.transport.request('POST', '/api/auth/password', {
+                            currentPassword: data.current,
+                            newPassword: data.next
+                        });
+                        if (result?.token) {
+                            app.transport.setToken?.(result.token);
+                            session.setItem('lamsa-ops-token', result.token);
+                        }
+                        app.closeModal();
+                        app.toast('تم تغيير كلمة المرور وإبقاء هذا الجهاز متصلاً', 'ok');
+                    } catch (err) {
+                        note.textContent = err?.message || 'تعذر تغيير كلمة المرور';
+                        note.className = 'notice text-danger';
+                    }
+                }
+            });
+        }
+    });
 }
 
 export function paintRoute(app) {
@@ -337,6 +450,15 @@ export function bindGlobal(app) {
             app.toast('تم التحديث', 'ok');
         } else if (act === 'back-to-menu') {
             location.href = '/manager/';
+        } else if (act === 'account-menu') {
+            event.preventDefault();
+            openAccountMenu(app);
+        } else if (act === 'logout') {
+            event.preventDefault();
+            session.removeItem('lamsa-ops-token');
+            session.removeItem('lamsa-ops-email');
+            location.hash = '';
+            location.reload();
         } else if (act === 'help') {
             app.openModal({
                 title: 'دليل التشغيل السريع',
@@ -374,6 +496,13 @@ export function bindGlobal(app) {
             paintSidebarRefresh(app);
         } else if (act === 'period') {
             app.period = el.value;
+            app.rerender();
+        } else if (act === 'custom-from' || act === 'custom-to') {
+            const value = String(el.value || '').slice(0, 10);
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
+            if (act === 'custom-from') app.customFrom = value;
+            else app.customTo = value;
+            app.period = 'custom';
             app.rerender();
         }
     });
@@ -626,6 +755,12 @@ async function startServiceApp({ transport, tenantId, deviceKey, me, context = n
     const app = startApp(store, sessionContext);
     // الناقل ضروري لإدارة الأجهزة من داخل التطبيق (قائمة/إلغاء/تدوير)
     app.transport = transport;
+    const shiftPrefs = initialState.settings?.shift || {};
+    const hasOpenShift = (initialState.sessions || []).some(session => session.status === 'open');
+    const firstBranch = (initialState.branches || [])[0];
+    if (shiftPrefs.autoOpen && !hasOpenShift && firstBranch) {
+        app.actions.openShift(firstBranch.id, Number(shiftPrefs.openingFloat) || 20000);
+    }
     app.deviceKey = deviceKey;
     applyBranding(sessionContext.branding || {}, { title: sessionContext.name || initialState.tenant?.name });
     if (initialState.tenant?.name) {
@@ -657,5 +792,45 @@ function startApp(store, context) {
     window.__lamsaOps = app;
     paintShell(app);
     bindGlobal(app);
+    startIdleGuard(app);
     return app;
+}
+
+function customPeriodRange(app) {
+    const from = startOfDay(app.customFrom || new Date());
+    const to = endOfDay(app.customTo || app.customFrom || new Date());
+    if (!from || !to || from > to) {
+        const fallback = periodRange('today');
+        return { ...fallback, invalid: true };
+    }
+    return { from, to, label: `${formatDate(from)} — ${formatDate(to)}` };
+}
+
+function startIdleGuard(app) {
+    if (typeof document === 'undefined' || app.store.mode !== 'service') return;
+    if (app.context?.edition === 'desktop') return;
+    const idleMs = Math.max(5, Number(app.context?.idleTimeoutMinutes) || 30) * 60 * 1000;
+    let timer = null;
+    let warning = null;
+    const signOut = () => {
+        session.removeItem('lamsa-ops-token');
+        session.removeItem('lamsa-ops-email');
+        location.hash = '';
+        location.reload();
+    };
+    const unref = handle => { try { handle?.unref?.(); } catch { /* المتصفح بلا unref */ } return handle; };
+    const arm = () => {
+        clearTimeout(timer);
+        clearTimeout(warning);
+        if (app.modal) return;
+        warning = unref(setTimeout(() => app.toast('ستُغلق الجلسة تلقائياً بعد دقيقتين بسبب عدم النشاط', 'warn'), Math.max(0, idleMs - 120000)));
+        timer = unref(setTimeout(signOut, idleMs));
+    };
+    ['pointerdown', 'keydown', 'touchstart', 'wheel'].forEach(event => {
+        document.addEventListener(event, arm, { passive: true });
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') arm();
+    });
+    arm();
 }

@@ -81,25 +81,60 @@ export default {
                 ctx.vs.tab = el.dataset.tab;
                 ctx.app.rerender();
             },
-            'save-business': () => {
+            'upload-logo': () => root.querySelector('#logoFile')?.click(),
+            'clear-logo': () => {
+                const hidden = root.querySelector('#logoValue');
+                const url = root.querySelector('#logoUrl');
+                if (hidden) hidden.value = '';
+                if (url) url.value = '';
+                const preview = root.querySelector('.brand-upload-preview');
+                if (preview) {
+                    preview.outerHTML = '<div class="brand-upload-preview placeholder"><i class="fa-solid fa-image"></i></div>';
+                }
+            },
+            'save-business': async () => {
                 const form = root.querySelector('#businessForm');
                 if (!form) return;
                 const d = Object.fromEntries(new FormData(form).entries());
-                ctx.actions.saveTenantInfo({
+                const logoValue = String(d.logo || '').trim() || String(d.logoUrl || '').trim();
+                await ctx.actions.saveTenantInfo({
                     name: d.name,
+                    nameEn: d.nameEn,
                     tagline: d.tagline,
+                    city: d.city,
                     phone: d.phone,
+                    phone2: d.phone2,
                     whatsapp: d.whatsapp,
-                    address: d.address
+                    email: d.email,
+                    taxNumber: d.taxNumber,
+                    address: d.address,
+                    logo: logoValue
                 });
-                ctx.actions.saveSettings({
+                await ctx.actions.saveSettings({
                     currency: d.currency,
                     vatRate: Number(d.vatRate) || 0,
                     taxMode: d.taxMode,
                     roundTo: Math.round((Number(d.roundTo) || 0) * 100),
                     serviceChargePct: Number(d.serviceChargePct) || 0,
                     inventory: { ...(ctx.settings.inventory || {}), leadTimeDays: Number(d.leadTimeDays) || 3, safetyDays: Number(d.safetyDays) || 2 },
-                    receipt: { header: d.receiptHeader, footer: d.receiptFooter, showVat: true }
+                    shift: {
+                        ...(ctx.settings.shift || {}),
+                        requireOpen: d.shiftRequireOpen !== 'false',
+                        autoOpen: d.shiftAutoOpen === 'true',
+                        openingFloat: Math.max(0, Math.round((Number(d.shiftOpeningFloat) || 0) * 100))
+                    },
+                    receipt: { ...(ctx.settings.receipt || {}), header: d.invoiceHeader, footer: d.invoiceFooter, showVat: d.invoiceShowVat === 'true' },
+                    invoice: {
+                        ...(ctx.settings.invoice || {}),
+                        title: d.invoiceTitle,
+                        header: d.invoiceHeader,
+                        footer: d.invoiceFooter,
+                        copies: Math.min(5, Math.max(1, Number(d.invoiceCopies) || 1)),
+                        showLogo: d.invoiceShowLogo !== 'false',
+                        showQr: d.invoiceShowQr === 'true',
+                        autoPrint: d.invoiceAutoPrint === 'true',
+                        showVat: d.invoiceShowVat !== 'false'
+                    }
                 });
             },
             'add-domain': () => {
@@ -146,6 +181,7 @@ export default {
             },
             'refresh-backups': () => loadBackups(ctx, root),
             'verify-backup': el => ctx.actions.verifyBackup(el.dataset.name),
+            'download-backup': el => ctx.actions.downloadBackup(el.dataset.name),
             'restore-backup': el => {
                 const name = el.dataset.name;
                 const confirmed = typeof globalThis.confirm === 'function'
@@ -159,6 +195,31 @@ export default {
         const localEdition = ['local', 'desktop'].includes(ctx.app?.context?.edition);
         if ((ctx.vs.tab || 'business') === 'data' && ctx.app.transport && localEdition) loadBackups(ctx, root);
 
+        const logoUrlInput = root.querySelector('#logoUrl');
+        const logoHidden = root.querySelector('#logoValue');
+        if (logoUrlInput && logoHidden) {
+            logoUrlInput.addEventListener('input', () => { logoHidden.value = logoUrlInput.value.trim(); });
+        }
+        const logoFile = root.querySelector('#logoFile');
+        if (logoFile) {
+            logoFile.addEventListener('change', async () => {
+                const file = logoFile.files?.[0];
+                if (!file) return;
+                try {
+                    const dataUrl = await compressLogo(file);
+                    const hidden = root.querySelector('#logoValue');
+                    if (hidden) hidden.value = dataUrl;
+                    const preview = root.querySelector('.brand-upload-preview');
+                    if (preview) {
+                        preview.outerHTML = `<img src="${esc(dataUrl)}" alt="شعار المطعم" class="brand-upload-preview">`;
+                    }
+                    ctx.app.toast('تم تجهيز الشعار — احفظ الإعدادات لتثبيته', 'info');
+                } catch (err) {
+                    ctx.app.toast(err.message || 'تعذر قراءة الصورة', 'danger');
+                }
+            });
+        }
+
         const importFile = root.querySelector('#importFile');
         if (importFile) {
             importFile.addEventListener('change', async () => {
@@ -171,12 +232,40 @@ export default {
     }
 };
 
+async function compressLogo(file, { maxSize = 256, maxChars = 38000 } = {}) {
+    if (!/^image\/(png|jpeg|webp)$/i.test(file.type || '')) throw new Error('اختر صورة PNG أو JPG');
+    if (file.size > 4 * 1024 * 1024) throw new Error('حجم الصورة أكبر من 4 ميغابايت');
+    const bitmap = await new Promise((resolve, reject) => {
+        const image = new Image();
+        const url = URL.createObjectURL(file);
+        image.onload = () => { URL.revokeObjectURL(url); resolve(image); };
+        image.onerror = () => { URL.revokeObjectURL(url); reject(new Error('تعذر قراءة الصورة')); };
+        image.src = url;
+    });
+    const scale = Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    let quality = 0.8;
+    let dataUrl = canvas.toDataURL('image/jpeg', quality);
+    while (dataUrl.length > maxChars && quality > 0.35) {
+        quality -= 0.1;
+        dataUrl = canvas.toDataURL('image/jpeg', quality);
+    }
+    if (dataUrl.length > maxChars) throw new Error('الشعار كبير جداً — استخدم صورة أبسط');
+    return dataUrl;
+}
+
 function backupListMarkup(backups) {
     if (!Array.isArray(backups)) return '<div class="notice">جارٍ تحميل النسخ…</div>';
     if (!backups.length) return '<div class="notice">لا توجد نسخ بعد. أنشئ أول نسخة قبل أي تحديث أو ترحيل.</div>';
     return table({
         columns: [
-            { label: 'النسخة', render: b => `<span class="mono small">${esc(b.name)}</span>${b.integrity === 'ok' ? ' ' + badge('سليمة', 'ok') : ''}` },
+            { label: 'النسخة', render: b => `<span class="mono small">${esc(b.name)}</span> ${b.encrypted ? badge('مشفرة', 'info') : badge('SQLite', 'default')}${b.integrity === 'ok' ? ' ' + badge('سليمة', 'ok') : ''}` },
             { label: 'التاريخ', render: b => `<span class="small">${formatDate(b.at, { withTime: true })}</span>` },
             { label: 'الحجم', render: b => `<span class="small">${Math.max(1, Math.round((b.size || 0) / 1024)).toLocaleString('en-US')} KB</span>` },
             { label: 'SHA-256', render: b => `<span class="mono small">${esc(String(b.checksum || '—').slice(0, 12))}</span>` },
@@ -184,6 +273,7 @@ function backupListMarkup(backups) {
                 label: 'إجراءات',
                 render: b => `<div class="row">
                     <button class="btn ghost" data-act="verify-backup" data-name="${esc(b.name)}"><i class="fa-solid fa-shield-halved"></i> تحقق</button>
+                    <button class="btn ghost" data-act="download-backup" data-name="${esc(b.name)}"><i class="fa-solid fa-download"></i> تنزيل</button>
                     <button class="btn ghost" data-act="restore-backup" data-name="${esc(b.name)}"><i class="fa-solid fa-clock-rotate-left"></i> استعادة</button>
                 </div>`
             }
@@ -198,10 +288,18 @@ async function loadBackups(ctx, root) {
     if (container) container.innerHTML = '<div class="notice">جارٍ تحميل النسخ…</div>';
     const backups = await ctx.actions.loadBackups();
     ctx.vs.backups = backups;
+    const summary = root?.querySelector?.('#backupSummary');
+    if (summary) {
+        const latest = backups[0];
+        summary.textContent = backups.length
+            ? `${backups.length} نسخة محفوظة • آخر نسخة: ${formatDate(latest.at, { withTime: true })}${latest.encrypted ? ' (مشفرة)' : ''}`
+            : 'لا توجد نسخ محفوظة بعد.';
+    }
     if (container) {
         container.innerHTML = backupListMarkup(backups);
         bindActs(container, {
             'verify-backup': el => ctx.actions.verifyBackup(el.dataset.name),
+            'download-backup': el => ctx.actions.downloadBackup(el.dataset.name),
             'restore-backup': el => {
                 const name = el.dataset.name;
                 const confirmed = typeof globalThis.confirm === 'function'
@@ -380,6 +478,7 @@ function renderTab(ctx, { tab, state, sub, plan, isLocal = false }) {
                     </div>
                 </div>
                 <div class="divider"></div>
+                <div id="backupSummary" class="notice">—</div>
                 <div id="backupPanel">${backupListMarkup(ctx.vs.backups)}</div>`
             }) : infoBanner({
                 icon: 'database',
@@ -431,17 +530,45 @@ function renderTab(ctx, { tab, state, sub, plan, isLocal = false }) {
 
     // business
     const receipt = ctx.settings.receipt || {};
+    const logo = state.tenant?.logo || state.tenant?.logoUrl || '';
+    const logoPreview = logo
+        ? `<img src="${esc(logo)}" alt="شعار المطعم" class="brand-upload-preview">`
+        : `<div class="brand-upload-preview placeholder"><i class="fa-solid fa-image"></i></div>`;
     return `<form id="businessForm">
         <div class="grid grid-2">
             ${panel({
                 title: 'بيانات المنشأة',
                 body: `<div class="form-grid">
-                    <label class="field"><span class="field-label">اسم المطعم</span><input name="name" value="${esc(state.tenant?.name || '')}"></label>
-                    <label class="field"><span class="field-label">الوصف / الشعار</span><input name="tagline" value="${esc(state.tenant?.tagline || '')}"></label>
+                    <label class="field"><span class="field-label">اسم المطعم</span><input name="name" value="${esc(state.tenant?.name || '')}" required></label>
+                    <label class="field"><span class="field-label">الاسم بالإنجليزية</span><input name="nameEn" dir="ltr" value="${esc(state.tenant?.nameEn || '')}" placeholder="Al Arabi Restaurant"></label>
+                    <label class="field"><span class="field-label">الوصف / الشعار النصي</span><input name="tagline" value="${esc(state.tenant?.tagline || '')}"></label>
+                    <label class="field"><span class="field-label">المدينة</span><input name="city" value="${esc(state.tenant?.city || '')}" placeholder="رام الله"></label>
                     <label class="field"><span class="field-label">الهاتف</span><input name="phone" dir="ltr" value="${esc(state.tenant?.phone || '')}"></label>
+                    <label class="field"><span class="field-label">هاتف ثانٍ</span><input name="phone2" dir="ltr" value="${esc(state.tenant?.phone2 || '')}"></label>
                     <label class="field"><span class="field-label">واتساب</span><input name="whatsapp" dir="ltr" value="${esc(state.tenant?.whatsapp || '')}"></label>
+                    <label class="field"><span class="field-label">البريد الإلكتروني</span><input name="email" type="email" dir="ltr" value="${esc(state.tenant?.email || '')}"></label>
+                    <label class="field"><span class="field-label">الرقم الضريبي</span><input name="taxNumber" dir="ltr" value="${esc(state.tenant?.taxNumber || '')}" placeholder="123456789"></label>
                     <label class="field" style="grid-column:span 2"><span class="field-label">العنوان</span><input name="address" value="${esc(state.tenant?.address || '')}"></label>
                 </div>`
+            })}
+            ${panel({
+                title: 'شعار المطعم',
+                subtitle: 'يظهر في ترويسة اللوحة والإيصالات والفواتير',
+                body: `<div class="brand-upload">
+                    ${logoPreview}
+                    <div class="brand-upload-copy">
+                        <b>${logo ? 'شعار محفوظ' : 'لا يوجد شعار بعد'}</b>
+                        <p class="notice">PNG أو JPG. يُصغّر الشعار تلقائياً إلى 256 بكسل ليُحفظ داخل قاعدة الخدمة.</p>
+                        <div class="row">
+                            <input type="file" id="logoFile" accept="image/png,image/jpeg,image/webp" class="hidden">
+                            <button type="button" class="btn ghost" data-act="upload-logo"><i class="fa-solid fa-upload"></i> اختيار شعار</button>
+                            ${logo ? '<button type="button" class="btn ghost danger" data-act="clear-logo"><i class="fa-solid fa-trash"></i> إزالة</button>' : ''}
+                        </div>
+                    </div>
+                </div>
+                <input type="hidden" name="logo" id="logoValue" value="${esc(logo)}">
+                <div class="notice mt-16">أو ألصق رابطاً مباشراً للشعار:</div>
+                <input name="logoUrl" id="logoUrl" dir="ltr" value="${/^https?:/i.test(logo) ? esc(logo) : ''}" placeholder="https://…/logo.png">`
             })}
             ${panel({
                 title: 'الضرائب والأسعار',
@@ -458,6 +585,25 @@ function renderTab(ctx, { tab, state, sub, plan, isLocal = false }) {
                     <label class="field"><span class="field-label">خدمة %</span><input name="serviceChargePct" type="number" min="0" max="30" step="0.5" value="${ctx.settings.serviceChargePct}"></label>
                 </div>`
             })}
+            ${(() => {
+                const shift = ctx.settings.shift || {};
+                return panel({
+                    title: 'الوردية والصندوق',
+                    subtitle: 'قواعد فتح الوردية قبل البيع',
+                    body: `<div class="form-grid">
+                        <label class="field"><span class="field-label">فرض وردية قبل البيع</span><select name="shiftRequireOpen">
+                            <option value="true" ${shift.requireOpen !== false ? 'selected' : ''}>نعم — لا بيع بلا وردية</option>
+                            <option value="false" ${shift.requireOpen === false ? 'selected' : ''}>لا — السماح بالبيع بدون وردية</option>
+                        </select></label>
+                        <label class="field"><span class="field-label">فتح وردية تلقائياً عند الدخول</span><select name="shiftAutoOpen">
+                            <option value="true" ${shift.autoOpen ? 'selected' : ''}>نعم</option>
+                            <option value="false" ${!shift.autoOpen ? 'selected' : ''}>لا</option>
+                        </select></label>
+                        <label class="field"><span class="field-label">العهدة الافتتاحية الافتراضية</span><input name="shiftOpeningFloat" type="number" min="0" step="0.5" value="${((shift.openingFloat ?? 20000) / 100).toFixed(2)}"></label>
+                    </div>
+                    <div class="notice mt-16">تقرير الوردية يُطبع من شاشة نقطة البيع ويشمل النقد والبطاقة والمحفظة والآجل والمصروفات.</div>`
+                });
+            })()}
             ${panel({
                 title: 'المخزون والتوريد',
                 body: `<div class="form-grid">
@@ -467,12 +613,34 @@ function renderTab(ctx, { tab, state, sub, plan, isLocal = false }) {
                 <div class="notice mt-16">تُستخدم هذه القيم في تنبيهات إعادة الطلب والتوقعات.</div>`
             })}
             ${panel({
-                title: 'إيصال الطباعة',
-                body: `<div class="form-grid">
-                    <label class="field"><span class="field-label">ترويسة الإيصال</span><input name="receiptHeader" value="${esc(receipt.header || '')}"></label>
-                    <label class="field"><span class="field-label">تذييل الإيصال</span><input name="receiptFooter" value="${esc(receipt.footer || '')}"></label>
-                </div>
-                <div class="notice mt-16">العنوان والهاتف يظهران أيضاً في صفحة المنيو العامة.</div>`
+                title: 'الفاتورة والطباعة',
+                subtitle: 'شكل الفاتورة فقط — لا يغيّر الحسابات أو الضريبة',
+                body: (() => {
+                    const invoice = ctx.settings.invoice || {};
+                    return `<div class="form-grid">
+                        <label class="field"><span class="field-label">عنوان الفاتورة</span><input name="invoiceTitle" value="${esc(invoice.title || 'فاتورة')}"></label>
+                        <label class="field"><span class="field-label">عدد النسخ</span><input name="invoiceCopies" type="number" min="1" max="5" value="${invoice.copies || 1}"></label>
+                        <label class="field" style="grid-column:span 2"><span class="field-label">ترويسة الفاتورة</span><input name="invoiceHeader" value="${esc(invoice.header || '')}" placeholder="الاسم والهاتف والرقم الضريبي"></label>
+                        <label class="field" style="grid-column:span 2"><span class="field-label">تذييل الفاتورة</span><input name="invoiceFooter" value="${esc(invoice.footer || '')}" placeholder="شكراً لزيارتكم"></label>
+                        <label class="field"><span class="field-label">شعار المطعم</span><select name="invoiceShowLogo">
+                            <option value="true" ${invoice.showLogo !== false ? 'selected' : ''}>يظهر</option>
+                            <option value="false" ${invoice.showLogo === false ? 'selected' : ''}>لا يظهر</option>
+                        </select></label>
+                        <label class="field"><span class="field-label">رمز QR</span><select name="invoiceShowQr">
+                            <option value="true" ${invoice.showQr ? 'selected' : ''}>يظهر</option>
+                            <option value="false" ${!invoice.showQr ? 'selected' : ''}>لا يظهر</option>
+                        </select></label>
+                        <label class="field"><span class="field-label">الطباعة التلقائية بعد الدفع</span><select name="invoiceAutoPrint">
+                            <option value="true" ${invoice.autoPrint ? 'selected' : ''}>مفعّلة</option>
+                            <option value="false" ${!invoice.autoPrint ? 'selected' : ''}>يدوية</option>
+                        </select></label>
+                        <label class="field"><span class="field-label">طريقة عرض الضريبة</span><select name="invoiceShowVat">
+                            <option value="true" ${invoice.showVat !== false ? 'selected' : ''}>سطر ضريبة مستقل</option>
+                            <option value="false" ${invoice.showVat === false ? 'selected' : ''}>مشمولة في السعر</option>
+                        </select></label>
+                    </div>
+                    <div class="notice mt-16">الطباعة اليدوية تبقى متاحة دائماً. فتح درج النقد مؤجل لتكامل الأجهزة.</div>`;
+                })()
             })}
         </div>
         <div class="row mt-16">

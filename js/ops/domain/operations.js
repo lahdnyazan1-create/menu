@@ -31,6 +31,8 @@ export const DEFAULT_SETTINGS = {
     delivery: { perOrderFlat: 300, commissionPct: 10, tipGoesToDriver: true, minutesPerKm: 4 },
     loyalty: DEFAULT_LOYALTY,
     receipt: { header: '', footer: 'شكراً لزيارتكم', showVat: true },
+    invoice: { title: 'فاتورة', header: '', footer: 'شكراً لزيارتكم', copies: 1, showLogo: true, showQr: false, autoPrint: false, showVat: true },
+    shift: { requireOpen: true, autoOpen: false, openingFloat: 20000 },
     negativeStockAllowed: false
 };
 

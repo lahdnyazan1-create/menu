@@ -101,9 +101,14 @@ export default {
                 title: branch ? `إعدادات ${branch.name}` : 'فرع جديد',
                 body: `<div class="form-grid">
                     <label class="field"><span class="field-label">اسم الفرع</span><input name="name" value="${esc(branch?.name || '')}"></label>
+                    <label class="field"><span class="field-label">الاسم بالإنجليزية</span><input name="nameEn" dir="ltr" value="${esc(branch?.nameEn || '')}"></label>
                     <label class="field"><span class="field-label">الرمز</span><input name="code" dir="ltr" maxlength="5" value="${esc(branch?.code || '')}"></label>
+                    <label class="field"><span class="field-label">المدينة</span><input name="city" value="${esc(branch?.city || '')}"></label>
                     <label class="field"><span class="field-label">العنوان</span><input name="address" value="${esc(branch?.address || '')}"></label>
                     <label class="field"><span class="field-label">الهاتف</span><input name="phone" dir="ltr" value="${esc(branch?.phone || '')}"></label>
+                    <label class="field"><span class="field-label">هاتف ثانٍ</span><input name="phone2" dir="ltr" value="${esc(branch?.phone2 || '')}"></label>
+                    <label class="field"><span class="field-label">البريد الإلكتروني</span><input name="email" type="email" dir="ltr" value="${esc(branch?.email || '')}"></label>
+                    <label class="field"><span class="field-label">الرقم الضريبي للفرع</span><input name="taxNumber" dir="ltr" value="${esc(branch?.taxNumber || '')}"></label>
                     <label class="field"><span class="field-label">المدير</span><select name="managerId"><option value="">بدون</option>${state().members.map(m => `<option value="${m.id}" ${branch?.managerId === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
                     <label class="field"><span class="field-label">الحالة</span><select name="active"><option value="true" ${branch?.active !== false ? 'selected' : ''}>نشط</option><option value="false" ${branch?.active === false ? 'selected' : ''}>موقوف</option></select></label>
                 </div>`,
@@ -114,9 +119,14 @@ export default {
                             const el = modalRoot;
                             const data = {
                                 name: el.querySelector('[name=name]').value,
+                                nameEn: el.querySelector('[name=nameEn]').value,
                                 code: el.querySelector('[name=code]').value,
+                                city: el.querySelector('[name=city]').value,
                                 address: el.querySelector('[name=address]').value,
                                 phone: el.querySelector('[name=phone]').value,
+                                phone2: el.querySelector('[name=phone2]').value,
+                                email: el.querySelector('[name=email]').value,
+                                taxNumber: el.querySelector('[name=taxNumber]').value,
                                 managerId: el.querySelector('[name=managerId]').value || null,
                                 active: el.querySelector('[name=active]').value === 'true'
                             };

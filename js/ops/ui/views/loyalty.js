@@ -73,6 +73,10 @@ export default {
             const info = segmentCustomer(customer, { settings });
             const progress = nextTier(customer.totalSpend || 0, settings);
             const orders = st.sales.filter(s => s.customerId === customer.id).slice(-10).reverse();
+            const customerSales = st.sales.filter(s => s.customerId === customer.id && s.status !== 'void');
+            const creditSales = customerSales.filter(s => (s.payments || []).some(p => p.method === 'credit'));
+            const creditTotal = creditSales.reduce((total, sale) => total + (sale.payments || []).filter(p => p.method === 'credit').reduce((sum, p) => sum + (p.amount || 0), 0), 0);
+            const dueTotal = creditSales.reduce((total, sale) => total + (sale.due || 0), 0);
             ctx.app.openModal({
                 title: customer.name,
                 size: 'wide',
@@ -91,7 +95,13 @@ export default {
                         <div><dt>الزيارات</dt><dd>${num(customer.visits || 0)}</dd></div>
                         <div><dt>آخر زيارة</dt><dd>${customer.lastVisitAt ? relativeTime(customer.lastVisitAt) : '—'}</dd></div>
                         <div><dt>متوسط الفاتورة</dt><dd>${ctx.fmt(info.avgTicket)}</dd></div>
+                        ${creditTotal ? `<div><dt>إجمالي الآجل</dt><dd class="text-danger">${ctx.fmt(creditTotal)}</dd></div>
+                        <div><dt>المتبقي</dt><dd class="text-danger">${ctx.fmt(dueTotal || creditTotal)}</dd></div>` : ''}
                     </dl>
+                    ${customer.email || customer.birthday ? `<div class="row small muted">
+                        ${customer.email ? `<span dir="ltr">${esc(customer.email)}</span>` : ''}
+                        ${customer.birthday ? `<span>• عيد الميلاد ${esc(customer.birthday)}</span>` : ''}
+                    </div>` : ''}
                     ${progress.next ? `<div>${progressBar(progress.progressPct, { tone: 'accent', label: `${ctx.fmt(progress.remaining)} للوصول إلى ${progress.next.name}` })}</div>` : ''}
                     <div class="row">
                         <label class="field" style="flex:1"><span class="field-label">إضافة / خصم نقاط</span>
@@ -110,13 +120,40 @@ export default {
                         emptyText: 'لا طلبات مرتبطة'
                     })}
                 </div>`,
-                footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button><button class="btn primary" data-act="edit-customer"><i class="fa-solid fa-user-pen"></i> تعديل الملف</button>`,
                 onMount(modalRoot) {
                     bindActs(modalRoot, {
                         adjust: () => {
                             const points = Number(modalRoot.querySelector('[name=points]').value) || 0;
                             ctx.actions.adjustPoints(customer.id, points, 'تعديل من بطاقة العميل');
                             ctx.app.closeModal();
+                        },
+                        'edit-customer': () => openCustomerForm(customer)
+                    });
+                }
+            });
+        }
+
+        function openCustomerForm(customer) {
+            ctx.app.openModal({
+                title: `تعديل ${customer.name}`,
+                size: 'narrow',
+                body: `<form id="customerForm" class="stack">
+                    <label class="field"><span class="field-label">الاسم</span><input name="name" value="${esc(customer.name || '')}" required minlength="2"></label>
+                    <label class="field"><span class="field-label">الهاتف</span><input name="phone" dir="ltr" value="${esc(customer.phone || '')}" placeholder="0599…"></label>
+                    <label class="field"><span class="field-label">البريد الإلكتروني</span><input name="email" type="email" dir="ltr" value="${esc(customer.email || '')}"></label>
+                    <label class="field"><span class="field-label">تاريخ الميلاد</span><input name="birthday" type="date" value="${esc(customer.birthday || '')}"></label>
+                    <label class="field"><span class="field-label">ملاحظات</span><input name="notes" value="${esc(customer.notes || '')}"></label>
+                </form>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save-customer"><i class="fa-solid fa-floppy-disk"></i> حفظ</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        'save-customer': async () => {
+                            const form = modalRoot.querySelector('#customerForm');
+                            if (!form.reportValidity()) return;
+                            const data = Object.fromEntries(new FormData(form).entries());
+                            const saved = await ctx.actions.saveCustomer({ ...customer, ...data });
+                            if (saved) ctx.app.closeModal();
                         }
                     });
                 }
@@ -199,6 +236,9 @@ export default {
                 if (!form) return;
                 const data = Object.fromEntries(new FormData(form).entries());
                 const patch = {
+                    enabled: data.enabled !== 'false',
+                    birthdayRewardEnabled: data.birthdayRewardEnabled === 'true',
+                    birthdayRewardPoints: Number(data.birthdayRewardPoints) || 0,
                     pointsPerCurrency: Number(data.pointsPerCurrency) || 1,
                     pointsPerCurrencyValue: Number(data.pointsPerCurrencyValue) || 100,
                     minRedeemPoints: Number(data.minRedeemPoints) || 0,
@@ -275,13 +315,30 @@ function renderTab(ctx, { tab, customers, couponRows, settings, segments, tierCo
                     ${panel({
                         title: 'كسب النقاط',
                         body: `<div class="form-grid">
+                            <label class="field"><span class="field-label">نظام الولاء</span><select name="enabled">
+                                <option value="true" ${settings.enabled !== false ? 'selected' : ''}>مفعّل — يكسب العملاء نقاطاً</option>
+                                <option value="false" ${settings.enabled === false ? 'selected' : ''}>موقوف — لا تُحتسب نقاط جديدة</option>
+                            </select></label>
                             <label class="field"><span class="field-label">نقاط لكل 1 عملة</span><input name="pointsPerCurrency" type="number" min="0" step="0.1" value="${settings.pointsPerCurrency}"></label>
                             <label class="field"><span class="field-label">نقاط مقابل 1 عملة خصم</span><input name="pointsPerCurrencyValue" type="number" min="1" step="1" value="${settings.pointsPerCurrencyValue}"><span class="field-hint">كم نقطة تساوي وحدة عملة واحدة</span></label>
                             <label class="field"><span class="field-label">أقل نقاط للاستبدال</span><input name="minRedeemPoints" type="number" min="0" step="1" value="${settings.minRedeemPoints}"></label>
                             <label class="field"><span class="field-label">أقصى نسبة من الفاتورة ٪</span><input name="maxRedeemPctOfBill" type="number" min="0" max="100" step="1" value="${settings.maxRedeemPctOfBill}"></label>
                             <label class="field"><span class="field-label">انتهاء النقاط (أيام)</span><input name="expiryDays" type="number" min="0" step="30" value="${settings.expiryDays}"></label>
                             <label class="field"><span class="field-label">نقاط الإحالة</span><input name="referralPoints" type="number" min="0" step="50" value="${settings.referralPoints}"></label>
+                            <label class="field"><span class="field-label">نقاط الترحيب</span><input name="welcomePoints" type="number" min="0" step="25" value="${settings.welcomePoints || 0}"></label>
                         </div>`
+                    })}
+                    ${panel({
+                        title: 'مكافأة عيد الميلاد',
+                        subtitle: 'تُمنح مرة واحدة في السنة عند أول فاتورة يوم الميلاد',
+                        body: `<div class="form-grid">
+                            <label class="field"><span class="field-label">الحالة</span><select name="birthdayRewardEnabled">
+                                <option value="true" ${settings.birthdayRewardEnabled ? 'selected' : ''}>مفعّلة</option>
+                                <option value="false" ${!settings.birthdayRewardEnabled ? 'selected' : ''}>متوقفة</option>
+                            </select></label>
+                            <label class="field"><span class="field-label">عدد النقاط</span><input name="birthdayRewardPoints" type="number" min="0" step="25" value="${settings.birthdayRewardPoints || 0}"></label>
+                        </div>
+                        <div class="notice mt-16">تُضاف النقاط تلقائياً مع أول فاتورة في يوم ميلاد العميل، مرة واحدة كل سنة.</div>`
                     })}
                 </div>
                 <div class="stack">
