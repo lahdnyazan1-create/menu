@@ -1,10 +1,10 @@
 // ============================================================
 //  Lamsa Ops — Service Worker (مولَّد آلياً بواسطة tools/build-pwa.mjs)
 //  لا تُعدّل هذا الملف يدوياً: أي تعديل يُستبدل عند إعادة البناء.
-//  الإصدار: abfd3308a65f
+//  الإصدار: 3d2b6d0d4aa2
 // ============================================================
 
-const CACHE_VERSION = 'lamsa-ops-abfd3308a65f';
+const CACHE_VERSION = 'lamsa-ops-3d2b6d0d4aa2';
 const SHELL = [
     "/js/ops/connect/local-transport.js",
     "/js/ops/connect/service-store.js",
@@ -67,7 +67,9 @@ const SHELL = [
     "/ops/vendor/cairo/cairo.css",
     "/ops/vendor/fa/all.min.css",
     "/ops/vendor/fa/webfonts/fa-regular-400.woff2",
-    "/ops/vendor/fa/webfonts/fa-solid-900.woff2"
+    "/ops/vendor/fa/webfonts/fa-solid-900.woff2",
+    "/shared/qrcode-lite.js",
+    "/shared/vendor/qrcode-generator.js"
 ];
 const SHELL_HTML = '/ops/';
 

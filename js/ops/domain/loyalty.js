@@ -25,7 +25,10 @@ export const DEFAULT_LOYALTY = {
     // ساعات مكافأة مزدوجة (اختياري)
     happyHours: [],
     referralPoints: 500,
-    welcomePoints: 0
+    welcomePoints: 0,
+    // مكافأة عيد الميلاد: تُمنح مرة واحدة في سنة الميلاد عند أول فاتورة
+    birthdayRewardEnabled: false,
+    birthdayRewardPoints: 100
 };
 
 export function normalizeLoyalty(settings) {
@@ -197,6 +200,20 @@ export function validateCoupon(coupon, context = {}) {
 }
 
 /** تجميع بيانات العميل بعد فاتورة (نقاط، مستوى، إنفاق) */
+export function birthdayBonusFor(customer, { settings, at = new Date() } = {}) {
+    const s = normalizeLoyalty(settings);
+    if (!s.enabled || !s.birthdayRewardEnabled) return 0;
+    if (!customer?.birthday) return 0;
+    const date = toDate(at);
+    if (!date) return 0;
+    const birthday = String(customer.birthday).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(birthday)) return 0;
+    const [, month, day] = birthday.split('-').map(Number);
+    if (date.getMonth() + 1 !== month || date.getDate() !== day) return 0;
+    if (Number(customer.lastBirthdayRewardYear) === date.getFullYear()) return 0;
+    return Math.max(0, Math.round(Number(s.birthdayRewardPoints) || 0));
+}
+
 export function applyPurchaseToCustomer(customer, { sale, settings }) {
     const c = {
         points: 0,
@@ -214,23 +231,26 @@ export function applyPurchaseToCustomer(customer, { sale, settings }) {
         at: sale.createdAt
     });
     const redeemed = Number(sale.loyaltyRedeemedPoints) || 0;
+    const birthdayBonus = birthdayBonusFor(c, { settings: s, at: sale.createdAt || new Date() });
+    const bonusYear = birthdayBonus > 0 ? new Date(sale.createdAt || Date.now()).getFullYear() : c.lastBirthdayRewardYear;
 
     const nextSpend = c.totalSpend + (sale.total || 0);
     const next = {
         ...c,
-        points: Math.max(0, c.points - redeemed + earned),
+        points: Math.max(0, c.points - redeemed + earned + birthdayBonus),
         totalSpend: nextSpend,
         visits: c.visits + 1,
         ordersCount: c.ordersCount + 1,
         totalSaved: (c.totalSaved || 0) + (sale.discountTotal || 0),
         lastVisitAt: sale.createdAt,
-        lastEarnAt: earned > 0 ? sale.createdAt : c.lastEarnAt,
+        lastEarnAt: (earned > 0 || birthdayBonus > 0) ? sale.createdAt : c.lastEarnAt,
+        lastBirthdayRewardYear: bonusYear,
         tier: tierFor(nextSpend, s).id,
         couponUses: sale.couponCode
             ? { ...(c.couponUses || {}), [sale.couponCode]: Number(c.couponUses?.[sale.couponCode] || 0) + 1 }
             : (c.couponUses || {})
     };
-    return { customer: next, earned, redeemed };
+    return { customer: next, earned, redeemed, birthdayBonus };
 }
 
 /** شريحة العملاء: VIP / نشط / معرض للتسرب / خامل */

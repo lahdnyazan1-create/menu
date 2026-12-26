@@ -103,7 +103,7 @@ export function collectAssets() {
             const source = readFileSync(file, 'utf8');
             for (const match of source.matchAll(/(?:src|href)="(\/[^"]+)"/g)) {
                 const value = match[1].split('?')[0].split('#')[0];
-                if (value.startsWith('/ops/')) queue.push(value);
+                if (value.startsWith('/ops/') || value.startsWith('/shared/')) queue.push(value);
             }
         }
     }

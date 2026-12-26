@@ -69,6 +69,7 @@ export default {
         ].join('');
 
         return `
+        ${period.invalid ? `<div class="banner warn" style="margin-bottom:16px"><i class="fa-solid fa-triangle-exclamation"></i><div class="banner-text"><b>فترة مخصصة غير صالحة</b><p>تم الرجوع إلى اليوم. اختر «من» قبل «إلى».</p></div></div>` : ''}
         ${needsMenu ? `<div class="banner info" style="margin-bottom:16px"><i class="fa-solid fa-circle-play"></i><div class="banner-text">
             <b>ابدأ من المنيو</b>
             <p>أضف تصنيفاً ثم أول صنف وسعره، وبعدها ستجد الأصناف جاهزة في نقطة البيع. كل شيء محفوظ على هذا الجهاز فقط.</p>
@@ -83,7 +84,7 @@ export default {
                 value: fmt(metrics.revenue),
                 icon: 'sack-dollar',
                 delta: growth,
-                hint: `${num(metrics.orders)} فاتورة • متوسط ${fmt(metrics.avgTicket)}`
+                hint: `${num(metrics.orders)} فاتورة • متوسط ${fmt(metrics.avgTicket)} • مقابل ${fmt(prev.revenue)} سابقاً`
             })}
             ${kpiCard({
                 label: 'الربح الإجمالي',
@@ -113,6 +114,23 @@ export default {
             <span class="notice">${num(sessionTotals.count)} فاتورة • نقد متوقع ${fmt(sessionTotals.expectedCash)}</span>
             <button class="btn sm warn" data-act="goto-pos">متابعة البيع</button>
         </div>` : ''}
+
+        ${panel({
+            className: 'mt-16',
+            title: 'إجراءات سريعة',
+            subtitle: 'العمليات اليومية الأكثر استخداماً — كل إجراء يمر بمحرك التشغيل نفسه',
+            body: `<div class="quick-grid">
+                <button class="quick-action" data-act="quick-pos"><i class="fa-solid fa-cash-register"></i><b>فاتورة جديدة</b><small>فتح نقطة البيع</small></button>
+                <button class="quick-action" data-act="quick-expense"><i class="fa-solid fa-receipt"></i><b>مصروف / سداد مورد</b><small>قيد محاسبي متوازن</small></button>
+                <button class="quick-action" data-act="quick-customer"><i class="fa-solid fa-user-plus"></i><b>عميل جديد</b><small>ملف ولاء ورقم هاتف</small></button>
+                <button class="quick-action" data-act="quick-report"><i class="fa-solid fa-chart-pie"></i><b>تقرير اليوم</b><small>مبيعات، مصاريف، صافي</small></button>
+                <button class="quick-action" data-act="quick-po"><i class="fa-solid fa-file-invoice"></i><b>أمر شراء</b><small>فتح صفحة المشتريات</small></button>
+                <button class="quick-action" data-act="quick-stock"><i class="fa-solid fa-truck-ramp-box"></i><b>استلام مخزون</b><small>توريد أو استلام مباشر</small></button>
+                ${recentSales[0] ? `<button class="quick-action" data-act="quick-repeat"><i class="fa-solid fa-rotate-right"></i><b>تكرار آخر فاتورة</b><small>${esc(recentSales[0].number || '')} • ${ctx.fmt(recentSales[0].total || 0)}</small></button>` : ''}
+                <button class="quick-action muted" data-act="quick-debt" disabled><i class="fa-solid fa-hand-holding-dollar"></i><b>تسديد دين</b><small>قريباً — مرتبط بالعملاء</small></button>
+                <button class="quick-action muted" data-act="quick-table" disabled><i class="fa-solid fa-chair"></i><b>حجز طاولة</b><small>قريباً — الطاولات والحجوزات</small></button>
+            </div>`
+        })}
 
         <div class="grid grid-2 mt-16">
             ${panel({
@@ -209,6 +227,57 @@ export default {
             'goto-inventory': () => { location.hash = '#/inventory'; },
             'goto-branches': () => { location.hash = '#/branches'; },
             'goto-ai': () => { location.hash = '#/ai'; },
+            'quick-pos': () => { location.hash = '#/pos'; },
+            'quick-poll': () => { location.hash = '#/pos'; },
+            'quick-po': () => { location.hash = '#/inventory'; },
+            'quick-stock': () => { location.hash = '#/inventory'; },
+            'quick-expense': () => openExpenseModal(ctx),
+            'quick-customer': () => openCustomerModal(ctx),
+            'quick-report': () => openDailyReport(ctx),
+            'quick-repeat': () => {
+                const sale = [...(ctx.state.sales || [])].filter(s => s.status !== 'void')
+                    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
+                if (!sale) return;
+                const products = new Set((ctx.state.products || []).map(p => p.id));
+                const lines = (sale.items || [])
+                    .filter(item => products.has(item.productId))
+                    .map(item => ({
+                        productId: item.productId,
+                        name: item.name,
+                        qty: item.qty || 1,
+                        unitPrice: item.unitPrice || Math.round((item.total || 0) / Math.max(1, item.qty || 1)),
+                        modifiers: [],
+                        size: item.size || null,
+                        note: ''
+                    }));
+                if (!lines.length) {
+                    ctx.app.toast('أصناف الفاتورة السابقة لم تعد متاحة', 'warn');
+                    return;
+                }
+                ctx.app.viewState.pos = {
+                    cart: {
+                        lines,
+                        channel: sale.channel || 'dine_in',
+                        customerId: sale.customerId || null,
+                        customerPhone: sale.customerPhone || '',
+                        customerName: sale.customerName || '',
+                        couponCode: '',
+                        redeemPoints: 0,
+                        orderDiscountPct: 0,
+                        orderDiscountMinor: 0,
+                        tip: 0,
+                        table: sale.table || '',
+                        note: '',
+                        notes: '',
+                        deliveryZone: ctx.state.zones?.[0]?.id || '',
+                        distanceKm: 3
+                    },
+                    category: 'all',
+                    search: ''
+                };
+                location.hash = '#/pos';
+                ctx.app.toast(`تم تجهيز سلة من الفاتورة ${sale.number || ''}`, 'ok');
+            },
             'close-shift': () => {
                 const state = ctx.state;
                 const session = (state.sessions || []).find(s => s.status === 'open' && (ctx.branchId === 'all' || s.branchId === ctx.branchId));
@@ -244,6 +313,236 @@ export default {
         });
     }
 };
+
+function todayRange() {
+    const from = new Date();
+    from.setHours(0, 0, 0, 0);
+    const to = new Date();
+    to.setHours(23, 59, 59, 999);
+    return { from, to };
+}
+
+function journalDate(entry) {
+    return entry?.date || entry?.at || entry?.createdAt || '';
+}
+
+function expensesTotal(state, { from, to, branchId = null } = {}) {
+    let total = 0;
+    for (const entry of state.journals || []) {
+        if (entry.status === 'void') continue;
+        if (branchId && entry.branchId && entry.branchId !== branchId) continue;
+        const at = new Date(journalDate(entry));
+        if (Number.isNaN(at.getTime()) || at < from || at > to) continue;
+        for (const line of entry.lines || []) {
+            if (!String(line.account || '').startsWith('5')) continue;
+            total += (Number(line.debit) || 0) - (Number(line.credit) || 0);
+        }
+    }
+    return total;
+}
+
+function accountLabel(state, code) {
+    const account = (state.accounts || []).find(a => a.code === code);
+    return account?.name || code;
+}
+
+function openExpenseModal(ctx) {
+    const state = ctx.state;
+    const expenseAccounts = (state.accounts || [])
+        .filter(a => a.type === 'expense' || /^5/.test(String(a.code || '')))
+        .sort((a, b) => String(a.code).localeCompare(String(b.code)));
+    const fallbackExpenses = [
+        { code: '5000', name: 'مواد غذائية' },
+        { code: '5200', name: 'إيجار' },
+        { code: '5250', name: 'كهرباء وماء' },
+        { code: '5400', name: 'تسويق' },
+        { code: '5800', name: 'مصروفات أخرى' }
+    ];
+    const expenses = expenseAccounts.length ? expenseAccounts : fallbackExpenses;
+    const branches = state.branches || [];
+    const suppliers = state.suppliers || [];
+    const today = new Date().toISOString().slice(0, 10);
+    const defaultBranch = ctx.branchId !== 'all' ? ctx.branchId : (branches[0]?.id || '');
+    const vatRate = Number(ctx.settings.vatRate) || 0;
+
+    ctx.app.openModal({
+        title: 'تسجيل مصروف أو سداد مورد',
+        size: 'narrow',
+        body: `<form id="expenseForm" class="stack">
+            <div class="banner info"><i class="fa-solid fa-scale-balanced"></i><div class="banner-text">
+                <b>قيد محاسبي مباشر</b><p>المصروف يُسجّل على حساب 5xxx مع ضريبة مدخلات، وسداد المورد يُخصم من حساب الذمم الدائنة 2000. القيد متوازن دائماً.</p>
+            </div></div>
+            <div class="form-grid">
+                <label class="field"><span class="field-label">النوع</span><select name="kind">
+                    <option value="expense">مصروف تشغيلي</option>
+                    <option value="supplier">سداد مورد</option>
+                </select></label>
+                <label class="field"><span class="field-label">التاريخ</span><input name="date" type="date" value="${today}" required></label>
+                <label class="field" data-kind="expense"><span class="field-label">حساب المصروف</span><select name="expenseAccount">
+                    ${expenses.map(a => `<option value="${esc(a.code)}">${esc(a.code)} — ${esc(a.name)}</option>`).join('')}
+                </select></label>
+                <label class="field" data-kind="supplier" style="display:none"><span class="field-label">المورد</span><select name="supplierId">
+                    ${suppliers.length ? suppliers.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('') : '<option value="">لا يوجد موردون — يُسجّل سداد عام</option>'}
+                </select></label>
+                <label class="field"><span class="field-label">المبلغ (شامل الضريبة)</span><input name="amount" type="number" min="0.01" step="0.01" required placeholder="0.00"></label>
+                <label class="field"><span class="field-label">طريقة الدفع</span><select name="paymentAccount">
+                    <option value="1000">نقداً — الصندوق</option>
+                    <option value="1010">بنك</option>
+                    <option value="1020">محفظة إلكترونية</option>
+                </select></label>
+                <label class="field"><span class="field-label">الفرع / مركز التكلفة</span><select name="branchId">
+                    ${branches.map(b => `<option value="${esc(b.id)}" ${b.id === defaultBranch ? 'selected' : ''}>${esc(b.name)}</option>`).join('') || '<option value="">عام</option>'}
+                </select></label>
+                <label class="field"><span class="field-label">ضريبة مدخلات ${vatRate}%</span><select name="vatIncluded">
+                    <option value="1">نعم — المبلغ شامل الضريبة</option>
+                    <option value="0">لا — بلا ضريبة</option>
+                </select></label>
+                <label class="field" style="grid-column:span 2"><span class="field-label">البيان / ملاحظة</span><input name="memo" placeholder="مثال: فاتورة خضار من السوق"></label>
+            </div>
+            <div class="notice" id="expensePreview">—</div>
+        </form>`,
+        footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save-expense"><i class="fa-solid fa-floppy-disk"></i> ترحيل القيد</button>`,
+        onMount(modalRoot) {
+            const form = modalRoot.querySelector('#expenseForm');
+            const kind = form.querySelector('[name=kind]');
+            const amount = form.querySelector('[name=amount]');
+            const vat = form.querySelector('[name=vatIncluded]');
+            const preview = modalRoot.querySelector('#expensePreview');
+            const update = () => {
+                const isSupplier = kind.value === 'supplier';
+                modalRoot.querySelectorAll('[data-kind]').forEach(el => {
+                    el.style.display = el.dataset.kind === (isSupplier ? 'supplier' : 'expense') ? '' : 'none';
+                });
+                const cents = Math.round((Number(amount.value) || 0) * 100);
+                const vatCents = isSupplier || vat.value !== '1' || !vatRate
+                    ? 0
+                    : Math.round(cents * vatRate / (100 + vatRate));
+                preview.textContent = cents > 0
+                    ? `مدين: ${isSupplier ? 'ذمم دائنة 2000' : `مصروف ${Math.abs(cents - vatCents) / 100}`}${vatCents ? ` + ضريبة مدخلات ${vatCents / 100}` : ''} • دائن: ${accountLabel(state, form.querySelector('[name=paymentAccount]').value)} ${cents / 100}`
+                    : 'أدخل المبلغ لعرض أثر القيد.';
+            };
+            kind.addEventListener('change', update);
+            amount.addEventListener('input', update);
+            vat.addEventListener('change', update);
+            form.querySelector('[name=paymentAccount]').addEventListener('change', update);
+            update();
+
+            bindActs(modalRoot, {
+                'save-expense': async () => {
+                    const data = Object.fromEntries(new FormData(form).entries());
+                    const cents = Math.round((Number(data.amount) || 0) * 100);
+                    if (cents <= 0) return ctx.app.toast('أدخل مبلغاً صحيحاً', 'warn');
+                    const isSupplier = data.kind === 'supplier';
+                    const vatCents = isSupplier || data.vatIncluded !== '1' || !vatRate
+                        ? 0
+                        : Math.round(cents * vatRate / (100 + vatRate));
+                    const net = cents - vatCents;
+                    const lines = isSupplier
+                        ? [
+                            { account: '2000', debit: cents, credit: 0 },
+                            { account: data.paymentAccount, debit: 0, credit: cents }
+                        ]
+                        : [
+                            { account: data.expenseAccount, debit: net, credit: 0 },
+                            ...(vatCents ? [{ account: '1300', debit: vatCents, credit: 0 }] : []),
+                            { account: data.paymentAccount, debit: 0, credit: cents }
+                        ];
+                    const supplier = suppliers.find(s => s.id === data.supplierId);
+                    const memo = isSupplier
+                        ? `سداد مورد${supplier ? `: ${supplier.name}` : ''}${data.memo ? ` — ${data.memo}` : ''}`
+                        : `مصروف: ${accountLabel(state, data.expenseAccount)}${data.memo ? ` — ${data.memo}` : ''}`;
+                    const result = await ctx.actions.addJournal({
+                        date: data.date,
+                        memo,
+                        lines,
+                        branchId: data.branchId || null,
+                        refType: isSupplier ? 'supplier_payment' : 'expense'
+                    });
+                    if (result) ctx.app.closeModal();
+                }
+            });
+        }
+    });
+}
+
+function openCustomerModal(ctx) {
+    ctx.app.openModal({
+        title: 'عميل جديد',
+        size: 'narrow',
+        body: `<form id="quickCustomerForm" class="stack">
+            <div class="banner info"><i class="fa-solid fa-gift"></i><div class="banner-text">
+                <b>ملف ولاء واحد لكل رقم هاتف</b><p>إذا كان الرقم مسجلاً سابقاً سيُحدّث الملف نفسه بدل إنشاء نسخة مكررة.</p>
+            </div></div>
+            <label class="field"><span class="field-label">الاسم</span><input name="name" required minlength="2" placeholder="اسم العميل"></label>
+            <label class="field"><span class="field-label">رقم الهاتف</span><input name="phone" dir="ltr" inputmode="tel" placeholder="0599…"></label>
+            <label class="field"><span class="field-label">البريد الإلكتروني</span><input name="email" type="email" dir="ltr" placeholder="اختياري"></label>
+            <label class="field"><span class="field-label">تاريخ الميلاد</span><input name="birthday" type="date"></label>
+            <label class="field"><span class="field-label">ملاحظات</span><input name="notes" placeholder="تفضيلات، عنوان، ملاحظة"></label>
+        </form>`,
+        footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save-customer"><i class="fa-solid fa-user-plus"></i> حفظ العميل</button>`,
+        onMount(modalRoot) {
+            bindActs(modalRoot, {
+                'save-customer': async () => {
+                    const form = modalRoot.querySelector('#quickCustomerForm');
+                    if (!form.reportValidity()) return;
+                    const data = Object.fromEntries(new FormData(form).entries());
+                    const customer = await ctx.actions.saveCustomer(data);
+                    if (customer) ctx.app.closeModal();
+                }
+            });
+        }
+    });
+}
+
+function openDailyReport(ctx) {
+    const { from, to } = todayRange();
+    const scope = ctx.branchId === 'all' ? null : ctx.branchId;
+    const metrics = ops.dashboardMetrics(ctx.state, { from, to, branchId: scope });
+    const expenses = expensesTotal(ctx.state, { from, to, branchId: scope });
+    const net = metrics.revenue - metrics.cost - expenses;
+    const sales = salesInPeriod(ctx.state, { from, to, branchId: scope });
+    const mix = paymentBreakdown(sales);
+    const customerDebt = new Map();
+    for (const sale of sales) {
+        for (const payment of sale.payments || []) {
+            if (payment.method === 'credit') customerDebt.set(sale.customerName || 'بدون عميل', (customerDebt.get(sale.customerName || 'بدون عميل') || 0) + payment.amount);
+        }
+    }
+    ctx.app.openModal({
+        title: 'تقرير اليوم',
+        body: `<div class="stack">
+            <div class="grid grid-3">
+                ${kpiCard({ label: 'المبيعات', value: ctx.fmt(metrics.revenue), icon: 'sack-dollar', tone: 'ok', hint: `${num(metrics.orders)} فاتورة` })}
+                ${kpiCard({ label: 'المصروفات', value: ctx.fmt(expenses), icon: 'receipt', tone: 'warn', hint: 'قيود 5xxx' })}
+                ${kpiCard({ label: 'صافي اليوم', value: ctx.fmt(net), icon: 'chart-line', tone: net >= 0 ? 'ok' : 'danger', hint: 'إيراد − تكلفة مواد − مصروفات' })}
+            </div>
+            <div class="grid grid-2 mt-16">
+                ${panel({ title: 'تفصيل الدفع', body: mix.length ? table({
+                    columns: [
+                        { label: 'الطريقة', render: r => esc(r.label) },
+                        { label: 'المبلغ', render: r => `<span class="mono">${ctx.fmt(r.value)}</span>` }
+                    ],
+                    rows: mix
+                }) : '<div class="notice">لا مبيعات اليوم.</div>' })}
+                ${panel({ title: 'مبيعات آجلة اليوم', body: customerDebt.size ? table({
+                    columns: [
+                        { label: 'العميل', render: ([name]) => esc(name) },
+                        { label: 'المبلغ', render: ([, value]) => `<span class="mono">${ctx.fmt(value)}</span>` }
+                    ],
+                    rows: [...customerDebt.entries()]
+                }) : '<div class="notice">لا مبيعات آجلة اليوم.</div>' })}
+            </div>
+            <div class="notice">هذه أرقام تشغيلية من الفواتير والقيود. التقارير المحاسبية الرسمية (قائمة الدخل، الميزانية) في صفحة المحاسبة.</div>
+        </div>`,
+        footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button>
+                 <button class="btn primary" data-act="open-accounting"><i class="fa-solid fa-book"></i> المحاسبة والتقارير</button>`,
+        onMount(modalRoot) {
+            bindActs(modalRoot, {
+                'open-accounting': () => { ctx.app.closeModal(); location.hash = '#/accounting'; }
+            });
+        }
+    });
+}
 
 function channelLabel(channel) {
     return { dine_in: 'صالة', takeaway: 'سفري', delivery: 'توصيل', online: 'أونلاين' }[channel] || channel || '—';

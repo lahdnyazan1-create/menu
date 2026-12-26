@@ -6,8 +6,8 @@ import { productPrice } from '../../domain/recipes.js';
 import { quoteDelivery } from '../../domain/delivery.js';
 import { badge, button, esc, num, emptyState, money } from '../components.js';
 import { bindActs } from '../dom.js';
-import { formatTime } from '../../core/dates.js';
-import { CHANNELS } from '../../domain/sales.js';
+import { formatTime, formatDate } from '../../core/dates.js';
+import { CHANNELS, shiftTotals } from '../../domain/sales.js';
 import { receiptHtml } from '../receipt.js';
 
 function defaultCart(state) {
@@ -94,7 +94,8 @@ export default {
             <span><i class="fa-solid fa-store" style="color:var(--accent)"></i> <b>${esc(branch?.name || 'الفرع الرئيسي')}</b> ${branch?.code ? `<span class="badge">${esc(branch.code)}</span>` : ''}</span>
             ${session
                 ? `<span class="badge ok"><i class="fa-solid fa-circle"></i> وردية مفتوحة • ${esc(session.cashier)}</span><span class="notice">بدأت ${formatTime(session.openedAt)} • عهدة ${ctx.fmt(session.openingFloat)}</span>`
-                : `<span class="badge warn">لا وردية مفتوحة — الفواتير ستُسجّل بدون وردية</span>`}
+                : `<span class="badge warn">لا وردية مفتوحة${ctx.settings.shift?.requireOpen !== false ? ' — يجب فتح وردية قبل البيع' : ' — الفواتير ستُسجّل بدون وردية'}</span>`}
+            ${session ? '<button class="btn sm ghost" data-act="shift-report"><i class="fa-solid fa-print"></i> تقرير الوردية</button>' : ''}
         </div>
 
         <div class="pos-layout">
@@ -227,7 +228,19 @@ export default {
                 ensureCart(ctx).redeemPoints = Math.max(0, Number(input?.value) || 0);
                 repaintCart();
             },
-            'pay': () => openPayment(ctx, branchId(), repaintCart),
+            'pay': () => {
+                const session = (state.sessions || []).find(s => s.status === 'open' && s.branchId === branchId());
+                if (!session && ctx.settings.shift?.requireOpen !== false) {
+                    ctx.app.toast('افتح وردية أولاً — البيع يتطلب وردية مفتوحة', 'warn');
+                    openShiftModal(ctx, branchId());
+                    return;
+                }
+                openPayment(ctx, branchId(), repaintCart);
+            },
+            'shift-report': () => {
+                const session = (state.sessions || []).find(s => s.status === 'open' && s.branchId === branchId());
+                if (session) openShiftReport(ctx, session);
+            },
             'open-shift': () => openShiftModal(ctx, branchId()),
             'close-shift': () => closeShiftModal(ctx, branchId()),
             'select-redeem-all': () => {
@@ -481,16 +494,22 @@ function openPayment(ctx, branchId, repaintCart) {
 function openReceipt(ctx, sale, totals, payments) {
     const branch = (ctx.state.branches || []).find(b => b.id === sale.branchId);
     const receipt = receiptHtml(ctx, sale, totals, payments, branch);
+    const copies = Math.min(5, Math.max(1, Number(ctx.settings.invoice?.copies) || 1));
+    const printHtml = Array.from({ length: copies }, () => receipt)
+        .join('<div style="page-break-after:always;break-after:page"></div>');
     ctx.app.openModal({
         title: `فاتورة ${sale.number}`,
         body: `<div id="receiptBox">${receipt}</div>`,
-        footer: `<button class="btn ghost" data-act="print"><i class="fa-solid fa-print"></i> طباعة</button>
+        footer: `<button class="btn ghost" data-act="print"><i class="fa-solid fa-print"></i> طباعة${copies > 1 ? ` (${copies} نسخ)` : ''}</button>
                  <button class="btn primary" data-act="new-sale">فاتورة جديدة</button>`,
         onMount(modalRoot) {
             bindActs(modalRoot, {
-                print: () => ctx.app.printReceipt(receipt),
+                print: () => ctx.app.printReceipt(printHtml),
                 'new-sale': () => ctx.app.closeModal()
             });
+            if (ctx.settings.invoice?.autoPrint) {
+                setTimeout(() => ctx.app.printReceipt(printHtml), 250);
+            }
         }
     });
 }
@@ -502,7 +521,7 @@ function openShiftModal(ctx, branchId) {
         body: `<div class="stack">
             <div class="banner info"><i class="fa-solid fa-circle-info"></i><div class="banner-text"><b>عهدة الصندوق</b><p>المبلغ النقدي الموجود في الصندوق عند بداية الوردية.</p></div></div>
             <label class="field"><span class="field-label">عهدة افتتاحية</span>
-                <input name="float" type="number" min="0" step="0.01" value="200.00"></label>
+                <input name="float" type="number" min="0" step="0.01" value="${((ctx.settings.shift?.openingFloat ?? 20000) / 100).toFixed(2)}"></label>
         </div>`,
         footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="confirm">فتح الوردية</button>`,
         onMount(modalRoot) {
@@ -512,6 +531,63 @@ function openShiftModal(ctx, branchId) {
                     ctx.actions.openShift(branchId, amount);
                     ctx.app.closeModal();
                 }
+            });
+        }
+    });
+}
+
+function openShiftReport(ctx, session) {
+    const state = ctx.state;
+    const sales = (state.sales || []).filter(s => s.sessionId === session.id);
+    const totals = shiftTotals(sales, { openingFloat: session.openingFloat });
+    const from = new Date(session.openedAt).getTime();
+    const to = session.closedAt ? new Date(session.closedAt).getTime() : Date.now();
+    let expenses = 0;
+    let cashExpenses = 0;
+    for (const journal of state.journals || []) {
+        if (journal.status === 'void') continue;
+        const at = new Date(journal.date || journal.at).getTime();
+        if (!Number.isFinite(at) || at < from || at > to) continue;
+        const expenseLines = (journal.lines || []).filter(line => String(line.account || '').startsWith('5'));
+        if (!expenseLines.length) continue;
+        const amount = expenseLines.reduce((sum, line) => sum + (line.debit || 0) - (line.credit || 0), 0);
+        expenses += amount;
+        if ((journal.lines || []).some(line => line.account === '1000' && (line.credit || 0) > 0)) cashExpenses += amount;
+    }
+    const expectedCash = totals.expectedCash - cashExpenses;
+    const credit = totals.byMethod.credit || 0;
+    const label = session.status === 'closed' ? 'تقرير وردية مقفلة' : 'تقرير وردية جارية';
+    const html = `<div class="receipt shift-report">
+        <h4>${esc(state.tenant?.name || 'المطعم')}</h4>
+        <div class="r-sub">${esc(state.branches?.find(b => b.id === session.branchId)?.name || '')}<br>${label}</div>
+        <div class="r-line"><span>الكاشير</span><span>${esc(session.cashier || '—')}</span></div>
+        <div class="r-line"><span>الفتح</span><span>${formatDate(session.openedAt, { withTime: true })}</span></div>
+        <div class="r-line"><span>الإقفال</span><span>${session.closedAt ? formatDate(session.closedAt, { withTime: true }) : '—'}</span></div>
+        <div style="height:8px"></div>
+        <div class="r-line"><span>عدد الفواتير</span><span>${num(totals.count)}</span></div>
+        <div class="r-line"><span>إجمالي المبيعات</span><span>${ctx.fmt(totals.netSales)}</span></div>
+        <div class="r-line"><span>نقداً</span><span>${ctx.fmt(totals.byMethod.cash || 0)}</span></div>
+        <div class="r-line"><span>بطاقة</span><span>${ctx.fmt(totals.byMethod.card || 0)}</span></div>
+        <div class="r-line"><span>محفظة</span><span>${ctx.fmt(totals.byMethod.wallet || 0)}</span></div>
+        <div class="r-line"><span>آجل / ديون</span><span>${ctx.fmt(credit)}</span></div>
+        <div class="r-line"><span>المصروفات النقدية</span><span>${ctx.fmt(cashExpenses)}</span></div>
+        <div class="r-line"><span>إجمالي المصروفات</span><span>${ctx.fmt(expenses)}</span></div>
+        <div class="r-line"><span>سحوبات / إيداعات</span><span>غير مسجلة</span></div>
+        <div style="height:6px"></div>
+        <div class="r-line"><span>العهدة الافتتاحية</span><span>${ctx.fmt(session.openingFloat)}</span></div>
+        <div class="r-line r-total"><span>النقد المتوقع</span><span>${ctx.fmt(expectedCash)}</span></div>
+        ${session.countedCash != null ? `<div class="r-line"><span>النقد المعدود</span><span>${ctx.fmt(session.countedCash)}</span></div>
+        <div class="r-line"><span>الفرق</span><span>${ctx.fmt(session.countedCash - expectedCash)}</span></div>` : ''}
+        ${session.notes ? `<div class="r-foot">ملاحظات: ${esc(session.notes)}</div>` : ''}
+        <div class="r-foot">Lamsa Ops • ${formatDate(new Date(), { withTime: true })}</div>
+    </div>`;
+    ctx.app.openModal({
+        title: 'تقرير الوردية',
+        body: `<div id="shiftReportBox">${html}</div>`,
+        footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button><button class="btn primary" data-act="print-report"><i class="fa-solid fa-print"></i> طباعة</button>`,
+        onMount(modalRoot) {
+            bindActs(modalRoot, {
+                'print-report': () => ctx.app.printReceipt(html)
             });
         }
     });

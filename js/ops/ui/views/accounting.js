@@ -40,6 +40,7 @@ export default {
         ctx.vs.pageActions = [
             button({ label: 'قيد يدوي', act: 'new-journal', tone: 'primary', icon: 'pen-to-square' }),
             button({ label: 'تصدير اليومية', act: 'export-journal', tone: 'ghost', icon: 'file-csv' }),
+            button({ label: 'تصدير المصروفات', act: 'export-expenses', tone: 'ghost', icon: 'receipt' }),
             button({ label: 'إقفال الضريبة', act: 'settle-vat', tone: 'ghost', icon: 'receipt' })
         ].join('');
 
@@ -232,6 +233,26 @@ export default {
                 }
                 downloadCsv(`journal-${dayKey(new Date())}.csv`, rows);
                 ctx.app.toast('تم تصدير دفتر اليومية', 'ok');
+            },
+            'export-expenses': () => {
+                const st = state();
+                const from = ctx.period.from.getTime();
+                const to = ctx.period.to.getTime();
+                const rows = [['القيد', 'التاريخ', 'البيان', 'الحساب', 'اسم الحساب', 'مدين', 'دائن', 'الفرع']];
+                for (const journal of st.journals || []) {
+                    if (journal.status === 'void') continue;
+                    const at = new Date(journal.date || journal.at).getTime();
+                    if (!Number.isFinite(at) || at < from || at > to) continue;
+                    if (ctx.branchId !== 'all' && journal.branchId && journal.branchId !== ctx.branchId) continue;
+                    for (const line of journal.lines || []) {
+                        if (!String(line.account || '').startsWith('5')) continue;
+                        const account = (st.accounts || []).find(a => a.code === line.account);
+                        const branch = (st.branches || []).find(b => b.id === journal.branchId);
+                        rows.push([journal.id, journal.date, journal.memo || '', line.account, account?.name || '', (line.debit / 100).toFixed(2), (line.credit / 100).toFixed(2), branch?.name || '']);
+                    }
+                }
+                downloadCsv(`expenses-${dayKey(new Date())}.csv`, rows);
+                ctx.app.toast('تم تصدير المصروفات', 'ok');
             }
         });
     }

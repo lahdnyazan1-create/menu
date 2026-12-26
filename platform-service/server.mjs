@@ -55,6 +55,7 @@ import { stateFromDocs, diffState } from '../js/ops/connect/service-store.js';
 import { resolveRolePermissions, isTenantRole, PLATFORM_ROLES } from '../js/platform/roles.js';
 import { TENANT_ROLES } from '../js/platform/roles.js';
 import { validateImport, IMPORT_SCHEMA, IMPORT_MAX_BYTES } from '../js/ops/domain/import-schema.js';
+import { normalizeTenantPatch, normalizeCustomerInput, normalizeSettingsPatch, normalizeBranchInput } from './domain/profile.mjs';
 
 const MAX_BODY = 2 * 1024 * 1024;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -1428,6 +1429,205 @@ export function createLocalService({
                     [isCategory ? 'category' : 'product']: item,
                     [isCategory ? 'categories' : 'products']: isCategory ? result.next.categories : result.next.products
                 });
+                return;
+            }
+
+            // ---- الفروع: إضافة/تعديل بيانات الفرع ومركز التكلفة ----
+            if (url.pathname === '/api/v1/branches') {
+                if (!requirePermission(res, user, 'settings.manage')) return;
+                if (req.method !== 'POST' && req.method !== 'PATCH') {
+                    json(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
+                    return;
+                }
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || req.headers['x-idempotency-key'] || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const wantedId = String(body.id || '').trim();
+                const existing = wantedId ? (current.branches || []).find(b => b.id === wantedId) : null;
+                let branch;
+                try {
+                    branch = normalizeBranchInput(body, existing, { id: existing?.id || wantedId || `br-${crypto.randomUUID()}` });
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'BRANCH_REJECTED', message: error?.message || 'بيانات الفرع غير صالحة' });
+                    return;
+                }
+                if (branch.managerId && !(current.members || []).some(m => m.id === branch.managerId)) {
+                    json(res, 400, { ok: false, error: 'MANAGER_NOT_FOUND', message: 'مدير الفرع غير موجود في الفريق' });
+                    return;
+                }
+                const fingerprint = sha256(stableStringify({ id: branch.id, name: branch.name, code: branch.code })).slice(0, 16);
+                const idempotencyKey = `branch:${branch.id}:${token}:${fingerprint}`;
+                const prior = db.raw.prepare('SELECT key FROM ops_log WHERE key = ? LIMIT 1').get(idempotencyKey);
+                if (prior) {
+                    json(res, 200, { ok: true, duplicate: true, branch });
+                    return;
+                }
+                let committed;
+                try {
+                    committed = db.applyCommit({
+                        idempotencyKey,
+                        actor: user.email,
+                        atomic: true,
+                        ops: [{ type: 'set', store: 'branches', id: branch.id, payload: branch }]
+                    });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر حفظ الفرع' });
+                    return;
+                }
+                db.audit({ actor: user.email, action: existing ? 'branch.update' : 'branch.create', detail: branch.id });
+                broadcastEvent('branch.updated', { id: branch.id });
+                json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), branch });
+                return;
+            }
+
+            // ---- إعدادات النظام: ضريبة، إيصال، فاتورة، ولاء، مخزون ----
+            if (url.pathname === '/api/v1/settings') {
+                if (!requirePermission(res, user, 'settings.manage')) return;
+                if (!['PATCH', 'POST'].includes(req.method)) {
+                    json(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
+                    return;
+                }
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || req.headers['x-idempotency-key'] || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                let next;
+                try {
+                    const current = db.getDoc('settings', 'ops')?.data || {};
+                    next = normalizeSettingsPatch(body.patch || body, current);
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'SETTINGS_REJECTED', message: error?.message || 'إعدادات غير صالحة' });
+                    return;
+                }
+                const fingerprint = sha256(stableStringify({ ...next, idempotencyKey: undefined })).slice(0, 16);
+                const idempotencyKey = `settings:ops:${token}:${fingerprint}`;
+                const prior = db.raw.prepare('SELECT key FROM ops_log WHERE key = ? LIMIT 1').get(idempotencyKey);
+                if (prior) {
+                    json(res, 200, { ok: true, duplicate: true, settings: next });
+                    return;
+                }
+                let committed;
+                try {
+                    committed = db.applyCommit({
+                        idempotencyKey,
+                        actor: user.email,
+                        atomic: true,
+                        ops: [{ type: 'set', store: 'settings', id: 'ops', payload: next }]
+                    });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر حفظ الإعدادات' });
+                    return;
+                }
+                db.audit({ actor: user.email, action: 'settings.update', detail: Object.keys(body.patch || body).join(',') });
+                broadcastEvent('settings.updated', { fields: Object.keys(next) });
+                json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), settings: next });
+                return;
+            }
+
+            // ---- ملف المنشأة: حقول محددة تُحفظ في SQLite ----
+            if (url.pathname === '/api/v1/tenant/profile') {
+                if (!requirePermission(res, user, 'settings.manage')) return;
+                if (!['PATCH', 'POST'].includes(req.method)) {
+                    json(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
+                    return;
+                }
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || req.headers['x-idempotency-key'] || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                let next;
+                try {
+                    const current = db.getDoc('tenant', 'ops')?.data || {};
+                    next = normalizeTenantPatch(body.patch || body, current);
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'PROFILE_REJECTED', message: error?.message || 'بيانات غير صالحة' });
+                    return;
+                }
+                const fingerprint = sha256(stableStringify({ tenantId: tenantSlug, ...next })).slice(0, 16);
+                const idempotencyKey = `tenant:profile:${token}:${fingerprint}`;
+                const prior = db.raw.prepare('SELECT key FROM ops_log WHERE key = ? LIMIT 1').get(idempotencyKey);
+                if (prior) {
+                    json(res, 200, { ok: true, duplicate: true, tenant: next });
+                    return;
+                }
+                let committed;
+                try {
+                    committed = db.applyCommit({
+                        idempotencyKey,
+                        actor: user.email,
+                        atomic: true,
+                        ops: [{ type: 'set', store: 'tenant', id: 'ops', payload: next }]
+                    });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر حفظ بيانات المنشأة' });
+                    return;
+                }
+                db.audit({ actor: user.email, action: 'tenant.profile.update', detail: Object.keys(body.patch || body).join(',') });
+                broadcastEvent('tenant.updated', { fields: Object.keys(next) });
+                json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), tenant: next });
+                return;
+            }
+
+            // ---- العملاء: إضافة/تعديل من لوحة التشغيل ----
+            if (url.pathname === '/api/v1/customers') {
+                if (!requirePermission(res, user, 'customers.manage')) return;
+                if (req.method !== 'POST' && req.method !== 'PATCH') {
+                    json(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
+                    return;
+                }
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || req.headers['x-idempotency-key'] || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const customers = current.customers || [];
+                const wantedId = String(body.id || '').trim();
+                const phoneKey = value => String(value || '').replace(/\D/g, '').slice(-9);
+                const wantedPhone = phoneKey(body.phone);
+                const existing = (wantedId && customers.find(c => c.id === wantedId))
+                    || (wantedPhone && customers.find(c => phoneKey(c.phone) === wantedPhone))
+                    || null;
+                let customer;
+                try {
+                    customer = normalizeCustomerInput(body, existing, {
+                        id: existing?.id || wantedId || `cust-${crypto.randomUUID()}`
+                    });
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'CUSTOMER_REJECTED', message: error?.message || 'بيانات العميل غير صالحة' });
+                    return;
+                }
+                const fingerprint = sha256(stableStringify({ id: customer.id, name: customer.name, phone: customer.phone, email: customer.email })).slice(0, 16);
+                const idempotencyKey = `customer:${customer.id}:${token}:${fingerprint}`;
+                const prior = db.raw.prepare('SELECT key FROM ops_log WHERE key = ? LIMIT 1').get(idempotencyKey);
+                if (prior) {
+                    json(res, 200, { ok: true, duplicate: true, customer });
+                    return;
+                }
+                let committed;
+                try {
+                    committed = db.applyCommit({
+                        idempotencyKey,
+                        actor: user.email,
+                        atomic: true,
+                        ops: [{ type: 'set', store: 'customers', id: customer.id, payload: customer }]
+                    });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر حفظ العميل' });
+                    return;
+                }
+                db.audit({ actor: user.email, action: existing ? 'customer.update' : 'customer.create', detail: customer.id });
+                broadcastEvent('customer.updated', { id: customer.id });
+                json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), customer });
                 return;
             }
 
@@ -3405,6 +3605,32 @@ export function createLocalService({
                 }
                 const backup = await db.createBackup({ encrypt, secret, retentionKeep });
                 json(res, 200, { ok: true, backup });
+                return;
+            }
+
+            if (route === 'GET /api/backups/download') {
+                if (!requirePermission(res, user, 'settings.manage')) return;
+                const name = String(url.searchParams.get('name') || '').trim();
+                if (!/^[A-Za-z0-9._-]{1,160}\.(db|enc)$/.test(name)) {
+                    json(res, 400, { ok: false, error: 'INVALID_BACKUP_NAME', message: 'اسم النسخة غير صالح' });
+                    return;
+                }
+                const entry = [...db.listBackups(), ...db.listEncryptedBackups()].find(item => item.name === name);
+                if (!entry) {
+                    json(res, 404, { ok: false, error: 'BACKUP_NOT_FOUND', message: 'النسخة غير موجودة' });
+                    return;
+                }
+                let payload;
+                try { payload = readFileSync(entry.file); }
+                catch { json(res, 500, { ok: false, error: 'BACKUP_READ_FAILED', message: 'تعذر قراءة النسخة' }); return; }
+                db.audit({ actor: user.email, action: 'backup.download', detail: name });
+                res.writeHead(200, {
+                    'content-type': 'application/octet-stream',
+                    'content-length': payload.length,
+                    'content-disposition': `attachment; filename="${name}"`,
+                    'cache-control': 'no-store'
+                });
+                res.end(payload);
                 return;
             }
 

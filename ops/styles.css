@@ -663,3 +663,55 @@ html[data-theme="dark"] .panel { border-color: var(--line); }
 @media print {
     body { background: #fff; }
 }
+
+/* ---------- إجراءات سريعة + حساب المستخدم ---------- */
+.user-chip {
+    border: 0; color: inherit; font: inherit; cursor: pointer; text-align: start;
+    transition: background .15s ease, transform .15s ease;
+}
+.user-chip:hover { background: var(--accent-soft); }
+.user-chip:active { transform: translateY(1px); }
+.brand-logo { overflow: hidden; }
+.brand-logo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+.quick-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.quick-action {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+    padding: 12px 13px; border-radius: 14px; border: 1px solid var(--line);
+    background: var(--surface-2); color: var(--ink); cursor: pointer; text-align: start;
+    transition: border-color .15s ease, transform .15s ease, background .15s ease;
+}
+.quick-action i { font-size: 1.02rem; color: var(--accent-strong); margin-bottom: 3px; }
+.quick-action b { font-size: 0.8rem; }
+.quick-action small { color: var(--muted); font-size: 0.66rem; font-weight: 600; }
+.quick-action:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); transform: translateY(-1px); }
+.quick-action:disabled, .quick-action.muted { opacity: .55; cursor: not-allowed; }
+
+.brand-upload { display: flex; gap: 14px; align-items: center; }
+.brand-upload-preview {
+    width: 92px; height: 92px; border-radius: 16px; object-fit: contain;
+    background: var(--surface-2); border: 1px solid var(--line); flex: 0 0 auto;
+}
+.brand-upload-preview.placeholder { display: grid; place-items: center; color: var(--muted); font-size: 1.5rem; }
+.brand-upload-copy { flex: 1; min-width: 0; }
+.brand-upload-copy b { display: block; margin-bottom: 2px; }
+
+.account-card { display: flex; flex-direction: column; gap: 14px; }
+.account-head { display: flex; align-items: center; gap: 14px; }
+.account-head b { display: block; font-size: 1.02rem; }
+
+@media (max-width: 1100px) { .quick-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 760px) { .quick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ---------- خيارات الفاتورة ---------- */
+.receipt .r-logo { text-align: center; margin-bottom: 6px; }
+.receipt .r-logo img { max-width: 72px; max-height: 72px; object-fit: contain; }
+.receipt .r-title { text-align: center; font-weight: 900; font-size: 0.82rem; letter-spacing: .04em; margin: 6px 0 4px; color: var(--ink-soft); }
+.receipt .r-qr { display: flex; justify-content: center; margin: 10px 0 4px; }
+.receipt .r-qr svg { width: 104px; height: 104px; }
+
+.custom-range { display: inline-flex; align-items: center; gap: 4px; }
+.custom-range input {
+    background: var(--surface-2); border: 1px solid var(--line); border-radius: 9px;
+    padding: 6px 8px; font-size: .72rem; font-weight: 700; color: var(--ink);
+}

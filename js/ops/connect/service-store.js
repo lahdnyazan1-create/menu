@@ -278,6 +278,46 @@ export function createServiceStore({
             return result;
         },
 
+        /** حفظ حقول المنشأة (اسم، هاتف، ضريبة، شعار…) على الخادم */
+        async saveTenantProfile(patch = {}) {
+            if (!transport?.request) throw new Error('حفظ بيانات المنشأة يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `tenant-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('PATCH', '/api/v1/tenant/profile', { idempotencyKey, patch });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        /** حفظ إعدادات النظام (ضريبة، إيصال، فاتورة، ولاء، مخزون) على الخادم */
+        async saveSettingsPatch(patch = {}) {
+            if (!transport?.request) throw new Error('حفظ الإعدادات يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `settings-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('PATCH', '/api/v1/settings', { idempotencyKey, patch });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        /** إضافة/تعديل فرع — يفرض الخادم المدير الموجود وحدود الخطة */
+        async saveBranch(draft = {}) {
+            if (!transport?.request) throw new Error('حفظ الفرع يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `branch-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/branches', { idempotencyKey, ...draft });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        /** إضافة/تعديل عميل — الخادم يمنع التكرار برقم الهاتف */
+        async saveCustomer(draft = {}) {
+            if (!transport?.request) throw new Error('حفظ العميل يتطلب خدمة مطعم محلية');
+            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+                || `customer-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/customers', { idempotencyKey, ...draft });
+            await reloadState({ full: true });
+            return result;
+        },
+
         // ---------------- كتالوج المنيو الخادمي (Phase 1) ----------------
         async categories() {
             if (!transport?.request) throw new Error('التصنيفات تتطلب خدمة مطعم محلية');
@@ -600,6 +640,11 @@ export function createServiceStore({
         async backups() {
             if (!transport?.backups) throw new Error('قائمة النسخ تتطلب خدمة مطعم محلية');
             return transport.backups();
+        },
+
+        async downloadBackup(name) {
+            if (!transport?.downloadBackup) throw new Error('تنزيل النسخة يتطلب خدمة مطعم محلية');
+            return transport.downloadBackup(name);
         },
 
         async verifyBackup(name) {

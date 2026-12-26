@@ -361,10 +361,10 @@ export function createActions(app) {
         },
 
         // ---------------- المحاسبة ----------------
-        async addJournal({ date, memo, lines }) {
+        async addJournal({ date, memo, lines, branchId = null, refType = 'manual' }) {
             if (app.store.mode === 'service' && app.store.addJournal) {
                 try {
-                    const result = await app.store.addJournal({ date, memo, lines });
+                    const result = await app.store.addJournal({ date, memo, lines, branchId });
                     ok('تم ترحيل القيد على السيرفر');
                     app.rerender();
                     return result?.journal || result;
@@ -376,8 +376,9 @@ export function createActions(app) {
             return perform(
                 () => {
                     const state = get();
-                    const journal = createJournal({ date, memo, lines, refType: 'manual', createdBy: app.user?.name });
+                    const journal = createJournal({ date, memo, lines, refType, createdBy: app.user?.name });
                     journal.id = `JV-M-${newId('')}`.slice(0, 18).toUpperCase();
+                    if (branchId) journal.branchId = branchId;
                     set({
                         ...state,
                         journals: [...state.journals, journal],
@@ -613,7 +614,19 @@ export function createActions(app) {
             }, 'تم تحديث حالة الكوبون');
         },
 
-        saveLoyaltySettings(patch) {
+        async saveLoyaltySettings(patch) {
+            if (app.store.mode === 'service' && app.store.saveSettingsPatch) {
+                try {
+                    await app.store.saveSettingsPatch({ loyalty: patch });
+                    ok('تم حفظ إعدادات الولاء');
+                    app.rerender();
+                    return patch;
+                } catch (err) {
+                    console.error('[ops] loyalty save failed', err);
+                    app.toast(err.message || 'تعذر حفظ إعدادات الولاء على الخادم', 'danger');
+                    return null;
+                }
+            }
             return perform(() => {
                 set(state => ({
                     ...state,
@@ -626,7 +639,19 @@ export function createActions(app) {
         },
 
         // ---------------- الفروع ----------------
-        saveBranch(draft) {
+        async saveBranch(draft) {
+            if (app.store.mode === 'service' && app.store.saveBranch) {
+                try {
+                    const result = await app.store.saveBranch(draft);
+                    ok(draft.id ? 'تم تحديث الفرع' : 'تمت إضافة الفرع');
+                    app.rerender();
+                    return result?.branch || null;
+                } catch (err) {
+                    console.error('[ops] branch save failed', err);
+                    app.toast(err.message || 'تعذر حفظ الفرع على الخادم', 'danger');
+                    return null;
+                }
+            }
             return perform(() => {
                 set(state => {
                     if (draft.id) {
@@ -884,16 +909,86 @@ export function createActions(app) {
             }, 'تم حذف الصنف');
         },
 
-        saveSettings(patch) {
+        async saveSettings(patch) {
+            if (app.store.mode === 'service' && app.store.saveSettingsPatch) {
+                try {
+                    await app.store.saveSettingsPatch(patch);
+                    ok('تم حفظ الإعدادات');
+                    app.rerender();
+                    return patch;
+                } catch (err) {
+                    console.error('[ops] settings save failed', err);
+                    app.toast(err.message || 'تعذر حفظ الإعدادات على الخادم', 'danger');
+                    return null;
+                }
+            }
             return perform(() => {
                 set(state => ({ ...state, settings: { ...state.settings, ...patch } }));
             }, 'تم حفظ الإعدادات');
         },
 
-        saveTenantInfo(patch) {
+        async saveTenantInfo(patch) {
+            if (app.store.mode === 'service' && app.store.saveTenantProfile) {
+                try {
+                    await app.store.saveTenantProfile(patch);
+                    ok('تم حفظ بيانات المطعم');
+                    app.rerender();
+                    return patch;
+                } catch (err) {
+                    console.error('[ops] tenant save failed', err);
+                    app.toast(err.message || 'تعذر حفظ بيانات المطعم على الخادم', 'danger');
+                    return null;
+                }
+            }
             return perform(() => {
                 set(state => ({ ...state, tenant: { ...state.tenant, ...patch } }));
             }, 'تم حفظ بيانات المطعم');
+        },
+
+        async saveCustomer(draft = {}) {
+            if (app.store.mode === 'service' && app.store.saveCustomer) {
+                try {
+                    const result = await app.store.saveCustomer(draft);
+                    ok(draft.id ? 'تم تحديث العميل' : 'تمت إضافة العميل');
+                    app.rerender();
+                    return result?.customer || null;
+                } catch (err) {
+                    console.error('[ops] customer save failed', err);
+                    app.toast(err.message || 'تعذر حفظ العميل', 'danger');
+                    return null;
+                }
+            }
+            return perform(() => {
+                const cleanPhone = String(draft.phone || '').replace(/[^\d+]/g, '');
+                const state = get();
+                const existing = (draft.id && (state.customers || []).find(c => c.id === draft.id))
+                    || (cleanPhone && (state.customers || []).find(c => c.phone === cleanPhone))
+                    || null;
+                if (!draft.name && !existing) throw new Error('اسم العميل مطلوب');
+                const customer = {
+                    ...(existing || {}),
+                    id: existing?.id || newId('cust'),
+                    name: String(draft.name || existing?.name || '').trim(),
+                    phone: cleanPhone || existing?.phone || null,
+                    email: String(draft.email || existing?.email || '').trim(),
+                    birthday: draft.birthday || existing?.birthday || '',
+                    notes: String(draft.notes || existing?.notes || '').slice(0, 500),
+                    points: existing?.points || 0,
+                    totalSpend: existing?.totalSpend || 0,
+                    visits: existing?.visits || 0,
+                    ordersCount: existing?.ordersCount || 0,
+                    tier: existing?.tier || 'bronze',
+                    active: true,
+                    createdAt: existing?.createdAt || new Date().toISOString(),
+                    updatedAt: new Date().toISOString()
+                };
+                if (!customer.name) throw new Error('اسم العميل مطلوب');
+                set(current => ({
+                    ...current,
+                    customers: [customer, ...(current.customers || []).filter(c => c.id !== customer.id)]
+                }));
+                return customer;
+            }, draft.id ? 'تم تحديث العميل' : 'تمت إضافة العميل');
         },
 
         changePlan(planId) {
@@ -1002,7 +1097,10 @@ export function createActions(app) {
         async loadBackups() {
             try {
                 const result = await app.store.backups();
-                return result?.backups || [];
+                return [
+                    ...(result?.backups || []),
+                    ...(result?.encrypted || []).map(entry => ({ ...entry, encrypted: true }))
+                ].sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
             } catch (err) {
                 fail(err);
                 return [];
@@ -1018,6 +1116,26 @@ export function createActions(app) {
             } catch (err) {
                 fail(err);
                 return null;
+            }
+        },
+
+        async downloadBackup(name) {
+            try {
+                if (!app.store.downloadBackup) throw new Error('تنزيل النسخة يتطلب خدمة مطعم محلية');
+                const blob = await app.store.downloadBackup(name);
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = name;
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                URL.revokeObjectURL(url);
+                ok('تم تنزيل النسخة الاحتياطية');
+                return true;
+            } catch (err) {
+                fail(err);
+                return false;
             }
         },
 
@@ -1104,6 +1222,7 @@ const ACTION_PERMISSIONS = {
     removeDomain: 'domains.manage',
     saveSettings: 'settings.manage',
     saveTenantInfo: 'settings.manage',
+    saveCustomer: 'customers.manage',
     changePlan: 'settings.manage',
     saveMember: 'staff.manage',
     toggleMember: 'staff.manage',
@@ -1111,7 +1230,8 @@ const ACTION_PERMISSIONS = {
     exportData: 'reports.export',
     createBackup: 'settings.manage',
     restoreBackup: 'settings.manage',
-    verifyBackup: 'settings.view'
+    verifyBackup: 'settings.view',
+    downloadBackup: 'settings.manage'
 };
 
 export function guardActions(actions, app) {

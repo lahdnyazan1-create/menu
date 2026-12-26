@@ -153,6 +153,16 @@ export function periodRange(period, now = new Date()) {
             const from = startOfDay(addDays(ref, -29));
             return { from, to: endOfDay(ref), label: 'آخر 30 يوم' };
         }
+        case 'thisWeek': {
+            const start = startOfDay(addDays(ref, -ref.getDay()));
+            return { from: start, to: endOfDay(ref), label: 'هذا الأسبوع' };
+        }
+        case 'thisYear':
+            return {
+                from: new Date(ref.getFullYear(), 0, 1, 0, 0, 0, 0),
+                to: endOfDay(ref),
+                label: `عام ${ref.getFullYear()}`
+            };
         case 'lastMonth': {
             const prev = addDays(startOfMonth(ref), -1);
             return { from: startOfMonth(prev), to: endOfMonth(prev), label: monthLabel(prev) };

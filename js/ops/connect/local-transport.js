@@ -157,6 +157,27 @@ export function createLocalTransport({
         async rotateDeviceKey() { return request('POST', '/api/devices/rotate', {}); },
         async backup() { return request('POST', '/api/backup'); },
         async backups() { return request('GET', '/api/backups'); },
+
+        /** تنزيل نسخة احتياطية كثنائي (db/enc) بجلسة مصرّح لها */
+        async downloadBackup(name) {
+            if (!/^[A-Za-z0-9._-]{1,160}\.(db|enc)$/.test(String(name || ''))) throw new Error('اسم النسخة غير صالح');
+            const sessionToken = getToken ? await getToken() : token;
+            const response = await fetchImpl(`${root}/api/backups/download?name=${encodeURIComponent(name)}`, {
+                headers: {
+                    'x-device-key': deviceKey,
+                    'x-lamsa-client': 'ops',
+                    'x-app-version': OPS_APP_VERSION,
+                    ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
+                    ...(sessionToken ? { authorization: `Bearer ${sessionToken}` } : {})
+                }
+            });
+            if (!response.ok) {
+                let message = `HTTP ${response.status}`;
+                try { message = (await response.json())?.message || message; } catch { /* ثنائي */ }
+                throw new Error(message);
+            }
+            return response.blob();
+        },
         async restore(name) { return request('POST', '/api/restore', { name }); },
         request
     };
