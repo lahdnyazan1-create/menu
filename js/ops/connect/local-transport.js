@@ -178,7 +178,13 @@ export function createLocalTransport({
             }
             return response.blob();
         },
-        async restore(name) { return request('POST', '/api/restore', { name }); },
+        async verifyBackup(name, { encrypted = false } = {}) {
+            return request('POST', '/api/backups/verify', { name, encrypted: encrypted === true });
+        },
+
+        async restore(name, { encrypted = false } = {}) {
+            return request('POST', '/api/restore', { name, encrypted: encrypted === true });
+        },
         request
     };
 }

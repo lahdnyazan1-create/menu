@@ -36,6 +36,41 @@ export const DEFAULT_SETTINGS = {
     negativeStockAllowed: false
 };
 
+/**
+ * رصيد المورد = المستحق من أوامر الشراء (الإجمالي − المسدد) − سدادات قيود المورد.
+ * يُستخدم كمرجع عند غياب رصيد مخزّن، ويُحدَّث الرصيد المخزّن عند الاستلام والسداد.
+ */
+export function supplierBalance(state, supplierId) {
+    const supplier = (state.suppliers || []).find(entry => entry.id === supplierId);
+    const stored = supplier?.balance;
+    if (stored !== undefined && stored !== null && stored !== '' && Number.isFinite(Number(stored))) {
+        return Math.max(0, Math.round(Number(stored)));
+    }
+    const owed = (state.purchaseOrders || [])
+        .filter(po => po.supplierId === supplierId)
+        .reduce((total, po) => total + Math.max(0, Math.round((Number(po.total) || 0) - (Number(po.paid) || 0))), 0);
+    const settled = supplierPayments(state, supplierId)
+        .reduce((total, entry) => total + entry.amount, 0);
+    return Math.max(0, owed - settled);
+}
+
+/** سدادات المورد المسجلة كقيود مرتبطة به (مرجع supplier/refId). */
+export function supplierPayments(state, supplierId) {
+    return (state.journals || [])
+        .filter(journal => journal.refType === 'supplier' && journal.refId === supplierId)
+        .map(journal => {
+            const payable = (journal.lines || []).filter(line => line.account === ACCOUNTS.PAYABLE);
+            const amount = payable.reduce((total, line) => total + (Number(line.debit) || 0) - (Number(line.credit) || 0), 0);
+            return {
+                journalId: journal.id,
+                at: journal.date,
+                memo: journal.memo || '',
+                amount: Math.max(0, Math.round(amount))
+            };
+        })
+        .filter(entry => entry.amount > 0);
+}
+
 export function createEmptyState(tenant = {}) {
     return {
         tenant: {
@@ -745,6 +780,17 @@ export function receivePurchaseOrder(state, poId, { receivedLines = null, paid =
     po.paid = po.receipts.reduce((sumValue, entry) => sumValue + entry.paid, 0);
     if (invoiceNo) po.invoiceNo = invoiceNo;
     po.journalId = journal.id;
+
+    // ربط الاستلام برصيد المورد: الجزء غير المسدد يزيد الذمم الدائنة.
+    const supplier = (next.suppliers || []).find(entry => entry.id === po.supplierId);
+    if (supplier) {
+        const onCredit = Math.max(0, total - paidMinor);
+        const stored = supplier.balance;
+        supplier.balance = stored !== undefined && stored !== null && stored !== '' && Number.isFinite(Number(stored))
+            ? Math.max(0, Math.round(Number(stored) + onCredit))
+            : supplierBalance(next, supplier.id);
+        supplier.lastPurchaseAt = new Date(now).toISOString();
+    }
 
     audit(next, { action: 'po.receive', entity: 'purchaseOrder', entityId: po.id, by, detail: `${po.number} • ${(total / 100).toFixed(2)}${fullyReceived ? '' : ' • جزئي'}` });
     return { state: next, purchaseOrder: po, journal, receipt: { lines: receiptLines, subtotal, vat, total, fullyReceived } };

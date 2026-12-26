@@ -239,6 +239,7 @@ export default {
                     enabled: data.enabled !== 'false',
                     birthdayRewardEnabled: data.birthdayRewardEnabled === 'true',
                     birthdayRewardPoints: Number(data.birthdayRewardPoints) || 0,
+                    birthdayRewardWindowDays: Number(data.birthdayRewardWindowDays) || 0,
                     pointsPerCurrency: Number(data.pointsPerCurrency) || 1,
                     pointsPerCurrencyValue: Number(data.pointsPerCurrencyValue) || 100,
                     minRedeemPoints: Number(data.minRedeemPoints) || 0,
@@ -330,15 +331,16 @@ function renderTab(ctx, { tab, customers, couponRows, settings, segments, tierCo
                     })}
                     ${panel({
                         title: 'مكافأة عيد الميلاد',
-                        subtitle: 'تُمنح مرة واحدة في السنة عند أول فاتورة يوم الميلاد',
+                        subtitle: 'تُمنح مرة واحدة في السنة عند أول فاتورة داخل نافذة عيد الميلاد',
                         body: `<div class="form-grid">
                             <label class="field"><span class="field-label">الحالة</span><select name="birthdayRewardEnabled">
                                 <option value="true" ${settings.birthdayRewardEnabled ? 'selected' : ''}>مفعّلة</option>
                                 <option value="false" ${!settings.birthdayRewardEnabled ? 'selected' : ''}>متوقفة</option>
                             </select></label>
                             <label class="field"><span class="field-label">عدد النقاط</span><input name="birthdayRewardPoints" type="number" min="0" step="25" value="${settings.birthdayRewardPoints || 0}"></label>
+                            <label class="field"><span class="field-label">أيام الاستحقاق بعد الميلاد</span><input name="birthdayRewardWindowDays" type="number" min="0" max="60" step="1" value="${settings.birthdayRewardWindowDays ?? 7}"></label>
                         </div>
-                        <div class="notice mt-16">تُضاف النقاط تلقائياً مع أول فاتورة في يوم ميلاد العميل، مرة واحدة كل سنة.</div>`
+                        <div class="notice mt-16">تُضاف النقاط تلقائياً مع أول فاتورة داخل النافذة (يوم الميلاد + الأيام التالية)، مرة واحدة لكل سنة ميلاد.</div>`
                     })}
                 </div>
                 <div class="stack">

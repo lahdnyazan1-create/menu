@@ -28,7 +28,7 @@ import { accessForOperation } from '../js/platform/access-map.js';
 import {
     commitSale, refundSaleCompletely, openShift, closeShift,
     receiveDirect, recordWaste, stockCount, transferStock, addInventoryItem,
-    createPurchaseOrder, sendPurchaseOrder, receivePurchaseOrder
+    createPurchaseOrder, sendPurchaseOrder, receivePurchaseOrder, supplierBalance
 } from '../js/ops/domain/operations.js';
 import { shiftTotals } from '../js/ops/domain/sales.js';
 import { createRecipe } from '../js/ops/domain/recipes.js';
@@ -343,6 +343,12 @@ export function buildServerSaleDraft(state, body = {}, { allowCredit = false } =
     // الوردية سلطة سيرفر: لا نقبل sessionId عشوائياً، ونربط الفاتورة
     // بالوردية المفتوحة لنفس الفرع إن وُجدت.
     const openSession = (state.sessions || []).find(session => session.branchId === branchId && session.status === 'open');
+    // فرض الوردية سلطة سيرفر: لا يُقبل البيع بلا وردية مفتوحة لنفس الفرع
+    // عندما يفعّل المدير settings.shift.requireOpen. الغياب = سلوك قديم متوافق.
+    const requireOpen = state.settings?.shift?.requireOpen;
+    if ((requireOpen === true || requireOpen === 'true') && !openSession) {
+        throw saleError('SHIFT_REQUIRED', 'يجب فتح وردية لهذا الفرع قبل تسجيل البيع');
+    }
     let sessionId = null;
     if (body.sessionId != null && body.sessionId !== '') {
         const requested = (state.sessions || []).find(session => session.id === String(body.sessionId));
@@ -2368,18 +2374,53 @@ export function createLocalService({
                     });
                     return;
                 }
+                const supplierId = body.supplierId ? String(body.supplierId) : null;
+                const supplier = supplierId ? (current.suppliers || []).find(entry => entry.id === supplierId) : null;
+                if (supplierId && !supplier) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_SUPPLIER', message: 'المورد غير موجود' });
+                    return;
+                }
+                // أثر السداد على الذمم الدائنة: مدين 2000 يخفّض الرصيد، دائن 2000 يرفعه.
+                const payableLines = normalized.lines.filter(line => line.account === '2000');
+                const payableDebit = payableLines.reduce((total, line) => total + (Number(line.debit) || 0), 0);
+                const payableCredit = payableLines.reduce((total, line) => total + (Number(line.credit) || 0), 0);
+                const settled = Math.max(0, Math.round(payableDebit - payableCredit));
                 const number = Math.max(0, Number(current.counters?.journal) || 0) + 1;
                 const journal = createJournal({
                     date: new Date(`${normalized.date}T12:00:00.000Z`),
                     memo: normalized.memo,
                     lines: normalized.lines,
-                    refType: 'manual',
-                    refId: null,
+                    refType: supplierId ? 'supplier' : 'manual',
+                    refId: supplierId,
                     branchId,
                     createdBy: user.email
                 });
                 journal.id = sequenceRef('JV', number, Number(normalized.date.slice(0, 4)));
-                const next = { ...current, journals: [...(current.journals || []), journal] };
+                let next = { ...current, journals: [...(current.journals || []), journal] };
+                if (supplier) {
+                    const stored = supplier.balance;
+                    const base = stored !== undefined && stored !== null && stored !== '' && Number.isFinite(Number(stored))
+                        ? Number(stored)
+                        : supplierBalance(current, supplierId);
+                    const balance = Math.max(0, Math.round(base + payableCredit - payableDebit));
+                    const suppliers = (current.suppliers || []).map(entry => entry.id === supplierId
+                        ? {
+                            ...entry,
+                            balance,
+                            payments: settled > 0
+                                ? [...(entry.payments || []), {
+                                    journalId: journal.id,
+                                    at: normalized.date,
+                                    amount: settled,
+                                    memo: normalized.memo,
+                                    branchId
+                                }]
+                                : (entry.payments || []),
+                            lastPaymentAt: settled > 0 ? normalized.date : entry.lastPaymentAt || null
+                        }
+                        : entry);
+                    next = { ...next, suppliers };
+                }
                 const ops = diffState(current, next);
                 let committed;
                 try {
@@ -3728,11 +3769,24 @@ export function createLocalService({
             if (route === 'POST /api/backups/verify') {
                 if (!requirePermission(res, user, 'settings.view')) return;
                 const body = await readBody(req);
-                const backups = db.listBackups();
+                const encrypted = body.encrypted === true;
+                const backups = encrypted ? db.listEncryptedBackups() : db.listBackups();
                 const target = backups.find(b => b.name === body.name) || backups.find(b => b.file === body.file);
-                if (!target) { json(res, 404, { ok: false, error: 'BACKUP_NOT_FOUND' }); return; }
-                const verdict = db.verifyBackup(target.file);
-                json(res, 200, { ok: true, ...verdict });
+                if (!target) { json(res, 404, { ok: false, error: 'BACKUP_NOT_FOUND', message: 'النسخة غير موجودة' }); return; }
+                const secret = process.env.LAMSA_BACKUP_KEY || null;
+                if (encrypted && !secret) {
+                    json(res, 503, { ok: false, error: 'BACKUP_KEY_MISSING', message: 'LAMSA_BACKUP_KEY غير مهيأ على الخدمة' });
+                    return;
+                }
+                try {
+                    const verdict = encrypted
+                        ? db.verifyEncryptedBackup(target.file, { secret })
+                        : db.verifyBackup(target.file);
+                    db.audit({ actor: user.email, action: 'backup.verify', detail: `${target.name}${encrypted ? ' • encrypted' : ''}` });
+                    json(res, 200, { ok: true, ...verdict });
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'BACKUP_VERIFY_FAILED', message: error?.message || 'تعذر التحقق من النسخة' });
+                }
                 return;
             }
 

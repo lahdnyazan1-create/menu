@@ -775,6 +775,37 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         }
     }
 
+    /** فحص نسخة مشفرة: فك مؤقت + فحص سلامة SQLite + بصمة الملف المشفر */
+    function verifyEncryptedBackup(encFile, { secret, backupDir } = {}) {
+        const targetDir = backupDir || path.join(dir, 'backups');
+        if (!encFile || !existsSync(encFile)) {
+            throw Object.assign(new Error('ملف النسخة المشفرة غير موجود'), { status: 404, code: 'BACKUP_NOT_FOUND' });
+        }
+        const sealed = readFileSync(encFile);
+        if (!isEncryptedBackup(sealed)) {
+            throw Object.assign(new Error('الملف ليس نسخة مشفرة'), { status: 400, code: 'BACKUP_NOT_ENCRYPTED' });
+        }
+        let plain;
+        try {
+            plain = decryptBackup(sealed, { secret });
+        } catch {
+            throw Object.assign(new Error('تعذر فك تشفير النسخة — تحقق من مفتاح الخدمة'), { status: 400, code: 'BACKUP_DECRYPT_FAILED' });
+        }
+        const temp = path.join(targetDir, `.verify-${crypto.randomUUID()}.db`);
+        writeFileSync(temp, plain);
+        try {
+            const verdict = verifyBackup(temp);
+            return {
+                ...verdict,
+                encrypted: true,
+                sealedChecksum: crypto.createHash('sha256').update(sealed).digest('hex'),
+                algorithm: 'AES-256-GCM'
+            };
+        } finally {
+            rmSync(temp, { force: true });
+        }
+    }
+
     function listBackups({ backupDir } = {}) {
         const targetDir = backupDir || path.join(dir, 'backups');
         if (!existsSync(targetDir)) return [];
@@ -986,6 +1017,7 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         listEncryptedBackups,
         pruneBackups,
         restoreEncrypted,
+        verifyEncryptedBackup,
         verifyBackup,
         restore,
         close,

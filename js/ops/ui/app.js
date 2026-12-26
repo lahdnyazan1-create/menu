@@ -61,6 +61,15 @@ const VIEW_FEATURE = {
     branches: 'branches'
 };
 
+// فتح الوردية التلقائي مقيّد بالفرع: وردية فرع آخر لا تمنع فتح وردية الفرع الحالي.
+function autoOpenShiftForBranch(app, branchId) {
+    const prefs = app.state.settings?.shift || {};
+    if (!prefs.autoOpen || !branchId) return;
+    const hasOpenShift = (app.state.sessions || []).some(session => session.status === 'open' && session.branchId === branchId);
+    if (hasOpenShift) return;
+    app.actions.openShift(branchId, Number(prefs.openingFloat) || 20000);
+}
+
 export function createApp(store, session = {}) {
     const context = session.context || {};
     const app = {
@@ -494,6 +503,7 @@ export function bindGlobal(app) {
             app.branchId = el.value;
             app.rerender();
             paintSidebarRefresh(app);
+            if (app.branchId !== 'all') autoOpenShiftForBranch(app, app.branchId);
         } else if (act === 'period') {
             app.period = el.value;
             app.rerender();
@@ -755,12 +765,10 @@ async function startServiceApp({ transport, tenantId, deviceKey, me, context = n
     const app = startApp(store, sessionContext);
     // الناقل ضروري لإدارة الأجهزة من داخل التطبيق (قائمة/إلغاء/تدوير)
     app.transport = transport;
-    const shiftPrefs = initialState.settings?.shift || {};
-    const hasOpenShift = (initialState.sessions || []).some(session => session.status === 'open');
-    const firstBranch = (initialState.branches || [])[0];
-    if (shiftPrefs.autoOpen && !hasOpenShift && firstBranch) {
-        app.actions.openShift(firstBranch.id, Number(shiftPrefs.openingFloat) || 20000);
-    }
+    const initialBranchId = app.branchId !== 'all'
+        ? app.branchId
+        : ((initialState.branches || [])[0]?.id || null);
+    autoOpenShiftForBranch(app, initialBranchId);
     app.deviceKey = deviceKey;
     applyBranding(sessionContext.branding || {}, { title: sessionContext.name || initialState.tenant?.name });
     if (initialState.tenant?.name) {

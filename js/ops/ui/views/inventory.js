@@ -448,6 +448,96 @@ export default {
             });
         }
 
+        function openSupplierPayment(supplierId) {
+            const supplier = state().suppliers.find(entry => entry.id === supplierId);
+            if (!supplier) return;
+            const balance = ops.supplierBalance(state(), supplierId);
+            const today = new Date().toISOString().slice(0, 10);
+            ctx.app.openModal({
+                title: `سداد للمورد — ${supplier.name}`,
+                size: 'narrow',
+                body: `<form id="supplierPayForm" class="form-grid">
+                    <label class="field"><span class="field-label">المبلغ</span><input name="amount" type="number" min="0.01" step="0.01" required value="${(balance / 100).toFixed(2)}"></label>
+                    <label class="field"><span class="field-label">التاريخ</span><input name="date" type="date" value="${today}" required></label>
+                    <label class="field"><span class="field-label">طريقة السداد</span><select name="paymentAccount">
+                        <option value="1000">نقداً — الصندوق</option>
+                        <option value="1010">بنك</option>
+                        <option value="1020">محفظة إلكترونية</option>
+                    </select></label>
+                    <label class="field"><span class="field-label">ملاحظة</span><input name="memo" placeholder="رقم شيك / حوالة"></label>
+                    <input type="hidden" name="branchId" value="${esc(ctx.branchId === 'all' ? '' : ctx.branchId)}">
+                </form>
+                <div class="notice mt-16">الرصيد الحالي: <b>${ctx.fmt(balance)}</b> • سيُنشأ قيد سداد مرتبط بالمورد ويُخصم من الذمم الدائنة.</div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save-supplier-payment">ترحيل السداد</button>`,
+                onMount(modalRoot) {
+                    const form = modalRoot.querySelector('#supplierPayForm');
+                    let paymentToken = globalThis.crypto?.randomUUID?.()
+                        || `supplier-payment-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+                    // أي تعديل بعد فشل الشبكة يغيّر الطلب فيأخذ مفتاحاً جديداً؛ إعادة الإرسال بلا تعديل تبقى idempotent.
+                    form.addEventListener('input', () => {
+                        paymentToken = globalThis.crypto?.randomUUID?.()
+                            || `supplier-payment-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+                    });
+                    bindActs(modalRoot, {
+                        'save-supplier-payment': async () => {
+                            const data = Object.fromEntries(new FormData(form).entries());
+                            const cents = Math.round((Number(data.amount) || 0) * 100);
+                            if (cents <= 0) return ctx.app.toast('أدخل مبلغاً صحيحاً', 'warn');
+                            const result = await ctx.actions.paySupplier({
+                                supplierId,
+                                amount: cents,
+                                paymentAccount: data.paymentAccount,
+                                date: data.date,
+                                memo: data.memo || `سداد مورد: ${supplier.name}`,
+                                branchId: data.branchId || null,
+                                idempotencyKey: paymentToken
+                            });
+                            if (result) ctx.app.closeModal();
+                        }
+                    });
+                }
+            });
+        }
+
+        function openSupplierLedger(supplierId) {
+            const supplier = state().suppliers.find(entry => entry.id === supplierId);
+            if (!supplier) return;
+            const payments = ops.supplierPayments(state(), supplierId);
+            const orders = (state().purchaseOrders || []).filter(po => po.supplierId === supplierId);
+            ctx.app.openModal({
+                title: `كشف حساب — ${supplier.name}`,
+                size: 'wide',
+                body: `<dl class="kv">
+                    <div><dt>الرصيد المستحق</dt><dd>${ctx.fmt(ops.supplierBalance(state(), supplierId))}</dd></div>
+                    <div><dt>أوامر الشراء</dt><dd>${num(orders.length)}</dd></div>
+                    <div><dt>عدد السدادات</dt><dd>${num(payments.length)}</dd></div>
+                </dl>
+                <h4 style="margin:16px 0 8px">أوامر الشراء</h4>
+                ${table({
+                    columns: [
+                        { label: 'الرقم', render: po => esc(po.number) },
+                        { label: 'التاريخ', render: po => formatDate(po.createdAt) },
+                        { label: 'الإجمالي', align: 'num', render: po => ctx.fmt(po.total) },
+                        { label: 'المسدد', align: 'num', render: po => ctx.fmt(po.paid || 0) },
+                        { label: 'المتبقي', align: 'num', render: po => ctx.fmt(Math.max(0, (po.total || 0) - (po.paid || 0))) }
+                    ],
+                    rows: orders,
+                    emptyText: 'لا أوامر شراء'
+                })}
+                <h4 style="margin:16px 0 8px">السدادات</h4>
+                ${table({
+                    columns: [
+                        { label: 'القيد', render: entry => esc(entry.journalId) },
+                        { label: 'التاريخ', render: entry => formatDate(entry.at) },
+                        { label: 'المبلغ', align: 'num', render: entry => ctx.fmt(entry.amount) },
+                        { label: 'البيان', render: entry => esc(entry.memo || '—') }
+                    ],
+                    rows: payments,
+                    emptyText: 'لا سدادات مسجلة'
+                })}`
+            });
+        }
+
         bindActs(root, {
             tab: el => {
                 ctx.vs.tab = el.dataset.tab;
@@ -457,6 +547,8 @@ export default {
             'quick-receive': () => openQuickReceive(),
             'new-po': openNewPO,
             'add-supplier': openAddSupplier,
+            'pay-supplier': el => openSupplierPayment(el.dataset.id),
+            'supplier-ledger': el => openSupplierLedger(el.dataset.id),
             history: el => openItemHistory(el.dataset.id),
             waste: el => openWaste(el.dataset.id),
             count: openCount,
@@ -535,7 +627,15 @@ function renderTab(ctx, { tab, items, branchId, state }) {
                     { label: 'شروط الدفع', render: s => esc(s.terms || '—') },
                     { label: 'التقييم', align: 'center', render: s => `${'★'.repeat(Math.round(s.rating || 4))}<span class="cell-sub">${(s.rating || 4).toFixed(1)}</span>` },
                     { label: 'أوامر الشراء', align: 'center', render: s => num(state.purchaseOrders.filter(p => p.supplierId === s.id).length) },
-                    { label: 'إجمالي المشتريات', align: 'num', render: s => ctx.fmt(sum(state.purchaseOrders.filter(p => p.supplierId === s.id).map(p => p.total))) }
+                    { label: 'الرصيد المستحق', align: 'num', render: s => {
+                        const balance = ops.supplierBalance(state, s.id);
+                        const payments = ops.supplierPayments(state, s.id);
+                        return `<div class="cell-main" style="${balance > 0 ? 'color:var(--danger)' : ''}">${ctx.fmt(balance)}</div><span class="cell-sub">${num(payments.length)} سداد${payments.length ? ` • آخرها ${formatDate(payments[payments.length - 1].at)}` : ''}</span>`;
+                    } },
+                    { label: 'الإجراءات', align: 'center', render: s => `<div style="display:flex;gap:4px;justify-content:center">
+                        <button class="btn sm ghost" data-act="supplier-ledger" data-id="${esc(s.id)}" title="كشف الحساب"><i class="fa-solid fa-file-lines"></i></button>
+                        <button class="btn sm primary" data-act="pay-supplier" data-id="${esc(s.id)}" title="سداد للمورد"><i class="fa-solid fa-money-bill-transfer"></i></button>
+                    </div>` }
                 ],
                 rows: state.suppliers || [],
                 emptyText: 'لا موردين'

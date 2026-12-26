@@ -404,6 +404,14 @@ function openExpenseModal(ctx) {
         footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save-expense"><i class="fa-solid fa-floppy-disk"></i> ترحيل القيد</button>`,
         onMount(modalRoot) {
             const form = modalRoot.querySelector('#expenseForm');
+            let journalToken = globalThis.crypto?.randomUUID?.()
+                || `journal-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const renewToken = () => {
+                journalToken = globalThis.crypto?.randomUUID?.()
+                    || `journal-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            };
+            form.addEventListener('input', renewToken);
+            form.addEventListener('change', renewToken);
             const kind = form.querySelector('[name=kind]');
             const amount = form.querySelector('[name=amount]');
             const vat = form.querySelector('[name=vatIncluded]');
@@ -456,7 +464,9 @@ function openExpenseModal(ctx) {
                         memo,
                         lines,
                         branchId: data.branchId || null,
-                        refType: isSupplier ? 'supplier_payment' : 'expense'
+                        refType: isSupplier ? 'supplier_payment' : 'expense',
+                        supplierId: isSupplier && supplier ? supplier.id : null,
+                        idempotencyKey: journalToken
                     });
                     if (result) ctx.app.closeModal();
                 }

@@ -180,14 +180,15 @@ export default {
                 if (backup) await loadBackups(ctx, root);
             },
             'refresh-backups': () => loadBackups(ctx, root),
-            'verify-backup': el => ctx.actions.verifyBackup(el.dataset.name),
+            'verify-backup': el => ctx.actions.verifyBackup(el.dataset.name, el.dataset.encrypted === 'true'),
             'download-backup': el => ctx.actions.downloadBackup(el.dataset.name),
             'restore-backup': el => {
                 const name = el.dataset.name;
+                const encrypted = el.dataset.encrypted === 'true';
                 const confirmed = typeof globalThis.confirm === 'function'
-                    ? globalThis.confirm(`استعادة النسخة ${name}؟ ستُنشأ نسخة أمان من الحالة الحالية أولاً.`)
+                    ? globalThis.confirm(`استعادة النسخة ${encrypted ? 'المشفرة ' : ''}${name}؟ ستُنشأ نسخة أمان من الحالة الحالية أولاً.`)
                     : false;
-                if (confirmed) ctx.actions.restoreBackup(name);
+                if (confirmed) ctx.actions.restoreBackup(name, encrypted);
             },
         });
 
@@ -272,9 +273,9 @@ function backupListMarkup(backups) {
             {
                 label: 'إجراءات',
                 render: b => `<div class="row">
-                    <button class="btn ghost" data-act="verify-backup" data-name="${esc(b.name)}"><i class="fa-solid fa-shield-halved"></i> تحقق</button>
+                    <button class="btn ghost" data-act="verify-backup" data-name="${esc(b.name)}" data-encrypted="${b.encrypted ? 'true' : 'false'}"><i class="fa-solid fa-shield-halved"></i> تحقق</button>
                     <button class="btn ghost" data-act="download-backup" data-name="${esc(b.name)}"><i class="fa-solid fa-download"></i> تنزيل</button>
-                    <button class="btn ghost" data-act="restore-backup" data-name="${esc(b.name)}"><i class="fa-solid fa-clock-rotate-left"></i> استعادة</button>
+                    <button class="btn ghost" data-act="restore-backup" data-name="${esc(b.name)}" data-encrypted="${b.encrypted ? 'true' : 'false'}"><i class="fa-solid fa-clock-rotate-left"></i> استعادة</button>
                 </div>`
             }
         ],
@@ -298,14 +299,15 @@ async function loadBackups(ctx, root) {
     if (container) {
         container.innerHTML = backupListMarkup(backups);
         bindActs(container, {
-            'verify-backup': el => ctx.actions.verifyBackup(el.dataset.name),
+            'verify-backup': el => ctx.actions.verifyBackup(el.dataset.name, el.dataset.encrypted === 'true'),
             'download-backup': el => ctx.actions.downloadBackup(el.dataset.name),
             'restore-backup': el => {
                 const name = el.dataset.name;
+                const encrypted = el.dataset.encrypted === 'true';
                 const confirmed = typeof globalThis.confirm === 'function'
-                    ? globalThis.confirm(`استعادة النسخة ${name}؟ ستُنشأ نسخة أمان من الحالة الحالية أولاً.`)
+                    ? globalThis.confirm(`استعادة النسخة ${encrypted ? 'المشفرة ' : ''}${name}؟ ستُنشأ نسخة أمان من الحالة الحالية أولاً.`)
                     : false;
-                if (confirmed) ctx.actions.restoreBackup(name);
+                if (confirmed) ctx.actions.restoreBackup(name, encrypted);
             }
         });
     }

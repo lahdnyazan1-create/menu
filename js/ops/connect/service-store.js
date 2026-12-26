@@ -402,12 +402,13 @@ export function createServiceStore({
             return transport.request('GET', `/api/v1/journals?${params.toString()}`);
         },
 
-        async addJournal({ date, memo = '', lines = [], branchId = null } = {}) {
+        async addJournal({ date, memo = '', lines = [], branchId = null, supplierId = null, idempotencyKey = null } = {}) {
             if (!transport?.request) throw new Error('ترحيل القيد يتطلب خدمة مطعم محلية');
-            const idempotencyKey = globalThis.crypto?.randomUUID?.()
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
                 || `journal-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
             const result = await transport.request('POST', '/api/v1/journals', {
-                idempotencyKey, date, memo, lines, branchId
+                idempotencyKey: token, date, memo, lines, branchId,
+                ...(supplierId ? { supplierId } : {})
             });
             await reloadState({ full: true });
             return result;
@@ -647,16 +648,17 @@ export function createServiceStore({
             return transport.downloadBackup(name);
         },
 
-        async verifyBackup(name) {
-            if (!transport?.request) throw new Error('التحقق من النسخ يتطلب خدمة مطعم محلية');
-            return transport.request('POST', '/api/backups/verify', { name });
+        async verifyBackup(name, { encrypted = false } = {}) {
+            if (!transport?.verifyBackup && !transport?.request) throw new Error('التحقق من النسخ يتطلب خدمة مطعم محلية');
+            if (transport.verifyBackup) return transport.verifyBackup(name, { encrypted });
+            return transport.request('POST', '/api/backups/verify', { name, encrypted: encrypted === true });
         },
 
-        async restoreBackup(name) {
+        async restoreBackup(name, { encrypted = false } = {}) {
             if (!transport?.restore) throw new Error('الاستعادة تتطلب خدمة مطعم محلية');
             const queued = engine.snapshot().queue.length;
             if (queued > 0) throw new Error(`توجد ${queued} عملية غير مثبتة — انتظر المزامنة قبل الاستعادة`);
-            const result = await transport.restore(name);
+            const result = await transport.restore(name, { encrypted });
             await reloadState({ full: true });
             return result;
         },

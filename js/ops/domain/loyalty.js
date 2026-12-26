@@ -28,7 +28,9 @@ export const DEFAULT_LOYALTY = {
     welcomePoints: 0,
     // مكافأة عيد الميلاد: تُمنح مرة واحدة في سنة الميلاد عند أول فاتورة
     birthdayRewardEnabled: false,
-    birthdayRewardPoints: 100
+    birthdayRewardPoints: 100,
+    // نافذة الاستحقاق بعد يوم الميلاد (0 = يوم الميلاد فقط)
+    birthdayRewardWindowDays: 7
 };
 
 export function normalizeLoyalty(settings) {
@@ -199,21 +201,42 @@ export function validateCoupon(coupon, context = {}) {
     return { valid: true, reason: null, discount, type: coupon.type, code: coupon.code };
 }
 
-/** تجميع بيانات العميل بعد فاتورة (نقاط، مستوى، إنفاق) */
-export function birthdayBonusFor(customer, { settings, at = new Date() } = {}) {
+/** نافذة عيد الميلاد الفعلية لعميل في تاريخ معين (تشمل عبور رأس السنة). */
+export function birthdayRewardWindow(customer, { settings, at = new Date() } = {}) {
     const s = normalizeLoyalty(settings);
-    if (!s.enabled || !s.birthdayRewardEnabled) return 0;
-    if (!customer?.birthday) return 0;
+    if (!s.enabled || !s.birthdayRewardEnabled) return null;
+    const birthday = String(customer?.birthday || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(birthday)) return null;
     const date = toDate(at);
-    if (!date) return 0;
-    const birthday = String(customer.birthday).slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(birthday)) return 0;
+    if (!date) return null;
     const [, month, day] = birthday.split('-').map(Number);
-    if (date.getMonth() + 1 !== month || date.getDate() !== day) return 0;
-    if (Number(customer.lastBirthdayRewardYear) === date.getFullYear()) return 0;
-    return Math.max(0, Math.round(Number(s.birthdayRewardPoints) || 0));
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const windowDays = Math.max(0, Math.min(60, Math.round(Number(s.birthdayRewardWindowDays) || 0)));
+    // نفحص سنة التاريخ وسنة الميلاد السابقة لالتقاط النافذة العابرة لرأس السنة.
+    for (const year of [date.getFullYear(), date.getFullYear() - 1]) {
+        const start = new Date(year, month - 1, day, 0, 0, 0, 0);
+        // تواريخ غير موجودة (29 فبراير في سنة غير كبيسة) تُرفض تلقائياً
+        if (start.getMonth() !== month - 1 || start.getDate() !== day) continue;
+        const end = new Date(year, month - 1, day + windowDays, 23, 59, 59, 999);
+        if (date >= start && date <= end) return { year, start, end, points: Math.max(0, Math.round(Number(s.birthdayRewardPoints) || 0)) };
+    }
+    return null;
 }
 
+/** مكافأة عيد الميلاد المستحقة (أو null) — تُمنح مرة واحدة لكل سنة ميلاد. */
+export function birthdayRewardFor(customer, { settings, at = new Date() } = {}) {
+    const window = birthdayRewardWindow(customer, { settings, at });
+    if (!window) return null;
+    if (Number(customer?.lastBirthdayRewardYear) === window.year) return null;
+    if (window.points <= 0) return null;
+    return { ...window, granted: true };
+}
+
+export function birthdayBonusFor(customer, options = {}) {
+    return birthdayRewardFor(customer, options)?.points || 0;
+}
+
+/** تجميع بيانات العميل بعد فاتورة (نقاط، مستوى، إنفاق) */
 export function applyPurchaseToCustomer(customer, { sale, settings }) {
     const c = {
         points: 0,
@@ -231,8 +254,10 @@ export function applyPurchaseToCustomer(customer, { sale, settings }) {
         at: sale.createdAt
     });
     const redeemed = Number(sale.loyaltyRedeemedPoints) || 0;
-    const birthdayBonus = birthdayBonusFor(c, { settings: s, at: sale.createdAt || new Date() });
-    const bonusYear = birthdayBonus > 0 ? new Date(sale.createdAt || Date.now()).getFullYear() : c.lastBirthdayRewardYear;
+    const birthdayReward = birthdayRewardFor(c, { settings: s, at: sale.createdAt || new Date() });
+    const birthdayBonus = birthdayReward?.points || 0;
+    // سنة الاستحقاق هي سنة عيد الميلاد نفسها، وليس سنة الفاتورة (نافذة رأس السنة).
+    const bonusYear = birthdayReward ? birthdayReward.year : c.lastBirthdayRewardYear;
 
     const nextSpend = c.totalSpend + (sale.total || 0);
     const next = {
