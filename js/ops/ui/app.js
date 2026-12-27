@@ -9,7 +9,8 @@ import { createSyncEngine, createMemorySyncStorage } from '../../platform/sync.j
 import { createIndexedDbSyncStorage } from '../connect/local-transport.js';
 import * as ops from '../domain/operations.js';
 import { money, num, esc } from './components.js';
-import { bindActs } from './dom.js';
+import { bindActs, downloadCsv } from './dom.js';
+import { operationalAlerts } from '../domain/alerts.js';
 import { periodRange, startOfDay, endOfDay, formatDate } from '../core/dates.js';
 import { subscriptionState } from '../domain/subscription.js';
 
@@ -165,6 +166,7 @@ export function createApp(store, session = {}) {
     store.subscribe(() => {
         app.state = store.getState();
         app.rerender();
+        updateTopbarIndicators(app);
     });
 
     return app;
@@ -232,6 +234,7 @@ function paintTopbar(app) {
         ['lastMonth', 'الشهر الماضي'], ['thisYear', 'هذا العام'], ['custom', 'فترة مخصصة']
     ];
     const todayKey = new Date().toISOString().slice(0, 10);
+    const alerts = alertsFor(app);
     const customFrom = app.customFrom || todayKey;
     const customTo = app.customTo || todayKey;
 
@@ -253,6 +256,11 @@ function paintTopbar(app) {
                 <input type="date" data-act-change="custom-to" value="${esc(customTo)}" aria-label="إلى تاريخ">
             </span>` : ''}
             <span class="mode-pill"><i class="fa-solid fa-circle"></i>${app.store.mode === 'cloud' ? 'سحابي' : app.store.mode === 'service' ? 'محلي متصل' : 'محلي'}</span>
+            ${syncPillHtml(app)}
+            <button class="icon-btn" data-act="alerts" title="مركز التنبيهات" aria-label="مركز التنبيهات" style="position:relative">
+                <i class="fa-solid fa-bell"></i>
+                <span id="alerts-badge" class="nav-badge" style="position:absolute;top:-5px;inset-inline-end:-5px;display:${alerts.length ? 'inline-flex' : 'none'};align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 4px">${alerts.length > 99 ? '99+' : alerts.length}</span>
+            </button>
             <button class="icon-btn" data-act="theme" title="الوضع الليلي"><i class="fa-solid fa-${app.theme === 'dark' ? 'sun' : 'moon'}"></i></button>
             <button class="icon-btn" data-act="help" title="دليل الاستخدام"><i class="fa-solid fa-circle-question"></i></button>
             <button class="user-chip" data-act="account-menu" title="حسابي وخيارات الدخول">
@@ -264,6 +272,102 @@ function paintTopbar(app) {
     </header>`;
 }
 
+function alertsFor(app) {
+    const state = app.store.getState();
+    return operationalAlerts(state, {
+        branchId: app.branchId,
+        now: new Date(),
+        sync: app.syncStatus || null,
+        license: state.subscription?.planId ? subscriptionState(state.subscription, new Date()) : null,
+        maxItems: 12
+    });
+}
+
+function syncPillHtml(app) {
+    if (app.store.mode !== 'service') return '';
+    const sync = app.syncStatus || {};
+    const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+    const queue = Array.isArray(sync.queue) ? sync.queue.length : 0;
+    let text = 'جاهز للمزامنة';
+    let tone = 'ok';
+    if (sync.status === 'syncing') { text = 'جارٍ المزامنة…'; tone = 'info'; }
+    else if (sync.status === 'error' || sync.status === 'conflict') { text = 'مزامنة متعثرة'; tone = 'danger'; }
+    else if (!online || sync.status === 'offline') { text = `غير متصل${queue ? ` • ${queue} معلّقة` : ''}`; tone = 'warn'; }
+    else if (queue) { text = `${queue} بانتظار المزامنة`; tone = 'warn'; }
+    else if (sync.lastSyncAt) { text = `آخر مزامنة ${formatTime(sync.lastSyncAt)}`; }
+    return `<button class="mode-pill" id="sync-pill" data-act="sync-now" title="اضغط للمزامنة الآن" style="border:0;cursor:pointer;color:var(--${tone === 'ok' ? 'ok' : tone === 'danger' ? 'danger' : tone === 'warn' ? 'warn' : 'info'})">
+        <i class="fa-solid fa-${online ? 'cloud' : 'cloud-slash'}"></i>${esc(text)}
+    </button>`;
+}
+
+function updateTopbarIndicators(app) {
+    const pill = document.getElementById('sync-pill');
+    if (pill && app.store.mode === 'service') {
+        const wrapper = document.createElement('div');
+        wrapper.innerHTML = syncPillHtml(app);
+        const next = wrapper.firstElementChild;
+        if (next) pill.replaceWith(next);
+    }
+    const badge = document.getElementById('alerts-badge');
+    if (badge) {
+        const count = alertsFor(app).length;
+        badge.textContent = count > 99 ? '99+' : String(count);
+        badge.style.display = count ? 'inline-flex' : 'none';
+    }
+}
+
+function navigateAlert(app, alert) {
+    app.closeModal();
+    if (alert.action === 'sync-now' && typeof app.syncNow === 'function') {
+        app.syncNow();
+        return;
+    }
+    if (alert.viewState) {
+        app.viewState[alert.route] = { ...(app.viewState[alert.route] || {}), ...alert.viewState };
+    }
+    app.route = alert.route;
+    location.hash = `#/${alert.route}`;
+    paintShell(app);
+}
+
+function openAlertsModal(app) {
+    const alerts = alertsFor(app);
+    const severityLabel = { danger: 'حرج', warning: 'تحذير', info: 'معلومة' };
+    const badgeTone = { danger: 'danger', warning: 'warn', info: 'info' };
+    app.openModal({
+        title: 'مركز التنبيهات',
+        size: 'wide',
+        body: alerts.length ? `<div class="stack">
+            <div class="banner info"><i class="fa-solid fa-circle-info"></i><div class="banner-text">
+                <b>${alerts.length} تنبيه تشغيلي</b><p>مصادرها نفس بيانات المخزون والذمم والورديات والمزامنة والاشتراك — لا إشعارات وهمية.</p>
+            </div></div>
+            ${alerts.map(alert => `<div class="insight ${alert.severity}">
+                <div class="insight-icon"><i class="fa-solid fa-${alert.icon || 'bell'}"></i></div>
+                <div style="flex:1">
+                    <b>${esc(alert.title)}</b>
+                    <p>${esc(alert.detail || '')}</p>
+                    <span class="badge ${badgeTone[alert.severity] || 'default'}" style="margin-top:5px">${severityLabel[alert.severity] || ''}${alert.count ? ` • ${num(alert.count)}` : ''}</span>
+                </div>
+                <button class="btn sm ghost" data-act="alert-open" data-id="${esc(alert.id)}">${alert.action === 'sync-now' ? 'زامن الآن' : 'فتح'}</button>
+            </div>`).join('')}
+        </div>` : `<div class="empty-inline" style="padding:26px"><i class="fa-regular fa-circle-check" style="font-size:1.6rem;color:var(--ok)"></i><span>لا تنبيهات حالياً — المخزون والذمم والمزامنة والورديات بحالة جيدة.</span></div>`,
+        footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button>
+                 <button class="btn primary" data-act="refresh-alerts"><i class="fa-solid fa-rotate"></i> تحديث</button>`,
+        onMount(modalRoot) {
+            bindActs(modalRoot, {
+                'alert-open': el => {
+                    const alert = alerts.find(entry => entry.id === el.dataset.id);
+                    if (alert) navigateAlert(app, alert);
+                },
+                'refresh-alerts': () => {
+                    app.closeModal();
+                    openAlertsModal(app);
+                }
+            });
+        }
+    });
+}
+
 const ROLE_LABELS = {
     owner: 'مالك', manager: 'مدير', accountant: 'محاسب', cashier: 'كاشير',
     inventory: 'أمين مخزن', kitchen: 'مطبخ', driver: 'سائق', waiter: 'نادل',
@@ -272,6 +376,7 @@ const ROLE_LABELS = {
 
 function openAccountMenu(app) {
     const state = app.store.getState();
+    const settings = ops.settingsOf(state);
     const branch = app.branchId === 'all'
         ? 'كل الفروع'
         : ((state.branches || []).find(b => b.id === app.branchId)?.name || '—');
@@ -279,6 +384,42 @@ function openAccountMenu(app) {
     const permissions = Array.isArray(app.permissions) ? app.permissions.length : 0;
     const canChangePassword = Boolean(app.transport?.request);
     const isDesktop = app.context?.edition === 'desktop';
+    const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+    const sync = app.syncStatus || {};
+    const queue = Array.isArray(sync.queue) ? sync.queue.length : 0;
+    const syncLabel = sync.status === 'syncing' ? 'جارٍ المزامنة'
+        : sync.status === 'error' || sync.status === 'conflict' ? 'متعثرة — راجع السجل'
+        : !online || sync.status === 'offline' ? 'غير متصل — العمل محلي'
+        : queue ? `${queue} عملية معلّقة` : 'متزامنة';
+    const lastSync = sync.lastSyncAt ? formatTime(sync.lastSyncAt) : (app.store.mode === 'service' ? 'لم تُكمل بعد' : 'لا مزامنة في هذا الوضع');
+    const license = state.subscription?.planId ? subscriptionState(state.subscription, new Date()) : null;
+    const branchSales = [...(state.sales || [])]
+        .filter(sale => app.branchId === 'all' || sale.branchId === app.branchId)
+        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    const recent = branchSales.slice(0, 5);
+    const period = app.ctxFor('sales').period;
+    const periodSales = branchSales.filter(sale => {
+        const at = new Date(sale.createdAt);
+        return at >= period.from && at <= period.to;
+    });
+
+    const exportPeriod = () => {
+        if (!app.can('reports.export')) return app.toast('لا تملك صلاحية تصدير التقارير', 'danger');
+        const rows = [['رقم الفاتورة', 'التاريخ', 'العميل', 'الفرع', 'الإجمالي', 'المدفوع', 'المتبقي', 'الحالة']];
+        for (const sale of periodSales) {
+            const saleBranch = (state.branches || []).find(entry => entry.id === sale.branchId);
+            rows.push([
+                sale.number, sale.createdAt, sale.customerName || 'عميل نقدي',
+                saleBranch?.name || sale.branchId || '', (Number(sale.total) / 100).toFixed(2),
+                (Number(sale.paid) / 100).toFixed(2), (Number(sale.due) / 100).toFixed(2),
+                sale.status
+            ]);
+        }
+        if (rows.length === 1) return app.toast('لا فواتير في الفترة المحددة', 'info');
+        downloadCsv(`lamsa-sales-${new Date().toISOString().slice(0, 10)}.csv`, rows);
+        app.toast(`تم تصدير ${periodSales.length} فاتورة (${period.label})`, 'ok');
+    };
+
     const modal = app.openModal({
         title: 'حسابي',
         size: 'narrow',
@@ -294,9 +435,27 @@ function openAccountMenu(app) {
             <dl class="kv">
                 <div><dt>الفرع الحالي</dt><dd>${esc(branch)}</dd></div>
                 <div><dt>وضع التشغيل</dt><dd>${app.store.mode === 'service' ? 'محلي متصل' : app.store.mode === 'cloud' ? 'سحابي' : 'محلي'}</dd></div>
+                <div><dt>الاتصال</dt><dd>${online ? 'متصل بالشبكة' : 'غير متصل — العمليات تُحفظ محلياً'}</dd></div>
+                <div><dt>حالة المزامنة</dt><dd>${esc(syncLabel)}</dd></div>
+                <div><dt>آخر مزامنة</dt><dd>${esc(lastSync)}</dd></div>
+                ${license ? `<div><dt>الترخيص</dt><dd>${esc(license.plan?.name || '')} • ${esc(license.label || '')}</dd></div>` : ''}
                 <div><dt>الصلاحيات</dt><dd>${permissions ? `${permissions} صلاحية` : 'كل الصلاحيات'}</dd></div>
                 <div><dt>الجلسة</dt><dd>${app.writable === false ? 'قراءة فقط — الترخيص غير فعّال' : 'نشطة'}</dd></div>
             </dl>
+            <div class="row between" style="margin:14px 0 8px">
+                <b style="font-size:0.82rem">أحدث الفواتير</b>
+                <span class="notice">${period.label} • ${num(periodSales.length)} فاتورة</span>
+            </div>
+            ${recent.length ? `<div class="stack" style="gap:6px">
+                ${recent.map(sale => `<button class="btn ghost" data-act="account-open-sales" style="justify-content:space-between;width:100%;padding:7px 9px">
+                    <span>${esc(sale.number)} <span class="muted small">• ${esc(sale.customerName || 'عميل نقدي')}</span></span>
+                    <b class="mono">${money(sale.total, settings.currency)}</b>
+                </button>`).join('')}
+            </div>` : '<div class="notice">لا فواتير بعد.</div>'}
+            <div class="row" style="gap:8px;margin-top:12px">
+                <button class="btn sm ghost" data-act="account-alerts"><i class="fa-solid fa-bell"></i> مركز التنبيهات</button>
+                <button class="btn sm ghost" data-act="account-export-sales"><i class="fa-solid fa-file-csv"></i> تصدير فواتير الفترة</button>
+            </div>
             ${isDesktop ? '<div class="notice">نسخة سطح المكتب تفتح الجلسة تلقائياً على هذا الجهاز؛ استخدم قفل الجهاز أو حساب نظام التشغيل لإنهاء الجلسة.</div>' : ''}
         </div>`,
         footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button>
@@ -306,7 +465,10 @@ function openAccountMenu(app) {
         onMount(modalRoot) {
             bindActs(modalRoot, {
                 'account-settings': () => { app.closeModal(); app.route = 'settings'; location.hash = '#/settings'; paintShell(app); },
-                'account-password': () => openChangePassword(app)
+                'account-password': () => openChangePassword(app),
+                'account-alerts': () => openAlertsModal(app),
+                'account-export-sales': () => exportPeriod(),
+                'account-open-sales': () => { app.closeModal(); app.route = 'sales'; location.hash = '#/sales'; paintShell(app); }
             });
         }
     });
@@ -462,6 +624,14 @@ export function bindGlobal(app) {
         } else if (act === 'account-menu') {
             event.preventDefault();
             openAccountMenu(app);
+        } else if (act === 'alerts') {
+            event.preventDefault();
+            openAlertsModal(app);
+        } else if (act === 'sync-now') {
+            event.preventDefault();
+            if (typeof app.syncNow !== 'function') return app.toast('المزامنة غير متاحة في هذا الوضع', 'info');
+            app.toast('جارٍ المزامنة…', 'info');
+            app.syncNow();
         } else if (act === 'logout') {
             event.preventDefault();
             session.removeItem('lamsa-ops-token');
@@ -765,32 +935,43 @@ async function startServiceApp({ transport, tenantId, deviceKey, me, context = n
     const app = startApp(store, sessionContext);
     // الناقل ضروري لإدارة الأجهزة من داخل التطبيق (قائمة/إلغاء/تدوير)
     app.transport = transport;
+    app.syncEngine = engine;
+    app.syncStatus = engine.snapshot();
+    window.addEventListener('lamsa-sync-status', event => {
+        app.syncStatus = event.detail || app.syncStatus;
+        updateTopbarIndicators(app);
+    });
+    window.addEventListener('offline', () => updateTopbarIndicators(app));
     const initialBranchId = app.branchId !== 'all'
         ? app.branchId
         : ((initialState.branches || [])[0]?.id || null);
     autoOpenShiftForBranch(app, initialBranchId);
     app.deviceKey = deviceKey;
     applyBranding(sessionContext.branding || {}, { title: sessionContext.name || initialState.tenant?.name });
-    if (initialState.tenant?.name) {
-        app.context.name = initialState.tenant.name;
-        paintShell(app);
-    }
+    if (initialState.tenant?.name) app.context.name = initialState.tenant.name;
+    paintShell(app);
 
     const sync = async () => {
         try {
             const result = await store.syncNow();
+            app.syncStatus = engine.snapshot();
+            updateTopbarIndicators(app);
             if (store.conflicts().length) {
                 app.toast(`تعارض بيانات: ${store.conflicts().length} عملية تحتاج مراجعة`, 'warn');
             }
             if (result && result.ok === false) {
                 app.toast('تعذّر الوصول للخدمة — العمليات محفوظة في طابور آمن', 'warn');
+            } else if (result && result.pushed > 0) {
+                app.toast(`تمت مزامنة ${result.pushed} عملية`, 'ok');
             }
         } catch (err) {
             console.warn('[ops] sync', err?.message);
+            app.toast('تعذّرت المزامنة — العمليات محفوظة محلياً', 'warn');
         }
     };
+    app.syncNow = () => sync();
     setInterval(sync, 20000);
-    window.addEventListener('online', sync);
+    window.addEventListener('online', () => { updateTopbarIndicators(app); sync(); });
     window.addEventListener('beforeunload', () => { store.flush().catch(() => {}); });
     return app;
 }

@@ -3,6 +3,7 @@
 // ============================================================
 import { kpiCard, panel, table, badge, button, esc, num, tabs } from '../components.js';
 import { bindActs, downloadCsv } from '../dom.js';
+import { openCollect } from '../collect.js';
 import { receiptHtml } from '../receipt.js';
 import { formatDate, formatTime } from '../../core/dates.js';
 import { sum } from '../../core/money.js';
@@ -212,51 +213,3 @@ export default {
     }
 };
 
-function openCollect(ctx, sale) {
-    const due = Math.max(0, Math.round(Number(sale.due) || 0));
-    if (due <= 0) return ctx.app.toast('لا يوجد مبلغ مستحق على هذه الفاتورة', 'info');
-    const today = new Date().toISOString().slice(0, 10);
-    ctx.app.openModal({
-        title: `تحصيل ${sale.number}`,
-        size: 'narrow',
-        body: `<form id="collectForm" class="form-grid">
-            <label class="field"><span class="field-label">المبلغ المحصّل</span>
-                <input name="amount" type="number" min="0.01" step="0.01" max="${(due / 100).toFixed(2)}" value="${(due / 100).toFixed(2)}" required></label>
-            <label class="field"><span class="field-label">وسيلة التحصيل</span>
-                <select name="paymentAccount">
-                    <option value="1000">نقداً — الصندوق</option>
-                    <option value="1010">بنك</option>
-                    <option value="1020">محفظة إلكترونية</option>
-                </select></label>
-            <label class="field"><span class="field-label">التاريخ</span><input name="date" type="date" value="${today}" required></label>
-            <label class="field"><span class="field-label">ملاحظة</span><input name="memo" placeholder="رقم حوالة / ملاحظة"></label>
-        </form>
-        <div class="notice mt-16">المتبقي على الفاتورة: <b>${ctx.fmt(due)}</b> • سيُنشأ قيد مدين للصندوق/البنك ودائن لذمم العملاء.</div>`,
-        footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="confirm-collect">تأكيد التحصيل</button>`,
-        onMount(modalRoot) {
-            const form = modalRoot.querySelector('#collectForm');
-            let token = globalThis.crypto?.randomUUID?.()
-                || `receivable-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-            form.addEventListener('input', () => {
-                token = globalThis.crypto?.randomUUID?.()
-                    || `receivable-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-            });
-            bindActs(modalRoot, {
-                'confirm-collect': async () => {
-                    const data = Object.fromEntries(new FormData(form).entries());
-                    const amount = Math.round((Number(data.amount) || 0) * 100);
-                    if (amount <= 0) return ctx.app.toast('أدخل مبلغاً صحيحاً', 'warn');
-                    if (amount > due) return ctx.app.toast('المبلغ يتجاوز المتبقي على الفاتورة', 'warn');
-                    const result = await ctx.actions.collectReceivable(sale.id, {
-                        amount,
-                        paymentAccount: data.paymentAccount,
-                        date: data.date,
-                        memo: data.memo || `تحصيل فاتورة ${sale.number}`,
-                        idempotencyKey: token
-                    });
-                    if (result) ctx.app.closeModal();
-                }
-            });
-        }
-    });
-}

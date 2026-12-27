@@ -98,6 +98,9 @@ export default {
                 : `<span class="badge warn">لا وردية مفتوحة${ctx.settings.shift?.requireOpen !== false ? ' — يجب فتح وردية قبل البيع' : ' — الفواتير ستُسجّل بدون وردية'}</span>`}
             ${session ? '<button class="btn sm ghost" data-act="shift-report"><i class="fa-solid fa-print"></i> تقرير الوردية</button>' : ''}
         </div>
+        ${ctx.vs.creditIntent ? `<div class="banner warn" style="margin-bottom:10px"><i class="fa-solid fa-file-invoice-dollar"></i><div class="banner-text">
+            <b>وضع البيع الآجل مفعّل</b><p>أضف الأصناف ثم اضغط الدفع — طريقة الدفع «آجل» مختارة مسبقاً وستُضاف الفاتورة إلى ذمم العميل.</p>
+        </div></div>` : ''}
 
         <div class="pos-layout">
             <div class="pos-menu">
@@ -143,6 +146,18 @@ export default {
     mount(ctx, root) {
         const state = () => ctx.app.store.getState();
         const branchId = () => ctx.branchId === 'all' ? (state().branches?.[0]?.id || 'main') : ctx.branchId;
+        const cart = ensureCart(ctx);
+        if (ctx.vs.pendingCustomer) {
+            const pending = ctx.vs.pendingCustomer;
+            cart.customerId = pending.id || null;
+            cart.customerName = pending.name || cart.customerName;
+            cart.customerPhone = pending.phone || cart.customerPhone;
+            delete ctx.vs.pendingCustomer;
+            root.querySelector('#posCart') && repaintCart();
+        }
+        if (ctx.vs.creditIntent) {
+            ctx.app.toast('وضع البيع الآجل: طريقة «آجل» مختارة عند الدفع', 'info');
+        }
 
         function repaintCart() {
             const { totals, warnings } = pricingFor(ctx, branchId());
@@ -385,7 +400,7 @@ function openPayment(ctx, branchId, repaintCart) {
         { id: 'wallet', label: 'محفظة', icon: 'mobile-screen' },
         { id: 'credit', label: 'آجل', icon: 'file-invoice' }
     ];
-    let selected = 'cash';
+    let selected = ctx.vs.creditIntent ? 'credit' : 'cash';
     let split = false;
 
     const body = () => `
@@ -480,13 +495,14 @@ function openPayment(ctx, branchId, repaintCart) {
                         payments,
                         notes: note,
                         sessionId: (ctx.state.sessions || []).find(s => s.status === 'open' && s.branchId === branchId)?.id || null,
-                        allowCredit: selected === 'credit'
+                        allowCredit: selected === 'credit' || ctx.vs.creditIntent === true
                     });
                     if (!result?.sale) return;
 
                     // تفريغ السلة مع الاحتفاظ بالقناة
                     const keep = { channel: cart.channel, deliveryZone: cart.deliveryZone, distanceKm: cart.distanceKm };
                     ctx.vs.cart = { ...defaultCart(ctx.state), ...keep };
+                    ctx.vs.creditIntent = false;
                     ctx.app.closeModal();
                     ctx.app.rerender();
                     openReceipt(ctx, result.sale, totals, payments);
