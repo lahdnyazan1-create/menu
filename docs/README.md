@@ -25,6 +25,14 @@
 | 19 | [CLOUD_PLATFORM](CLOUD_PLATFORM.md) | المنصة السحابية |
 | 20 | [SAAS_PLATFORM](SAAS_PLATFORM.md) | المطاعم والفروع والمستخدمون والاشتراكات والفوترة والقوالب والمنيو والإضافات والإشعارات |
 
+## مستندات جولة التحسين المالي (2026-12-21)
+
+- [PRODUCT_IMPROVEMENT_LOG](PRODUCT_IMPROVEMENT_LOG.md) — سجل التغييرات.
+- [ENGINEERING_DECISIONS](ENGINEERING_DECISIONS.md) — قرارات التصميم.
+- [FINANCIAL_VERIFICATION_MATRIX](FINANCIAL_VERIFICATION_MATRIX.md) — مصفوفة سيناريوهات مالية (مراجعة كود لا اختبار).
+- [PRODUCT_ROADMAP](PRODUCT_ROADMAP.md) — أولويات المراحل التالية.
+- [REMAINING_WORK](REMAINING_WORK.md) — المتبقي والموافقات.
+
 ## مستندات القبول
 
 - [V3_ACCEPTANCE_CHECKLIST](V3_ACCEPTANCE_CHECKLIST.md)

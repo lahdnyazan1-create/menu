@@ -4,7 +4,6 @@
 import * as ops from '../../domain/operations.js';
 import { kpiCard, panel, table, svgLine, svgBars, svgDonut, legend, badge, button, num, esc, emptyState } from '../components.js';
 import { dailySeries, buildInsights } from '../../domain/forecast.js';
-import { shiftTotals } from '../../domain/sales.js';
 import { diffDays, formatTime, formatDate } from '../../core/dates.js';
 import { bindActs } from '../dom.js';
 
@@ -47,20 +46,36 @@ export default {
         const branchPerf = ops.branchPerformance(state, { from: period.from, to: period.to }).slice(0, 4);
 
         const lowStock = (state.items || []).map(item => {
-            const level = (state.levels || []).find(l => l.itemId === item.id && (scope ? l.branchId === scope : true));
-            return { item, level };
-        }).filter(r => r.level && r.item.reorderPoint && r.level.qty <= r.item.reorderPoint)
+            const levels = (state.levels || []).filter(l => l.itemId === item.id && (scope ? l.branchId === scope : true));
+            const qty = levels.reduce((total, l) => total + (Number(l.qty) || 0), 0);
+            return { item, level: { ...(levels[0] || {}), qty }, hasLevel: levels.length > 0 };
+        }).filter(r => r.hasLevel && r.item.reorderPoint && r.level.qty <= r.item.reorderPoint)
             .sort((a, b) => (a.level.qty / Math.max(1, a.item.reorderPoint)) - (b.level.qty / Math.max(1, b.item.reorderPoint)))
             .slice(0, 5);
 
         const openDeliveries = (state.deliveries || []).filter(d => ['pending', 'assigned', 'picked_up', 'on_the_way'].includes(d.status));
+        const supplierDues = (state.suppliers || [])
+            .map(supplier => ({ supplier, balance: ops.supplierBalance(state, supplier.id) }))
+            .filter(entry => entry.balance > 0)
+            .sort((a, b) => b.balance - a.balance);
+        const totalSupplierDues = supplierDues.reduce((total, entry) => total + entry.balance, 0);
+        const customerDueSales = (state.sales || []).filter(s => s.status !== 'void' && s.due > 0 && (!scope || s.branchId === scope));
+        const totalCustomerDues = customerDueSales.reduce((total, sale) => total + (Number(sale.due) || 0), 0);
+        const nowMs = Date.now();
+        const overdueCustomerDues = customerDueSales
+            .filter(sale => (nowMs - new Date(sale.createdAt || nowMs).getTime()) / 86400000 > 30)
+            .reduce((total, sale) => total + (Number(sale.due) || 0), 0);
+        const oldestCustomerDueDays = customerDueSales.reduce((days, sale) => {
+            const age = Math.floor((nowMs - new Date(sale.createdAt || nowMs).getTime()) / 86400000);
+            return Math.max(days, Number.isFinite(age) ? age : 0);
+        }, 0);
         const recentSales = [...(state.sales || [])].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 6);
         const insights = buildInsights({ ...state, sales: state.sales.filter(s => scope ? s.branchId === scope : true) }, { now: new Date() }).slice(0, 3);
 
         const isLocal = ['local', 'desktop'].includes(ctx.app?.context?.edition);
         const needsMenu = isLocal && !(state.products || []).length;
         const openSession = (state.sessions || []).find(s => s.status === 'open' && (!scope || s.branchId === scope));
-        const sessionTotals = openSession ? shiftTotals((state.sales || []).filter(s => s.sessionId === openSession.id), { openingFloat: openSession.openingFloat }) : null;
+        const sessionTotals = openSession ? ops.shiftSummary(state, openSession, { useStored: false }) : null;
 
         ctx.vs.pageActions = [
             button({ label: 'بيع جديد', act: 'goto-pos', tone: 'primary', icon: 'cash-register' }),
@@ -127,8 +142,8 @@ export default {
                 <button class="quick-action" data-act="quick-po"><i class="fa-solid fa-file-invoice"></i><b>أمر شراء</b><small>فتح صفحة المشتريات</small></button>
                 <button class="quick-action" data-act="quick-stock"><i class="fa-solid fa-truck-ramp-box"></i><b>استلام مخزون</b><small>توريد أو استلام مباشر</small></button>
                 ${recentSales[0] ? `<button class="quick-action" data-act="quick-repeat"><i class="fa-solid fa-rotate-right"></i><b>تكرار آخر فاتورة</b><small>${esc(recentSales[0].number || '')} • ${ctx.fmt(recentSales[0].total || 0)}</small></button>` : ''}
-                <button class="quick-action muted" data-act="quick-debt" disabled><i class="fa-solid fa-hand-holding-dollar"></i><b>تسديد دين</b><small>قريباً — مرتبط بالعملاء</small></button>
-                <button class="quick-action muted" data-act="quick-table" disabled><i class="fa-solid fa-chair"></i><b>حجز طاولة</b><small>قريباً — الطاولات والحجوزات</small></button>
+                <button class="quick-action" data-act="quick-suppliers"><i class="fa-solid fa-hand-holding-dollar"></i><b>مستحقات الموردين</b><small>${totalSupplierDues > 0 ? `${ctx.fmt(totalSupplierDues)} • ${num(supplierDues.length)} مورد` : 'لا مستحقات حالياً'}</small></button>
+                <button class="quick-action" data-act="quick-receivables"><i class="fa-solid fa-clock"></i><b>ذمم العملاء</b><small>${totalCustomerDues > 0 ? `${ctx.fmt(totalCustomerDues)} • ${num(customerDueSales.length)} فاتورة${overdueCustomerDues ? ` • متأخر ${ctx.fmt(overdueCustomerDues)}` : ''}${oldestCustomerDueDays > 30 ? ` • أقدم ${num(oldestCustomerDueDays)} يوم` : ''}` : 'لا مبالغ آجلة'}</small></button>
             </div>`
         })}
 
@@ -178,14 +193,17 @@ export default {
                     : emptyState('code-branch', 'لا فروع', '')
             })}
             ${panel({
-                title: 'تنبيهات المخزون',
-                subtitle: 'مواد تحت حد إعادة الطلب',
+                title: 'المخزون والمستحقات',
+                subtitle: 'مواد تحت حد الطلب ومستحقات موردين تحتاج متابعة',
                 actions: button({ label: 'المخزون', act: 'goto-inventory', tone: 'ghost', size: 'sm' }),
-                body: lowStock.length ? lowStock.map(({ item, level }) => `
+                body: `${supplierDues.length ? `<div class="seg-metric" style="margin-bottom:10px">
+                        <div><b>مستحقات الموردين</b><br><span>${num(supplierDues.length)} مورد • أعلاها ${esc(supplierDues[0].supplier.name)}</span></div>
+                        <button class="btn sm warn" data-act="quick-suppliers">كشف</button>
+                    </div>` : ''}${lowStock.length ? lowStock.map(({ item, level }) => `
                     <div class="seg-metric">
                         <div><b>${esc(item.name)}</b><br><span>${esc(level.branchId === undefined ? '' : '')}المتوفر ${num(level.qty)} ${esc(item.unit === 'piece' ? 'حبة' : item.unit)} • حد الطلب ${num(item.reorderPoint)}</span></div>
                         ${badge(level.qty <= 0 ? 'نفد' : 'منخفض', level.qty <= 0 ? 'danger' : 'warn')}
-                    </div>`).join('') : emptyState('circle-check', 'كل المواد بحالة جيدة', '')
+                    </div>`).join('') : emptyState('circle-check', 'كل المواد بحالة جيدة', '')}`
             })}
         </div>
 
@@ -224,13 +242,30 @@ export default {
             'goto-settings': () => { location.hash = '#/settings'; },
             'goto-pos': () => { location.hash = '#/pos'; },
             'goto-sales': () => { location.hash = '#/sales'; },
-            'goto-inventory': () => { location.hash = '#/inventory'; },
+            'goto-inventory': () => {
+                ctx.app.viewState.inventory = { ...(ctx.app.viewState.inventory || {}), tab: 'items' };
+                location.hash = '#/inventory';
+            },
             'goto-branches': () => { location.hash = '#/branches'; },
             'goto-ai': () => { location.hash = '#/ai'; },
             'quick-pos': () => { location.hash = '#/pos'; },
             'quick-poll': () => { location.hash = '#/pos'; },
-            'quick-po': () => { location.hash = '#/inventory'; },
-            'quick-stock': () => { location.hash = '#/inventory'; },
+            'quick-po': () => {
+                ctx.app.viewState.inventory = { ...(ctx.app.viewState.inventory || {}), tab: 'po' };
+                location.hash = '#/inventory';
+            },
+            'quick-stock': () => {
+                ctx.app.viewState.inventory = { ...(ctx.app.viewState.inventory || {}), tab: 'items' };
+                location.hash = '#/inventory';
+            },
+            'quick-suppliers': () => {
+                ctx.app.viewState.inventory = { ...(ctx.app.viewState.inventory || {}), tab: 'suppliers' };
+                location.hash = '#/inventory';
+            },
+            'quick-receivables': () => {
+                ctx.app.viewState.sales = { ...(ctx.app.viewState.sales || {}), tab: 'open' };
+                location.hash = '#/sales';
+            },
             'quick-expense': () => openExpenseModal(ctx),
             'quick-customer': () => openCustomerModal(ctx),
             'quick-report': () => openDailyReport(ctx),
@@ -282,7 +317,8 @@ export default {
                 const state = ctx.state;
                 const session = (state.sessions || []).find(s => s.status === 'open' && (ctx.branchId === 'all' || s.branchId === ctx.branchId));
                 if (!session) return;
-                const totals = shiftTotals(state.sales.filter(s => s.sessionId === session.id), { openingFloat: session.openingFloat });
+                const totals = ops.shiftSummary(state, session, { useStored: false });
+                const { cashIn, cashOut, expectedCash: expected } = totals;
                 ctx.app.openModal({
                     title: 'إقفال الوردية',
                     size: 'narrow',
@@ -290,15 +326,26 @@ export default {
                         <dl class="kv">
                             <div><dt>الفواتير</dt><dd>${num(totals.count)}</dd></div>
                             <div><dt>إجمالي المبيعات</dt><dd>${ctx.fmt(totals.netSales)}</dd></div>
-                            <div><dt>النقد المتوقع</dt><dd>${ctx.fmt(totals.expectedCash)}</dd></div>
+                            ${cashIn ? `<div><dt>مقبوضات نقدية أخرى</dt><dd>${ctx.fmt(cashIn)}</dd></div>` : ''}
+                            <div><dt>مدفوعات نقدية من الدرج</dt><dd>${ctx.fmt(cashOut)}</dd></div>
+                            <div><dt>النقد المتوقع</dt><dd>${ctx.fmt(expected)}</dd></div>
                         </dl>
                         <label class="field"><span class="field-label">النقد المعدود فعلياً</span>
-                            <input name="counted" type="number" min="0" step="0.01" value="${(totals.expectedCash / 100).toFixed(2)}"></label>
+                            <input name="counted" type="number" min="0" step="0.01" value="${(expected / 100).toFixed(2)}"></label>
                         <label class="field"><span class="field-label">ملاحظات</span><input name="notes" type="text" placeholder="اختياري"></label>
                         <div id="shiftVariance" class="notice">الفرق: 0.00</div>
                     </div>`,
                     footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="confirm-close">إقفال الوردية</button>`,
                     onMount(modalRoot) {
+                        const counted = modalRoot.querySelector('[name=counted]');
+                        const variance = modalRoot.querySelector('#shiftVariance');
+                        const updateVariance = () => {
+                            const value = Math.round((Number(counted.value) || 0) * 100) - expected;
+                            variance.textContent = `الفرق: ${ctx.fmt(value)}`;
+                            variance.className = value === 0 ? 'notice text-ok' : 'notice text-danger';
+                        };
+                        counted.addEventListener('input', updateVariance);
+                        updateVariance();
                         bindActs(modalRoot, {
                             'confirm-close': () => {
                                 const counted = Math.round(Number(modalRoot.querySelector('[name=counted]').value) * 100);
@@ -404,6 +451,14 @@ function openExpenseModal(ctx) {
         footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save-expense"><i class="fa-solid fa-floppy-disk"></i> ترحيل القيد</button>`,
         onMount(modalRoot) {
             const form = modalRoot.querySelector('#expenseForm');
+            let journalToken = globalThis.crypto?.randomUUID?.()
+                || `journal-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const renewToken = () => {
+                journalToken = globalThis.crypto?.randomUUID?.()
+                    || `journal-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            };
+            form.addEventListener('input', renewToken);
+            form.addEventListener('change', renewToken);
             const kind = form.querySelector('[name=kind]');
             const amount = form.querySelector('[name=amount]');
             const vat = form.querySelector('[name=vatIncluded]');
@@ -456,7 +511,9 @@ function openExpenseModal(ctx) {
                         memo,
                         lines,
                         branchId: data.branchId || null,
-                        refType: isSupplier ? 'supplier_payment' : 'expense'
+                        refType: isSupplier ? 'supplier_payment' : 'expense',
+                        supplierId: isSupplier && supplier ? supplier.id : null,
+                        idempotencyKey: journalToken
                     });
                     if (result) ctx.app.closeModal();
                 }

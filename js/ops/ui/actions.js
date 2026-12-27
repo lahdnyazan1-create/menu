@@ -20,6 +20,7 @@ export function createActions(app) {
 
     function ok(message) { app.toast(message, 'ok'); }
     function fail(err) { app.toast(err?.message || String(err), 'danger'); }
+    function failOnly(message) { app.toast(message, 'danger'); return null; }
 
     function perform(fn, success, { silent = false } = {}) {
         try {
@@ -61,7 +62,7 @@ export function createActions(app) {
                         return result?.sale || null;
                     } catch (err) {
                         console.error('[ops] server sale failed', err);
-                        app.toast(err.message || 'تعذر تسجيل الفاتورة على السيرفر — لم تُحفظ', 'error');
+                        app.toast(err.message || 'تعذر تسجيل الفاتورة على السيرفر — لم تُحفظ', 'danger');
                         return null;
                     }
                 }
@@ -78,6 +79,9 @@ export function createActions(app) {
                     }
                 }
                 const result = ops.commitSale(get(), draft, { by: app.user?.name || 'cashier' });
+                if (result.sale.due > 0 && !draft.allowCredit) {
+                    throw new Error('المبلغ المدفوع أقل من إجمالي الفاتورة');
+                }
                 set(result.state);
                 ok(`تم تسجيل الفاتورة ${result.sale.number}`);
                 app.rerender();
@@ -88,23 +92,51 @@ export function createActions(app) {
             }
         },
 
-        async refundSale(saleId, amount, reason) {
+        async collectReceivable(saleId, { amount, paymentAccount = '1000', date = null, memo = '', idempotencyKey = null } = {}) {
+            if (app.store.mode === 'service' && app.store.collectReceivable) {
+                try {
+                    const result = await app.store.collectReceivable(saleId, { amount, paymentAccount, date, memo, idempotencyKey });
+                    ok('تم تسجيل التحصيل على السيرفر');
+                    app.rerender();
+                    return result?.sale || result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
+            return perform(
+                () => {
+                    const result = ops.collectReceivable(get(), saleId, {
+                        amount, paymentAccount, date, memo,
+                        by: app.user?.name || 'cashier',
+                        token: idempotencyKey
+                    });
+                    set(result.state);
+                    return result;
+                },
+                'تم تسجيل التحصيل'
+            );
+        },
+
+        async refundSale(saleId, amount, reason, refundAccount = null) {
             if (app.store.mode === 'service' && app.store.refundSale) {
                 try {
-                    const result = await app.store.refundSale(saleId, amount, reason);
+                    const result = await app.store.refundSale(saleId, amount, reason, refundAccount);
                     await app.store.reload();
                     ok('تم تنفيذ الاسترداد وعكس القيد');
                     app.rerender();
                     return result?.sale || null;
                 } catch (err) {
                     console.error('[ops] server refund failed', err);
-                    app.toast(err.message || 'تعذر تنفيذ الاسترداد — لم يُحفظ', 'error');
+                    app.toast(err.message || 'تعذر تنفيذ الاسترداد — لم يُحفظ', 'danger');
                     return null;
                 }
             }
             return perform(
                 () => {
-                    const result = ops.refundSaleCompletely(get(), saleId, { amount, reason, by: app.user?.name || 'manager' });
+                    const result = ops.refundSaleCompletely(get(), saleId, {
+                        amount, reason, refundAccount, by: app.user?.name || 'manager'
+                    });
                     set(result.state);
                     return result;
                 },
@@ -310,7 +342,18 @@ export function createActions(app) {
 
         addSupplier(draft) {
             return perform(() => {
-                set(state => ({ ...state, suppliers: [...state.suppliers, { ...draft, id: newId('sup'), rating: 4 }] }));
+                const openingBalance = Math.max(0, Math.round(Number(draft.openingBalance) || 0));
+                set(state => ({
+                    ...state,
+                    suppliers: [...state.suppliers, {
+                        ...draft,
+                        id: newId('sup'),
+                        rating: 4,
+                        balance: openingBalance,
+                        openingBalance,
+                        payments: []
+                    }]
+                }));
             }, 'تمت إضافة المورد');
         },
 
@@ -361,10 +404,10 @@ export function createActions(app) {
         },
 
         // ---------------- المحاسبة ----------------
-        async addJournal({ date, memo, lines, branchId = null, refType = 'manual' }) {
+        async addJournal({ date, memo, lines, branchId = null, refType = 'manual', supplierId = null, idempotencyKey = null }) {
             if (app.store.mode === 'service' && app.store.addJournal) {
                 try {
-                    const result = await app.store.addJournal({ date, memo, lines, branchId });
+                    const result = await app.store.addJournal({ date, memo, lines, branchId, supplierId, idempotencyKey });
                     ok('تم ترحيل القيد على السيرفر');
                     app.rerender();
                     return result?.journal || result;
@@ -376,11 +419,29 @@ export function createActions(app) {
             return perform(
                 () => {
                     const state = get();
-                    const journal = createJournal({ date, memo, lines, refType, createdBy: app.user?.name });
+                    const journal = createJournal({ date, memo, lines, refType: supplierId ? 'supplier' : refType, refId: supplierId, createdBy: app.user?.name });
                     journal.id = `JV-M-${newId('')}`.slice(0, 18).toUpperCase();
                     if (branchId) journal.branchId = branchId;
+                    let suppliers = state.suppliers || [];
+                    if (supplierId) {
+                        const supplier = suppliers.find(entry => entry.id === supplierId);
+                        if (!supplier) throw new Error('المورد غير موجود');
+                        const payable = (lines || []).filter(line => line.account === '2000');
+                        const settled = payable.reduce((sumValue, line) => sumValue + (Number(line.debit) || 0) - (Number(line.credit) || 0), 0);
+                        const base = ops.supplierBalance(state, supplierId);
+                        suppliers = suppliers.map(entry => entry.id === supplierId
+                            ? {
+                                ...entry,
+                                balance: Math.max(0, Math.round(base - settled)),
+                                payments: settled > 0
+                                    ? [...(entry.payments || []), { journalId: journal.id, at: journal.date, amount: settled, memo }]
+                                    : (entry.payments || [])
+                            }
+                            : entry);
+                    }
                     set({
                         ...state,
+                        suppliers,
                         journals: [...state.journals, journal],
                         auditLog: [{
                             id: newId('log'), at: new Date().toISOString(), action: 'journal.add',
@@ -391,6 +452,31 @@ export function createActions(app) {
                 },
                 'تم ترحيل القيد بنجاح'
             );
+        },
+
+        async paySupplier({ supplierId, amount, paymentAccount = '1000', date, memo = '', branchId = null, idempotencyKey = null }) {
+            const cents = Math.max(0, Math.round(Number(amount) || 0));
+            if (!supplierId) return failOnly('اختر المورد');
+            if (cents <= 0) return failOnly('أدخل مبلغاً صحيحاً');
+            const supplier = (get().suppliers || []).find(entry => entry.id === supplierId);
+            if (!supplier) return failOnly('المورد غير موجود');
+            const available = ops.supplierBalance(get(), supplierId);
+            if (cents > available) {
+                return failOnly(`المبلغ يتجاوز الرصيد المستحق (${(available / 100).toFixed(2)})`);
+            }
+            const result = await app.actions.addJournal({
+                date: date || new Date().toISOString().slice(0, 10),
+                memo: memo || `سداد مورد: ${supplier.name}`,
+                lines: [
+                    { account: '2000', debit: cents, credit: 0 },
+                    { account: paymentAccount, debit: 0, credit: cents }
+                ],
+                branchId,
+                refType: 'supplier',
+                supplierId,
+                idempotencyKey
+            });
+            return result;
         },
 
         async settleVat(options = {}) {
@@ -1107,11 +1193,11 @@ export function createActions(app) {
             }
         },
 
-        async createBackup() {
+        async createBackup({ encrypt = false } = {}) {
             try {
-                const result = await app.store.backup();
+                const result = await app.store.backup({ encrypt: encrypt === true });
                 const backup = result?.backup;
-                ok(`تم إنشاء نسخة موثّقة: ${backup?.name || ''} (${backup?.integrity || 'ok'})`);
+                ok(`تم إنشاء نسخة ${encrypt ? 'مشفرة ' : ''}موثّقة: ${backup?.name || ''} (${backup?.integrity || 'ok'})`);
                 return backup || null;
             } catch (err) {
                 fail(err);
@@ -1139,10 +1225,10 @@ export function createActions(app) {
             }
         },
 
-        async verifyBackup(name) {
+        async verifyBackup(name, encrypted = false) {
             try {
-                const result = await app.store.verifyBackup(name);
-                ok(result?.ok ? `النسخة سليمة • ${String(result.checksum || '').slice(0, 12)}` : 'النسخة غير صالحة');
+                const result = await app.store.verifyBackup(name, { encrypted: encrypted === true });
+                ok(result?.ok ? `النسخة ${encrypted ? 'المشفرة ' : ''}سليمة • ${String(result.checksum || '').slice(0, 12)}` : 'النسخة غير صالحة');
                 return result;
             } catch (err) {
                 fail(err);
@@ -1150,10 +1236,10 @@ export function createActions(app) {
             }
         },
 
-        async restoreBackup(name) {
+        async restoreBackup(name, encrypted = false) {
             try {
-                const result = await app.store.restoreBackup(name);
-                ok(`تمت الاستعادة من ${result?.restored || name} والتحقق من سلامتها`);
+                const result = await app.store.restoreBackup(name, { encrypted: encrypted === true });
+                ok(`تمت الاستعادة من ${result?.restored || name} والتحقق من سلامتها${encrypted ? ' (نسخة مشفرة)' : ''}`);
                 app.rerender();
                 return result;
             } catch (err) {
@@ -1187,6 +1273,7 @@ export function createActions(app) {
 // تحسين تجربة فقط: السيرفر (خدمة المطعم/Cloud Functions) يعيد التحقق دائماً
 const ACTION_PERMISSIONS = {
     commitSale: 'sales.create',
+    collectReceivable: 'sales.create',
     refundSale: 'sales.refund',
     addItem: 'inventory.items.manage',
     quickReceive: 'inventory.receive',
@@ -1201,6 +1288,7 @@ const ACTION_PERMISSIONS = {
     saveRecipe: 'recipes.manage',
     applyPrice: 'menu.manage',
     addJournal: 'accounting.journal',
+    paySupplier: 'accounting.journal',
     settleVat: 'accounting.vat',
     openShift: 'shift.manage',
     closeShift: 'shift.manage',

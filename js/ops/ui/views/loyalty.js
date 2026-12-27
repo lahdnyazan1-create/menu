@@ -9,6 +9,7 @@ import { kpiCard, panel, table, badge, button, esc, num, tabs, emptyState, avata
 import { bindActs, downloadCsv } from '../dom.js';
 import { formatDate, relativeTime } from '../../core/dates.js';
 import { sum } from '../../core/money.js';
+import { customerStatement } from '../../domain/sales.js';
 
 const TIER_TONE = { bronze: 'bronze', silver: 'silver', gold: 'gold' };
 const SEGMENT_TONE = { vip: 'accent', loyal: 'ok', active: 'info', at_risk: 'warn', dormant: 'danger', new: 'default' };
@@ -76,7 +77,7 @@ export default {
             const customerSales = st.sales.filter(s => s.customerId === customer.id && s.status !== 'void');
             const creditSales = customerSales.filter(s => (s.payments || []).some(p => p.method === 'credit'));
             const creditTotal = creditSales.reduce((total, sale) => total + (sale.payments || []).filter(p => p.method === 'credit').reduce((sum, p) => sum + (p.amount || 0), 0), 0);
-            const dueTotal = creditSales.reduce((total, sale) => total + (sale.due || 0), 0);
+            const dueTotal = customerSales.reduce((total, sale) => total + (sale.due || 0), 0);
             ctx.app.openModal({
                 title: customer.name,
                 size: 'wide',
@@ -96,7 +97,7 @@ export default {
                         <div><dt>آخر زيارة</dt><dd>${customer.lastVisitAt ? relativeTime(customer.lastVisitAt) : '—'}</dd></div>
                         <div><dt>متوسط الفاتورة</dt><dd>${ctx.fmt(info.avgTicket)}</dd></div>
                         ${creditTotal ? `<div><dt>إجمالي الآجل</dt><dd class="text-danger">${ctx.fmt(creditTotal)}</dd></div>
-                        <div><dt>المتبقي</dt><dd class="text-danger">${ctx.fmt(dueTotal || creditTotal)}</dd></div>` : ''}
+                        <div><dt>المتبقي</dt><dd class="${dueTotal > 0 ? 'text-danger' : 'text-ok'}">${ctx.fmt(dueTotal)}</dd></div>` : ''}
                     </dl>
                     ${customer.email || customer.birthday ? `<div class="row small muted">
                         ${customer.email ? `<span dir="ltr">${esc(customer.email)}</span>` : ''}
@@ -120,7 +121,7 @@ export default {
                         emptyText: 'لا طلبات مرتبطة'
                     })}
                 </div>`,
-                footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button><button class="btn primary" data-act="edit-customer"><i class="fa-solid fa-user-pen"></i> تعديل الملف</button>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button><button class="btn ghost" data-act="statement"><i class="fa-solid fa-file-invoice-dollar"></i> كشف حساب</button><button class="btn primary" data-act="edit-customer"><i class="fa-solid fa-user-pen"></i> تعديل الملف</button>`,
                 onMount(modalRoot) {
                     bindActs(modalRoot, {
                         adjust: () => {
@@ -128,7 +129,89 @@ export default {
                             ctx.actions.adjustPoints(customer.id, points, 'تعديل من بطاقة العميل');
                             ctx.app.closeModal();
                         },
+                        statement: () => openStatement(customer),
                         'edit-customer': () => openCustomerForm(customer)
+                    });
+                }
+            });
+        }
+
+        function openStatement(customer) {
+            const st = state();
+            const statement = customerStatement(st.sales || [], customer.id);
+            const aging = statement.aging;
+            const dueRows = statement.dueSales;
+            const lineRows = statement.lines;
+            const typeLabel = { invoice: 'فاتورة', payment: 'سداد', collection: 'تحصيل', refund: 'مرتجع' };
+            const typeTone = { invoice: 'info', payment: 'ok', collection: 'ok', refund: 'warn' };
+            const mismatch = statement.totals.mismatch;
+            ctx.app.openModal({
+                title: `كشف حساب — ${customer.name}`,
+                size: 'wide',
+                body: `<div class="stack">
+                    <div class="grid grid-4">
+                        ${kpiCard({ label: 'الرصيد القائم', value: ctx.fmt(statement.totals.outstanding), icon: 'clock', tone: statement.totals.outstanding ? 'warn' : 'ok', hint: dueRows.length ? `${num(dueRows.length)} فاتورة — أقدمها ${num(statement.oldestDays)} يوم` : 'لا ذمم قائمة' })}
+                        ${kpiCard({ label: 'إجمالي الفواتير', value: ctx.fmt(statement.totals.invoiced), icon: 'receipt', hint: `${num(statement.totals.invoices)} فاتورة` })}
+                        ${kpiCard({ label: 'المحصّل', value: ctx.fmt(statement.totals.paidAtSale + statement.totals.collections), icon: 'hand-holding-dollar', tone: 'ok', hint: `منها ${ctx.fmt(statement.totals.collections)} تحصيل آجل` })}
+                        ${kpiCard({ label: 'المرتجعات', value: ctx.fmt(statement.totals.refunds), icon: 'rotate-left', tone: statement.totals.refunds ? 'danger' : 'default', hint: `نقدي ${ctx.fmt(statement.totals.cashRefunds)} • ألغى ذمم ${ctx.fmt(statement.totals.receivableRefunds)}` })}
+                    </div>
+                    ${mismatch ? `<div class="banner warn"><i class="fa-solid fa-triangle-exclamation"></i><div class="banner-text">
+                        <b>فرق بين الرصيد المشتق والذمم المخزّنة</b>
+                        <p>الفرق ${ctx.fmt(Math.abs(mismatch))} — قد تكون بيانات تاريخية بلا تفصيل تحصيل/استرداد. لا يتم تعديلها تلقائياً.</p>
+                    </div></div>` : ''}
+                    <h4 style="font-size:0.84rem">أعمار الذمم القائمة</h4>
+                    <div class="grid grid-4">
+                        ${kpiCard({ label: '0–30 يوم', value: ctx.fmt(aging.d0_30), tone: aging.d0_30 ? 'info' : 'default' })}
+                        ${kpiCard({ label: '31–60 يوم', value: ctx.fmt(aging.d31_60), tone: aging.d31_60 ? 'warn' : 'default' })}
+                        ${kpiCard({ label: '61–90 يوم', value: ctx.fmt(aging.d61_90), tone: aging.d61_90 ? 'warn' : 'default' })}
+                        ${kpiCard({ label: 'أكثر من 90', value: ctx.fmt(aging.d90_plus), tone: aging.d90_plus ? 'danger' : 'default' })}
+                    </div>
+                    <h4 style="font-size:0.84rem">حركة الحساب</h4>
+                    ${table({
+                        columns: [
+                            { label: 'التاريخ', render: line => `<span class="small">${formatDate(line.date)}</span>` },
+                            { label: 'الحركة', render: line => badge(typeLabel[line.type] || line.type, typeTone[line.type] || 'default') },
+                            { label: 'المرجع', render: line => `<span class="small">${esc(line.label)} • ${esc(line.ref || '')}</span>` },
+                            { label: 'مدين', align: 'num', render: line => line.debit ? ctx.fmt(line.debit) : '—' },
+                            { label: 'دائن', align: 'num', render: line => line.credit ? ctx.fmt(line.credit) : '—' },
+                            { label: 'الرصيد', align: 'num', render: line => `<b>${ctx.fmt(line.balance)}</b>` }
+                        ],
+                        rows: lineRows,
+                        emptyText: 'لا حركة على هذا الحساب'
+                    })}
+                    <h4 style="font-size:0.84rem">الفواتير القائمة والتحصيل</h4>
+                    ${table({
+                        columns: [
+                            { label: 'الفاتورة', render: sale => esc(sale.number || sale.saleId) },
+                            { label: 'التاريخ', render: sale => formatDate(sale.createdAt) },
+                            { label: 'العمر', align: 'center', render: sale => `${num(sale.days)} يوم` },
+                            { label: 'المتبقي', align: 'num', render: sale => `<span class="text-danger">${ctx.fmt(sale.due)}</span>` }
+                        ],
+                        rows: dueRows,
+                        emptyText: 'لا ذمم قائمة — يمكن إغلاق الكشف'
+                    })}
+                    <div class="notice">التحصيل يتم من شاشة «المبيعات» ← تبويب «آجلة» لضمان تسجيل القيد وحركة النقد في الوردية.</div>
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button><button class="btn primary" data-act="export-statement"><i class="fa-solid fa-file-csv"></i> تصدير الكشف</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        'export-statement': () => {
+                            const rows = [['التاريخ', 'الحركة', 'المرجع', 'مدين', 'دائن', 'الرصيد']];
+                            for (const line of lineRows) {
+                                rows.push([
+                                    String(line.date || '').slice(0, 10),
+                                    typeLabel[line.type] || line.type,
+                                    `${line.label} • ${line.ref || ''}`,
+                                    (line.debit / 100).toFixed(2),
+                                    (line.credit / 100).toFixed(2),
+                                    (line.balance / 100).toFixed(2)
+                                ]);
+                            }
+                            rows.push([]);
+                            rows.push(['الإجمالي', '', '', (statement.totals.invoiced / 100).toFixed(2), ((statement.totals.paidAtSale + statement.totals.collections + statement.totals.receivableRefunds) / 100).toFixed(2), (statement.totals.balance / 100).toFixed(2)]);
+                            rows.push(['الذمم القائمة', '', '', '', '', (statement.totals.outstanding / 100).toFixed(2)]);
+                            downloadCsv(`statement-${customer.name}-${new Date().toISOString().slice(0, 10)}.csv`, rows);
+                        }
                     });
                 }
             });
@@ -239,6 +322,7 @@ export default {
                     enabled: data.enabled !== 'false',
                     birthdayRewardEnabled: data.birthdayRewardEnabled === 'true',
                     birthdayRewardPoints: Number(data.birthdayRewardPoints) || 0,
+                    birthdayRewardWindowDays: Number(data.birthdayRewardWindowDays) || 0,
                     pointsPerCurrency: Number(data.pointsPerCurrency) || 1,
                     pointsPerCurrencyValue: Number(data.pointsPerCurrencyValue) || 100,
                     minRedeemPoints: Number(data.minRedeemPoints) || 0,
@@ -330,15 +414,16 @@ function renderTab(ctx, { tab, customers, couponRows, settings, segments, tierCo
                     })}
                     ${panel({
                         title: 'مكافأة عيد الميلاد',
-                        subtitle: 'تُمنح مرة واحدة في السنة عند أول فاتورة يوم الميلاد',
+                        subtitle: 'تُمنح مرة واحدة في السنة عند أول فاتورة داخل نافذة عيد الميلاد',
                         body: `<div class="form-grid">
                             <label class="field"><span class="field-label">الحالة</span><select name="birthdayRewardEnabled">
                                 <option value="true" ${settings.birthdayRewardEnabled ? 'selected' : ''}>مفعّلة</option>
                                 <option value="false" ${!settings.birthdayRewardEnabled ? 'selected' : ''}>متوقفة</option>
                             </select></label>
                             <label class="field"><span class="field-label">عدد النقاط</span><input name="birthdayRewardPoints" type="number" min="0" step="25" value="${settings.birthdayRewardPoints || 0}"></label>
+                            <label class="field"><span class="field-label">أيام الاستحقاق بعد الميلاد</span><input name="birthdayRewardWindowDays" type="number" min="0" max="60" step="1" value="${settings.birthdayRewardWindowDays ?? 7}"></label>
                         </div>
-                        <div class="notice mt-16">تُضاف النقاط تلقائياً مع أول فاتورة في يوم ميلاد العميل، مرة واحدة كل سنة.</div>`
+                        <div class="notice mt-16">تُضاف النقاط تلقائياً مع أول فاتورة داخل النافذة (يوم الميلاد + الأيام التالية)، مرة واحدة لكل سنة ميلاد.</div>`
                     })}
                 </div>
                 <div class="stack">

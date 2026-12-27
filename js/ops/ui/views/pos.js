@@ -7,7 +7,8 @@ import { quoteDelivery } from '../../domain/delivery.js';
 import { badge, button, esc, num, emptyState, money } from '../components.js';
 import { bindActs } from '../dom.js';
 import { formatTime, formatDate } from '../../core/dates.js';
-import { CHANNELS, shiftTotals } from '../../domain/sales.js';
+import { CHANNELS } from '../../domain/sales.js';
+import { ACCOUNTS } from '../../domain/coa.js';
 import { receiptHtml } from '../receipt.js';
 
 function defaultCart(state) {
@@ -428,11 +429,15 @@ function openPayment(ctx, branchId, repaintCart) {
                 const total = totals.total;
                 const second = secondSelect.value ? Math.round((Number(secondAmount.value) || 0) * 100) : 0;
                 const first = Math.round((Number(amountInput.value) || 0) * 100);
-                const paid = first + second;
-                const change = Math.max(0, paid - total);
-                const due = Math.max(0, total - paid);
-                changeValue.textContent = due > 0 ? `${ctx.fmt(due)} متبقٍ` : ctx.fmt(change);
-                changeValue.className = due > 0 ? 'text-danger' : 'text-ok';
+                // الآجل لا يُحسب نقداً محصلاً: يظهر كمتبقٍ على حساب العميل.
+                const collected = (selected === 'credit' ? 0 : first)
+                    + (secondSelect.value === 'credit' ? 0 : second);
+                const change = Math.max(0, collected - total);
+                const due = Math.max(0, total - collected);
+                changeValue.textContent = due > 0
+                    ? `${ctx.fmt(due)} ${selected === 'credit' ? 'على الحساب' : 'متبقٍ'}`
+                    : ctx.fmt(change);
+                changeValue.className = due > 0 ? (selected === 'credit' ? 'text-warn' : 'text-danger') : 'text-ok';
                 changeValue.style.fontWeight = '800';
             }
 
@@ -538,23 +543,24 @@ function openShiftModal(ctx, branchId) {
 
 function openShiftReport(ctx, session) {
     const state = ctx.state;
-    const sales = (state.sales || []).filter(s => s.sessionId === session.id);
-    const totals = shiftTotals(sales, { openingFloat: session.openingFloat });
+    const totals = ops.shiftSummary(state, session);
     const from = new Date(session.openedAt).getTime();
     const to = session.closedAt ? new Date(session.closedAt).getTime() : Date.now();
     let expenses = 0;
-    let cashExpenses = 0;
     for (const journal of state.journals || []) {
         if (journal.status === 'void') continue;
-        const at = new Date(journal.date || journal.at).getTime();
+        const at = new Date(journal.createdAt || journal.date || journal.at).getTime();
         if (!Number.isFinite(at) || at < from || at > to) continue;
+        // مصروفات نقدية فقط: قيود التكلفة (COGS) ليست خروجاً من الدرج.
+        const cashPaid = (journal.lines || []).some(line => line.account === ACCOUNTS.CASH && (line.credit || 0) > 0);
+        if (!cashPaid) continue;
         const expenseLines = (journal.lines || []).filter(line => String(line.account || '').startsWith('5'));
         if (!expenseLines.length) continue;
-        const amount = expenseLines.reduce((sum, line) => sum + (line.debit || 0) - (line.credit || 0), 0);
-        expenses += amount;
-        if ((journal.lines || []).some(line => line.account === '1000' && (line.credit || 0) > 0)) cashExpenses += amount;
+        expenses += expenseLines.reduce((sum, line) => sum + (line.debit || 0) - (line.credit || 0), 0);
     }
-    const expectedCash = totals.expectedCash - cashExpenses;
+    // الوردية المقفلة تعرض الرقم المثبَّت وقت الإقفال (Z-report)، والجارية
+    // تُحسب لحظياً بنفس دالة المحرك.
+    const { cashIn, cashOut, expectedCash } = totals;
     const credit = totals.byMethod.credit || 0;
     const label = session.status === 'closed' ? 'تقرير وردية مقفلة' : 'تقرير وردية جارية';
     const html = `<div class="receipt shift-report">
@@ -566,12 +572,14 @@ function openShiftReport(ctx, session) {
         <div style="height:8px"></div>
         <div class="r-line"><span>عدد الفواتير</span><span>${num(totals.count)}</span></div>
         <div class="r-line"><span>إجمالي المبيعات</span><span>${ctx.fmt(totals.netSales)}</span></div>
-        <div class="r-line"><span>نقداً</span><span>${ctx.fmt(totals.byMethod.cash || 0)}</span></div>
+        <div class="r-line"><span>نقداً في الدرج</span><span>${ctx.fmt(totals.cashSales || 0)}</span></div>
+        ${totals.driverCash ? `<div class="r-line"><span>نقد التوصيل (عهدة السائق)</span><span>${ctx.fmt(totals.driverCash)}</span></div>` : ''}
         <div class="r-line"><span>بطاقة</span><span>${ctx.fmt(totals.byMethod.card || 0)}</span></div>
         <div class="r-line"><span>محفظة</span><span>${ctx.fmt(totals.byMethod.wallet || 0)}</span></div>
         <div class="r-line"><span>آجل / ديون</span><span>${ctx.fmt(credit)}</span></div>
-        <div class="r-line"><span>المصروفات النقدية</span><span>${ctx.fmt(cashExpenses)}</span></div>
-        <div class="r-line"><span>إجمالي المصروفات</span><span>${ctx.fmt(expenses)}</span></div>
+        <div class="r-line"><span>مدفوعات نقدية من الدرج</span><span>${ctx.fmt(cashOut)}</span></div>
+        ${cashIn ? `<div class="r-line"><span>مقبوضات نقدية أخرى</span><span>${ctx.fmt(cashIn)}</span></div>` : ''}
+        <div class="r-line"><span>مصروفات نقدية (ضمن الخروج)</span><span>${ctx.fmt(expenses)}</span></div>
         <div class="r-line"><span>سحوبات / إيداعات</span><span>غير مسجلة</span></div>
         <div style="height:6px"></div>
         <div class="r-line"><span>العهدة الافتتاحية</span><span>${ctx.fmt(session.openingFloat)}</span></div>
@@ -597,19 +605,19 @@ function closeShiftModal(ctx, branchId) {
     const state = ctx.state;
     const session = (state.sessions || []).find(s => s.status === 'open' && s.branchId === branchId);
     if (!session) return ctx.app.toast('لا وردية مفتوحة', 'warn');
-    const totals = ops.dashboardMetrics(state, { from: new Date(session.openedAt), to: new Date() });
     const sales = state.sales.filter(s => s.sessionId === session.id);
-    const cash = sales.flatMap(s => s.payments || []).filter(p => p.method === 'cash').reduce((a, p) => a + p.amount, 0);
-    const change = sales.reduce((a, s) => a + (s.change || 0), 0);
-    const expected = session.openingFloat + cash - change;
+    const totals = ops.shiftSummary(state, session, { useStored: false });
+    const { cashIn, cashOut, expectedCash: expected } = totals;
 
     ctx.app.openModal({
         title: 'إقفال الوردية',
         body: `<div class="stack">
             <dl class="kv">
                 <div><dt>الفواتير</dt><dd>${num(sales.length)}</dd></div>
-                <div><dt>إجمالي المبيعات</dt><dd>${ctx.fmt(totals.revenue)}</dd></div>
+                <div><dt>إجمالي المبيعات</dt><dd>${ctx.fmt(totals.netSales)}</dd></div>
                 <div><dt>العهدة الافتتاحية</dt><dd>${ctx.fmt(session.openingFloat)}</dd></div>
+                ${cashIn ? `<div><dt>مقبوضات نقدية أخرى</dt><dd>${ctx.fmt(cashIn)}</dd></div>` : ''}
+                <div><dt>مدفوعات نقدية من الدرج</dt><dd>${ctx.fmt(cashOut)}</dd></div>
                 <div><dt>النقد المتوقع</dt><dd>${ctx.fmt(expected)}</dd></div>
             </dl>
             <label class="field"><span class="field-label">النقد المعدود فعلياً</span>

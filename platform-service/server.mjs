@@ -28,9 +28,9 @@ import { accessForOperation } from '../js/platform/access-map.js';
 import {
     commitSale, refundSaleCompletely, openShift, closeShift,
     receiveDirect, recordWaste, stockCount, transferStock, addInventoryItem,
-    createPurchaseOrder, sendPurchaseOrder, receivePurchaseOrder
+    createPurchaseOrder, sendPurchaseOrder, receivePurchaseOrder, supplierBalance,
+    collectReceivable, shiftSummary
 } from '../js/ops/domain/operations.js';
-import { shiftTotals } from '../js/ops/domain/sales.js';
 import { createRecipe } from '../js/ops/domain/recipes.js';
 import { createJournal, journalForVatSettlement } from '../js/ops/domain/ledger.js';
 import { sequenceRef } from '../js/ops/core/id.js';
@@ -268,6 +268,7 @@ function refundRequestFingerprint(saleId, body = {}) {
         saleId: String(saleId || ''),
         amount: body.amount == null ? null : Math.round(Number(body.amount)),
         reason: String(body.reason || '').slice(0, 200),
+        refundAccount: body.refundAccount == null ? null : String(body.refundAccount),
         items
     }));
 }
@@ -343,6 +344,12 @@ export function buildServerSaleDraft(state, body = {}, { allowCredit = false } =
     // الوردية سلطة سيرفر: لا نقبل sessionId عشوائياً، ونربط الفاتورة
     // بالوردية المفتوحة لنفس الفرع إن وُجدت.
     const openSession = (state.sessions || []).find(session => session.branchId === branchId && session.status === 'open');
+    // فرض الوردية سلطة سيرفر: لا يُقبل البيع بلا وردية مفتوحة لنفس الفرع
+    // عندما يفعّل المدير settings.shift.requireOpen. الغياب = سلوك قديم متوافق.
+    const requireOpen = state.settings?.shift?.requireOpen;
+    if ((requireOpen === true || requireOpen === 'true') && !openSession) {
+        throw saleError('SHIFT_REQUIRED', 'يجب فتح وردية لهذا الفرع قبل تسجيل البيع');
+    }
     let sessionId = null;
     if (body.sessionId != null && body.sessionId !== '') {
         const requested = (state.sessions || []).find(session => session.id === String(body.sessionId));
@@ -2129,6 +2136,13 @@ export function createLocalService({
                     json(res, 400, { ok: false, error: 'INVALID_REFUND_ITEMS', message: 'عدد الأصناف المرتجعة كبير' });
                     return;
                 }
+                const refundAccount = body.refundAccount == null || body.refundAccount === ''
+                    ? null
+                    : String(body.refundAccount);
+                if (refundAccount && !['1000', '1010', '1020', '1030'].includes(refundAccount)) {
+                    json(res, 400, { ok: false, error: 'INVALID_REFUND_ACCOUNT', message: 'حساب رد المبلغ غير مدعوم' });
+                    return;
+                }
                 const fingerprint = refundRequestFingerprint(saleId, body);
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
                 const sale = (current.sales || []).find(item => item.id === saleId);
@@ -2205,7 +2219,8 @@ export function createLocalService({
                         by: user.email,
                         items: body.items || null,
                         token,
-                        fingerprint
+                        fingerprint,
+                        refundAccount
                     });
                 } catch (error) {
                     json(res, 400, { ok: false, error: 'REFUND_REJECTED', message: error.message || 'تعذر الاسترداد' });
@@ -2232,7 +2247,8 @@ export function createLocalService({
                         ops: operations,
                         atomic: true,
                         // الاسترداد يحدّث الفاتورة الأصلية (حالة/مبلغ/قيد/كميات)
-                        overwriteStores: ['sales']
+                        // وسجل التوصيل عند رد نقد العهدة.
+                        overwriteStores: ['sales', 'deliveries']
                     });
                 } catch (error) {
                     const status = error?.status || 500;
@@ -2294,6 +2310,128 @@ export function createLocalService({
                 return;
             }
 
+            const collectPath = url.pathname.match(/^\/api\/v1\/sales\/([A-Za-z0-9:_\-.]{1,120})\/collect$/);
+            if (collectPath && req.method === 'POST') {
+                if (!requirePermission(res, user, 'sales.create')) return;
+                const saleId = collectPath[1];
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const amount = Number(body.amount);
+                if (!Number.isInteger(amount) || amount <= 0 || amount > 100_000_000) {
+                    json(res, 400, { ok: false, error: 'INVALID_AMOUNT', message: 'قيمة التحصيل غير صالحة' });
+                    return;
+                }
+                const paymentAccount = String(body.paymentAccount || '1000');
+                if (!['1000', '1010', '1020'].includes(paymentAccount)) {
+                    json(res, 400, { ok: false, error: 'INVALID_PAYMENT_ACCOUNT', message: 'حساب التحصيل غير مدعوم' });
+                    return;
+                }
+                const date = body.date ? String(body.date).slice(0, 10) : null;
+                if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+                    json(res, 400, { ok: false, error: 'INVALID_DATE', message: 'تاريخ التحصيل غير صالح' });
+                    return;
+                }
+                const memo = String(body.memo || '').slice(0, 240);
+                const fingerprint = sha256(stableStringify({ saleId, amount, paymentAccount, date, memo })).slice(0, 16);
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const sale = (current.sales || []).find(item => item.id === saleId);
+                if (!sale) {
+                    json(res, 404, { ok: false, error: 'SALE_NOT_FOUND', message: 'الفاتورة غير موجودة' });
+                    return;
+                }
+                const existing = (sale.collections || []).find(entry => entry.token === token);
+                if (existing) {
+                    if (existing.fingerprint && existing.fingerprint !== fingerprint) {
+                        json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح التحصيل استُخدم لطلب مختلف' });
+                        return;
+                    }
+                    json(res, 200, {
+                        ok: true,
+                        duplicate: true,
+                        sale,
+                        journal: (current.journals || []).find(entry => entry.id === existing.journalId) || null
+                    });
+                    return;
+                }
+                if (sale.status === 'void') {
+                    json(res, 409, { ok: false, error: 'SALE_VOID', message: 'فاتورة ملغاة لا تُحصَّل' });
+                    return;
+                }
+                if (sale.status === 'refunded') {
+                    json(res, 409, { ok: false, error: 'SALE_REFUNDED', message: 'فاتورة مستردة بالكامل لا تُحصَّل' });
+                    return;
+                }
+                const due = Math.max(0, Math.round(Number(sale.due) || 0));
+                if (due <= 0) {
+                    json(res, 409, { ok: false, error: 'NOTHING_DUE', message: 'لا يوجد مبلغ مستحق على هذه الفاتورة' });
+                    return;
+                }
+                if (amount > due) {
+                    json(res, 400, { ok: false, error: 'OVERPAYMENT', message: 'قيمة التحصيل تتجاوز المتبقي على الفاتورة', due });
+                    return;
+                }
+
+                let result;
+                try {
+                    result = collectReceivable(current, saleId, {
+                        amount, paymentAccount, date, memo,
+                        by: user.email, token, fingerprint
+                    });
+                } catch (error) {
+                    json(res, 400, { ok: false, error: 'COLLECTION_REJECTED', message: error.message || 'تعذر التحصيل' });
+                    return;
+                }
+                const currentSaleDoc = db.getDoc('sales', saleId);
+                if (!currentSaleDoc) {
+                    json(res, 404, { ok: false, error: 'SALE_NOT_FOUND', message: 'الفاتورة غير موجودة' });
+                    return;
+                }
+                const operations = diffState(current, result.state).map(op => (
+                    op.store === 'sales' && op.id === saleId
+                        ? { ...op, baseVersion: currentSaleDoc.version }
+                        : op
+                ));
+                let committed;
+                try {
+                    committed = db.applyCommit({
+                        idempotencyKey: `receivable:${saleId}:${token}`,
+                        actor: user.email,
+                        ops: operations,
+                        atomic: true,
+                        // التحصيل يحدّث فاتورة أصلية (مبيعات ليست append-only عند التحديث)
+                        overwriteStores: ['sales']
+                    });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت التحصيل' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّرت الفاتورة أثناء التحصيل — أعد المحاولة', conflicts: committed.conflicts });
+                    return;
+                }
+                const stored = db.getDoc('sales', saleId);
+                const saved = stored ? { id: stored.id, ...(stored.data || {}) } : null;
+                const savedCollection = (saved?.collections || []).find(entry => entry.token === token);
+                if (!saved || !savedCollection) {
+                    json(res, 500, { ok: false, error: 'COMMIT_NOT_VERIFIED', message: 'لم يُثبت التحصيل — أعد المحاولة' });
+                    return;
+                }
+                db.audit({ actor: user.email, action: 'receivable.collect.v1', detail: `${saved.number || saleId} • ${(amount / 100).toFixed(2)}` });
+                json(res, 200, {
+                    ok: true,
+                    duplicate: Boolean(committed.duplicate),
+                    sale: saved,
+                    journal: result.journal,
+                    collection: savedCollection,
+                    cursor: committed.cursor
+                });
+                return;
+            }
+
             // ---- المحاسبة: قيود متوازنة وميزان مراجعة (M1.7) ----
             if (req.method === 'GET' && (url.pathname === '/api/v1/journals' || url.pathname === '/api/v1/accounting/trial-balance')) {
                 if (!requirePermission(res, user, 'accounting.view')) return;
@@ -2349,7 +2487,13 @@ export function createLocalService({
                         return;
                     }
                     const stored = db.raw.prepare('SELECT result FROM ops_log WHERE key = ?').get(idempotencyKey);
-                    json(res, 200, { ok: true, duplicate: true, result: stored ? JSON.parse(stored.result || '{}') : null });
+                    const previous = stored ? JSON.parse(stored.result || '{}') : null;
+                    // إعادة الطلب الناجح نفسه تُرجع القيد الأصلي من الحالة الحالية، بلا قيد أو أثر رصيد جديد.
+                    const appliedJournal = (previous?.applied || []).find(entry => entry.store === 'journals');
+                    const journal = appliedJournal
+                        ? (current.journals || []).find(entry => entry.id === appliedJournal.id) || null
+                        : null;
+                    json(res, 200, { ok: true, duplicate: true, journal, result: previous });
                     return;
                 }
                 const branchId = body.branchId ? String(body.branchId) : null;
@@ -2368,18 +2512,68 @@ export function createLocalService({
                     });
                     return;
                 }
+                const supplierId = body.supplierId ? String(body.supplierId) : null;
+                const supplier = supplierId ? (current.suppliers || []).find(entry => entry.id === supplierId) : null;
+                if (supplierId && !supplier) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_SUPPLIER', message: 'المورد غير موجود' });
+                    return;
+                }
+                // أثر السداد على الذمم الدائنة: مدين 2000 يخفّض الرصيد، دائن 2000 يرفعه.
+                const payableLines = normalized.lines.filter(line => line.account === '2000');
+                const payableDebit = payableLines.reduce((total, line) => total + (Number(line.debit) || 0), 0);
+                const payableCredit = payableLines.reduce((total, line) => total + (Number(line.credit) || 0), 0);
+                const settled = Math.max(0, Math.round(payableDebit - payableCredit));
+                let supplierBase = 0;
+                if (supplier) {
+                    // نحسب من دفاتر السيرفر نفسها (أوامر الشراء + السدادات المرتبطة) وليس من رصيد الواجهة.
+                    // من قراءة current حتى applyCommit لا يوجد await، لذلك الطلبات المتزامنة تُسلسل
+                    // على حلقة الحدث ولا يستطيع طلبان تجاوز الرصيد معاً.
+                    supplierBase = supplierBalance(current, supplierId);
+                    const projected = supplierBase + payableCredit - payableDebit;
+                    if (projected < 0) {
+                        json(res, 409, {
+                            ok: false,
+                            error: 'SUPPLIER_OVERPAYMENT',
+                            message: `المبلغ يتجاوز الرصيد المستحق للمورد (${(supplierBase / 100).toFixed(2)})`,
+                            balance: supplierBase,
+                            requested: settled,
+                            maxAllowed: Math.max(0, supplierBase + payableCredit)
+                        });
+                        return;
+                    }
+                }
                 const number = Math.max(0, Number(current.counters?.journal) || 0) + 1;
                 const journal = createJournal({
                     date: new Date(`${normalized.date}T12:00:00.000Z`),
                     memo: normalized.memo,
                     lines: normalized.lines,
-                    refType: 'manual',
-                    refId: null,
+                    refType: supplierId ? 'supplier' : 'manual',
+                    refId: supplierId,
                     branchId,
                     createdBy: user.email
                 });
                 journal.id = sequenceRef('JV', number, Number(normalized.date.slice(0, 4)));
-                const next = { ...current, journals: [...(current.journals || []), journal] };
+                let next = { ...current, journals: [...(current.journals || []), journal] };
+                if (supplier) {
+                    const balance = Math.max(0, Math.round(supplierBase + payableCredit - payableDebit));
+                    const suppliers = (current.suppliers || []).map(entry => entry.id === supplierId
+                        ? {
+                            ...entry,
+                            balance,
+                            payments: settled > 0
+                                ? [...(entry.payments || []), {
+                                    journalId: journal.id,
+                                    at: normalized.date,
+                                    amount: settled,
+                                    memo: normalized.memo,
+                                    branchId
+                                }]
+                                : (entry.payments || []),
+                            lastPaymentAt: settled > 0 ? normalized.date : entry.lastPaymentAt || null
+                        }
+                        : entry);
+                    next = { ...next, suppliers };
+                }
                 const ops = diffState(current, next);
                 let committed;
                 try {
@@ -3209,7 +3403,7 @@ export function createLocalService({
                     const sales = (current.sales || []).filter(sale => sale.sessionId === sessionId);
                     const totals = session.status === 'closed' && session.totals
                         ? session.totals
-                        : shiftTotals(sales, { openingFloat: session.openingFloat || 0 });
+                        : shiftSummary(current, session, { useStored: false });
                     json(res, 200, {
                         ok: true,
                         report: 'Z',
@@ -3232,8 +3426,7 @@ export function createLocalService({
                         json(res, 404, { ok: false, error: 'SHIFT_NOT_FOUND', message: 'الوردية غير موجودة' });
                         return;
                     }
-                    const sales = (current.sales || []).filter(sale => sale.sessionId === sessionId);
-                    json(res, 200, { ok: true, session, totals: shiftTotals(sales, { openingFloat: session.openingFloat || 0 }) });
+                    json(res, 200, { ok: true, session, totals: shiftSummary(current, session) });
                     return;
                 }
             }
@@ -3728,11 +3921,24 @@ export function createLocalService({
             if (route === 'POST /api/backups/verify') {
                 if (!requirePermission(res, user, 'settings.view')) return;
                 const body = await readBody(req);
-                const backups = db.listBackups();
+                const encrypted = body.encrypted === true;
+                const backups = encrypted ? db.listEncryptedBackups() : db.listBackups();
                 const target = backups.find(b => b.name === body.name) || backups.find(b => b.file === body.file);
-                if (!target) { json(res, 404, { ok: false, error: 'BACKUP_NOT_FOUND' }); return; }
-                const verdict = db.verifyBackup(target.file);
-                json(res, 200, { ok: true, ...verdict });
+                if (!target) { json(res, 404, { ok: false, error: 'BACKUP_NOT_FOUND', message: 'النسخة غير موجودة' }); return; }
+                const secret = process.env.LAMSA_BACKUP_KEY || null;
+                if (encrypted && !secret) {
+                    json(res, 503, { ok: false, error: 'BACKUP_KEY_MISSING', message: 'LAMSA_BACKUP_KEY غير مهيأ على الخدمة' });
+                    return;
+                }
+                try {
+                    const verdict = encrypted
+                        ? db.verifyEncryptedBackup(target.file, { secret })
+                        : db.verifyBackup(target.file);
+                    db.audit({ actor: user.email, action: 'backup.verify', detail: `${target.name}${encrypted ? ' • encrypted' : ''}` });
+                    json(res, 200, { ok: true, ...verdict });
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'BACKUP_VERIFY_FAILED', message: error?.message || 'تعذر التحقق من النسخة' });
+                }
                 return;
             }
 

@@ -7,6 +7,7 @@ const settings = {
     enabled: true,
     birthdayRewardEnabled: true,
     birthdayRewardPoints: 150,
+    birthdayRewardWindowDays: 0,
     pointsPerCurrency: 1,
     pointsPerCurrencyValue: 100
 };
@@ -43,4 +44,14 @@ test('عيد الميلاد: يُضاف مع نقاط الفاتورة ويُس�
     });
     assert.equal(second.birthdayBonus, 0);
     assert.equal(second.customer.points, 355);
+});
+
+test('عيد الميلاد: نافذة الاستحقاق تمنح مرة واحدة فقط خلال السنة', () => {
+    const settingsWithWindow = { ...settings, birthdayRewardWindowDays: 7 };
+    const customer = { id: 'c4', name: 'ليان', birthday: '1993-03-10', points: 0, totalSpend: 0 };
+    assert.equal(birthdayBonusFor(customer, { settings: settingsWithWindow, at: new Date('2026-03-09T12:00:00') }), 0);
+    assert.equal(birthdayBonusFor(customer, { settings: settingsWithWindow, at: new Date('2026-03-10T09:00:00') }), 150);
+    assert.equal(birthdayBonusFor({ ...customer, lastBirthdayRewardYear: 2026 }, { settings: settingsWithWindow, at: new Date('2026-03-15T12:00:00') }), 0);
+    assert.equal(birthdayBonusFor({ ...customer, lastBirthdayRewardYear: 2025 }, { settings: settingsWithWindow, at: new Date('2026-03-15T12:00:00') }), 150);
+    assert.equal(birthdayBonusFor(customer, { settings: settingsWithWindow, at: new Date('2026-03-18T12:00:00') }), 0);
 });

@@ -260,8 +260,14 @@ export default {
 
 function renderTab(ctx, { tab, entries, accounts, pl, vat, balances }) {
     if (tab === 'journal') {
-        const rows = [...entries].sort((a, b) => new Date(b.date) - new Date(a.date) || String(b.id).localeCompare(String(a.id))).slice(0, 250);
-        return table({
+        const allRows = [...entries].sort((a, b) => new Date(b.date) - new Date(a.date) || String(b.id).localeCompare(String(a.id)));
+        const rows = allRows.slice(0, 250);
+        return `<div class="toolbar">
+            <div class="search-box" style="max-width:320px"><i class="fa-solid fa-magnifying-glass"></i>
+                <input type="search" placeholder="ابحث برقم القيد أو البيان…" data-filter-scope="#journalTable"></div>
+            <span class="notice" style="margin-inline-start:auto">${num(rows.length)} قيد${allRows.length > 250 ? ` من ${num(allRows.length)}` : ''}</span>
+        </div>
+        <div id="journalTable">${table({
             columns: [
                 { label: 'القيد', render: j => `<div class="cell-main">${esc(j.id)}</div><span class="cell-sub">${formatDate(j.date)}</span>` },
                 { label: 'البيان', render: j => `<span class="small">${esc(j.memo || '—')}</span>` },
@@ -271,8 +277,9 @@ function renderTab(ctx, { tab, entries, accounts, pl, vat, balances }) {
                 { label: '', align: 'left', render: j => `<button class="icon-btn ghost" data-act="journal-details" data-id="${j.id}" title="تفاصيل"><i class="fa-solid fa-eye"></i></button>` }
             ],
             rows,
-            emptyText: 'لا قيود في هذه الفترة'
-        });
+            emptyText: 'لا قيود في هذه الفترة',
+            rowAttrs: j => `data-filter-item data-filter-text="${esc(j.id)} ${esc(j.memo || '')} ${esc(j.refType || '')}"`
+        })}<div class="empty-inline hidden" data-filter-empty><i class="fa-regular fa-face-frown"></i><span>لا نتائج</span></div></div>`;
     }
 
     if (tab === 'trial') {

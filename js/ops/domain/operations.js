@@ -36,6 +36,63 @@ export const DEFAULT_SETTINGS = {
     negativeStockAllowed: false
 };
 
+/**
+ * رصيد المورد = المستحق من أوامر الشراء (الإجمالي − المسدد) − سدادات قيود المورد.
+ * يُستخدم كمرجع عند غياب رصيد مخزّن، ويُحدَّث الرصيد المخزّن عند الاستلام والسداد.
+ */
+export function supplierBalance(state, supplierId) {
+    const supplier = (state.suppliers || []).find(entry => entry.id === supplierId);
+    // أوامر الشراء غير المستلمة (مسودة/مرسلة) ليست التزاماً بعد. الجزئي يُحتسب
+    // من إجمالي استلاماته الفعلية، والمستلم القديم بلا receipts يُحتسب إجماليه.
+    const owed = (state.purchaseOrders || [])
+        .filter(po => po.supplierId === supplierId && po.status !== 'cancelled')
+        .reduce((total, po) => {
+            const receipts = Array.isArray(po.receipts) ? po.receipts : [];
+            if (receipts.length) {
+                return total + receipts.reduce((sumValue, entry) => sumValue
+                    + Math.max(0, Math.round((Number(entry.total) || 0) - (Number(entry.paid) || 0))), 0);
+            }
+            if (!['received', 'partially_received'].includes(po.status)) return total;
+            return total + Math.max(0, Math.round((Number(po.total) || 0) - (Number(po.paid) || 0)));
+        }, 0);
+    // صافي أثر قيود المورد على الذمم الدائنة: مدين السداد يخفّض، دائن التسوية يرفع.
+    const settled = (state.journals || [])
+        .filter(journal => journal.refType === 'supplier' && journal.refId === supplierId
+            && journal.status !== 'void' && journal.status !== 'draft')
+        .reduce((total, journal) => total + (journal.lines || [])
+            .filter(line => line.account === ACCOUNTS.PAYABLE)
+            .reduce((sumValue, line) => sumValue + (Number(line.debit) || 0) - (Number(line.credit) || 0), 0), 0);
+    const movements = owed - settled;
+    const stored = supplier?.balance;
+    const hasStored = stored !== undefined && stored !== null && stored !== '' && Number.isFinite(Number(stored));
+    // الرصيد المخزّن تراكمي (افتتاحي + حركات). نستعيد منه الرصيد الافتتاحي كي لا يضيع
+    // عند أول استلام أو سداد، مع دعم openingBalance الصريح للموردين الجدد.
+    const explicitOpening = supplier?.openingBalance;
+    const opening = explicitOpening !== undefined && explicitOpening !== null && explicitOpening !== ''
+        && Number.isFinite(Number(explicitOpening))
+        ? Math.max(0, Math.round(Number(explicitOpening)))
+        : hasStored ? Math.max(0, Math.round(Number(stored) - movements)) : 0;
+    return Math.max(0, opening + movements);
+}
+
+/** سدادات المورد المسجلة كقيود مرتبطة به (مرجع supplier/refId). */
+export function supplierPayments(state, supplierId) {
+    return (state.journals || [])
+        .filter(journal => journal.refType === 'supplier' && journal.refId === supplierId
+            && journal.status !== 'void' && journal.status !== 'draft')
+        .map(journal => {
+            const payable = (journal.lines || []).filter(line => line.account === ACCOUNTS.PAYABLE);
+            const amount = payable.reduce((total, line) => total + (Number(line.debit) || 0) - (Number(line.credit) || 0), 0);
+            return {
+                journalId: journal.id,
+                at: journal.date,
+                memo: journal.memo || '',
+                amount: Math.max(0, Math.round(amount))
+            };
+        })
+        .filter(entry => entry.amount > 0);
+}
+
 export function createEmptyState(tenant = {}) {
     return {
         tenant: {
@@ -93,11 +150,21 @@ function cloneState(state) {
         deliveries: [...(state.deliveries || [])],
         sessions: (state.sessions || []).map(session => ({ ...session })),
         drivers: [...(state.drivers || [])],
-        purchaseOrders: (state.purchaseOrders || []).map(order => ({
-            ...order,
-            lines: (order.lines || []).map(line => ({ ...line })),
-            receipts: (order.receipts || []).map(receipt => ({ ...receipt, lines: (receipt.lines || []).map(line => ({ ...line })) }))
-        })),
+        purchaseOrders: (state.purchaseOrders || []).map(order => {
+            const copy = {
+                ...order,
+                lines: (order.lines || []).map(line => ({ ...line }))
+            };
+            // لا نضيف receipts فارغة لأمر قديم بلا استلامات: الإضافة كانت تجعل
+            // diffState يعتبر الأمر القديم معدّلاً فيرفضه append-only.
+            if (Array.isArray(order.receipts)) {
+                copy.receipts = order.receipts.map(receipt => ({
+                    ...receipt,
+                    lines: (receipt.lines || []).map(line => ({ ...line }))
+                }));
+            }
+            return copy;
+        }),
         domains: [...(state.domains || [])],
         auditLog: [...(state.auditLog || [])],
         counters: { ...(state.counters || {}) }
@@ -268,12 +335,24 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
     });
 
     // البيع الآجل بلا دفعات لا يُحوَّل تلقائياً إلى نقد — وإلا صار مدفوعاً زوراً
-    const payments = draft.payments && draft.payments.length
+    let payments = draft.payments && draft.payments.length
         ? draft.payments
         : (draft.allowCredit ? [] : [{ method: draft.paymentMethod || 'cash', amount: totals.total }]);
+    const beforeCredit = validatePayments(payments, totals.total);
+    // أي متبقٍ في فاتورة آجلة يُسجَّل كسطر «آجل» واحد، حتى يُقيَّد في الذمم
+    // المدينة بدل أن يختفي أو يُقيَّد نقداً. الفواتير غير المسموح لها بالآجل
+    // تُرفَض لاحقاً في الواجهة/السيرفر إذا بقي متبقٍ.
+    if (draft.allowCredit && beforeCredit.due > 0) {
+        payments = [
+            ...payments.filter(p => p.method !== 'credit'),
+            { method: 'credit', amount: beforeCredit.due }
+        ];
+    }
     const pay = validatePayments(payments, totals.total);
     if (pay.due > 0 && !draft.allowCredit) warnings.push(`المتبقي ${(pay.due / 100).toFixed(2)} غير مدفوع`);
-    const status = pay.due === 0 ? 'paid' : (draft.allowCredit ? 'open' : 'paid');
+    // الحالة المخزّنة لا تستخدم 'partial' (حالة تحليلية داخل validatePayments)؛
+    // أي متبقٍ يظهر 'open' ليتوافق مع شاشات المبيعات والآجل.
+    const status = pay.due === 0 ? 'paid' : 'open';
 
     next.counters.sales = (next.counters.sales || 0) + 1;
     const sale = buildSale({
@@ -432,7 +511,8 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
  * نسبة المبلغ. إن لم تُحدَّد أصناف لاسترداد جزئي فلا يُعاد مخزون.
  */
 export function refundSaleCompletely(state, saleId, {
-    amount = null, reason = '', by = 'manager', items = null, token = null, fingerprint = null
+    amount = null, reason = '', by = 'manager', items = null, token = null, fingerprint = null,
+    refundAccount = null
 } = {}) {
     const next = cloneState(state);
     const idx = next.sales.findIndex(s => s.id === saleId);
@@ -530,15 +610,56 @@ export function refundSaleCompletely(state, saleId, {
     }
 
     // ---- القيد ----
-    const refundAccount = sale.channel === 'delivery' && (sale.payments || []).some(p => p.method === 'cash')
-        ? ACCOUNTS.DRIVER_CASH
-        : ACCOUNTS.CASH;
+    // إذا كانت الفاتورة آجلة/غير مسددة، يُخصم الاسترداد من ذمم العميل أولاً،
+    // والنقدي يُرد فقط عن الجزء الذي دُفع فعلاً.
+    const dueBefore = Math.max(0, Number(sale.due) || 0);
+    const paidBefore = Math.max(0, Number(sale.paid) || 0);
+    const receivableBack = Math.min(refundValue, dueBefore);
+    const paidBack = Math.max(0, refundValue - receivableBack);
+    const requestedAccount = refundAccount == null || refundAccount === '' ? null : String(refundAccount);
+    if (requestedAccount && ![ACCOUNTS.CASH, ACCOUNTS.BANK, ACCOUNTS.WALLET, ACCOUNTS.DRIVER_CASH].includes(requestedAccount)) {
+        throw new Error('حساب رد المبلغ غير مدعوم');
+    }
+    // الجزء المدفوع يُرد إلى الوسيلة التي يختارها المستخدم؛ الافتراضي هو
+    // سلوك النظام القديم: نقد الدرج، أو نقد السائق للتوصيل.
+    const targetAccount = requestedAccount
+        || (sale.channel === 'delivery' && (sale.payments || []).some(p => p.method === 'cash')
+            ? ACCOUNTS.DRIVER_CASH
+            : ACCOUNTS.CASH);
+    const cashBack = targetAccount === ACCOUNTS.CASH ? paidBack : 0;
+
+    // رد نقد التوصيل يجب أن يخفّض عهدة السائق أيضاً، لا حساب الأصل فقط.
+    if (targetAccount === ACCOUNTS.DRIVER_CASH && paidBack > 0) {
+        const delivery = (next.deliveries || []).find(entry => entry.id === sale.deliveryId);
+        if (!delivery) throw new Error('لا يوجد توصيل مرتبط بهذه الفاتورة لرد نقد العهدة');
+        delivery.cashRefunded = Math.max(0, Math.round(Number(delivery.cashRefunded) || 0) + paidBack);
+        if (delivery.status === 'delivered') {
+            const driver = (next.drivers || []).find(entry => entry.id === delivery.driverId);
+            if (!driver) throw new Error('السائق غير موجود لرد نقد العهدة');
+            const onHand = Math.max(0, Math.round(Number(driver.cashOnHand) || 0));
+            if (onHand < paidBack) {
+                throw new Error('نقد عهدة السائق غير كافٍ — اختر الصندوق أو البنك لرد المبلغ');
+            }
+            delivery.cashCollected = Math.max(0, Math.round(Number(delivery.cashCollected) || 0) - paidBack);
+            const driverIdx = next.drivers.findIndex(entry => entry.id === driver.id);
+            next.drivers[driverIdx] = { ...driver, cashOnHand: onHand - paidBack };
+        }
+    }
+
     const lines = [
         { account: ACCOUNTS.SALES_DISCOUNTS, debit: revenueBack, credit: 0, memo: 'مردودات مبيعات' },
         { account: ACCOUNTS.VAT_OUTPUT, debit: vatBack, credit: 0, memo: 'عكس ضريبة' }
     ];
     if (tipBack > 0) lines.push({ account: ACCOUNTS.DRIVER_COMMISSION_PAYABLE, debit: tipBack, credit: 0, memo: 'عكس بقشيش' });
-    lines.push({ account: refundAccount, debit: 0, credit: refundValue, memo: 'استرداد نقدي' });
+    if (receivableBack > 0) {
+        lines.push({ account: ACCOUNTS.RECEIVABLE, debit: 0, credit: receivableBack, memo: 'إلغاء ذمم عميل' });
+    }
+    if (paidBack > 0) {
+        lines.push({
+            account: targetAccount, debit: 0, credit: paidBack,
+            memo: targetAccount === ACCOUNTS.CASH ? 'استرداد نقدي' : 'استرداد من حساب دفع'
+        });
+    }
     if (stockRestoredValue > 0) {
         lines.push({ account: ACCOUNTS.INVENTORY, debit: stockRestoredValue, credit: 0, memo: 'إرجاع مخزون' });
         lines.push({ account: ACCOUNTS.COGS, debit: 0, credit: stockRestoredValue, memo: 'عكس تكلفة' });
@@ -562,6 +683,10 @@ export function refundSaleCompletely(state, saleId, {
         token: token || null,
         fingerprint: fingerprint || null,
         amount: refundValue,
+        paidRefund: paidBack,
+        cashRefund: cashBack,
+        refundAccount: targetAccount,
+        receivableRefund: receivableBack,
         taxBack: vatBack,
         tipBack: tipBack,
         revenueBack,
@@ -590,6 +715,8 @@ export function refundSaleCompletely(state, saleId, {
             at: refundEntry.at,
             journalId: journal.id
         },
+        due: Math.max(0, dueBefore - receivableBack),
+        paid: Math.max(0, paidBefore - paidBack),
         status: refundedTotalNext >= total ? 'refunded' : 'partial_refund',
         refundJournalId: journal.id
     };
@@ -616,6 +743,102 @@ export function refundSaleCompletely(state, saleId, {
 
     audit(next, { action: 'refund', entity: 'sale', entityId: sale.id, by, detail: `${refundValue / 100}` });
     return { state: next, sale: next.sales[idx], journal, refund: refundEntry };
+}
+
+/**
+ * تحصيل مبلغ من فاتورة آجلة/غير مسددة. ينشئ قيداً: مدين وسيلة التحصيل،
+ * دائن ذمم العملاء (1100)، ويخفّض due الفاتورة. لا يمسّ sale.payments كي لا
+ * يُحتسب التحصيل مرتين في تقارير وردية البيع الأصلية؛ النقد يدخل الوردية عبر
+ * قيد التحصيل نفسه.
+ */
+export function collectReceivable(state, saleId, {
+    amount = 0, paymentAccount = ACCOUNTS.CASH, date = null, memo = '',
+    by = 'cashier', token = null, fingerprint = null
+} = {}) {
+    const next = cloneState(state);
+    const idx = next.sales.findIndex(sale => sale.id === saleId);
+    if (idx < 0) throw new Error('الفاتورة غير موجودة');
+    const sale = next.sales[idx];
+    const collections = Array.isArray(sale.collections) ? sale.collections : [];
+
+    if (token) {
+        const existing = collections.find(entry => entry.token === token);
+        if (existing) {
+            if (fingerprint && existing.fingerprint && existing.fingerprint !== fingerprint) {
+                throw new Error('مفتاح التحصيل مرتبط بطلب مختلف');
+            }
+            return {
+                state,
+                sale,
+                journal: (next.journals || []).find(entry => entry.id === existing.journalId) || null,
+                collection: existing,
+                duplicate: true
+            };
+        }
+    }
+
+    if (sale.status === 'void') throw new Error('فاتورة ملغاة لا تُحصَّل');
+    if (sale.status === 'refunded') throw new Error('فاتورة مستردة بالكامل لا تُحصَّل');
+    const due = Math.max(0, Math.round(Number(sale.due) || 0));
+    if (due <= 0) throw new Error('لا يوجد مبلغ مستحق على هذه الفاتورة');
+    const value = Math.round(Number(amount) || 0);
+    if (!Number.isFinite(value) || value <= 0) throw new Error('قيمة التحصيل غير صالحة');
+    if (value > due) throw new Error('قيمة التحصيل تتجاوز المتبقي على الفاتورة');
+    if (![ACCOUNTS.CASH, ACCOUNTS.BANK, ACCOUNTS.WALLET].includes(paymentAccount)) {
+        throw new Error('حساب التحصيل غير مدعوم');
+    }
+
+    const day = date ? String(date).slice(0, 10) : dayKey(new Date());
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('تاريخ التحصيل غير صالح');
+    const memoText = String(memo || `تحصيل فاتورة ${sale.number || sale.id}`).slice(0, 240);
+
+    next.counters.journal = (next.counters.journal || 0) + 1;
+    const journal = createJournal({
+        date: new Date(`${day}T12:00:00.000Z`),
+        memo: memoText,
+        lines: [
+            { account: paymentAccount, debit: value, credit: 0, memo: 'تحصيل من عميل' },
+            { account: ACCOUNTS.RECEIVABLE, debit: 0, credit: value, memo: 'تخفيض ذمم العملاء' }
+        ],
+        refType: 'receivable',
+        refId: sale.id,
+        branchId: sale.branchId,
+        createdBy: by
+    });
+    journal.id = sequenceRef('JV', next.counters.journal, Number(day.slice(0, 4)));
+    next.journals.push(journal);
+
+    const total = Math.round(Number(sale.total) || 0);
+    const dueAfter = Math.max(0, due - value);
+    const paidAfter = Math.min(total, Math.max(0, Math.round(Number(sale.paid) || 0)) + value);
+    const collection = {
+        id: newId('rcpt'),
+        token,
+        fingerprint,
+        journalId: journal.id,
+        at: new Date().toISOString(),
+        date: day,
+        amount: value,
+        paymentAccount,
+        memo: memoText,
+        by
+    };
+    next.sales[idx] = {
+        ...sale,
+        paid: paidAfter,
+        due: dueAfter,
+        status: dueAfter === 0
+            ? (['refunded', 'partial_refund'].includes(sale.status) ? sale.status : 'paid')
+            : (sale.status === 'paid' ? 'open' : sale.status),
+        paidAt: dueAfter === 0 ? new Date().toISOString() : sale.paidAt || null,
+        lastCollectionAt: collection.at,
+        collections: [...collections, collection]
+    };
+    audit(next, {
+        action: 'sale.collect', entity: 'sale', entityId: sale.id, by,
+        detail: `${(value / 100).toFixed(2)} • ${dueAfter === 0 ? 'مكتمل' : 'جزئي'}`
+    });
+    return { state: next, sale: next.sales[idx], journal, collection, duplicate: false };
 }
 
 // ---------------- أوامر الشراء والاستلام ----------------
@@ -713,6 +936,16 @@ export function receivePurchaseOrder(state, poId, { receivedLines = null, paid =
     const vat = pct(subtotal, settingsOf(next).vatRate);
     const total = subtotal + vat;
     const paidMinor = Math.max(0, Math.round(Number(paid) || 0));
+    // لا يُسمح بدفع أكثر من قيمة الاستلام: الفرق كان يُقيَّد سابقاً في حساب تسوية
+    // عام بصمت. الدفعة المقدمة للمورد تحتاج مستنداً مستقلاً، لا استلاماً أكبر.
+    if (paidMinor > total) {
+        throw new Error('المبلغ المدفوع يتجاوز إجمالي قيمة الاستلام');
+    }
+    // «آجل» في الاستلام يعني أن المبلغ كله ذمة مورد؛ لا يجوز معه دفع الآن،
+    // وإلا قُيّد الدفع في حساب غير الصندوق/البنك.
+    if (paymentMethod === 'credit' && paidMinor > 0) {
+        throw new Error('الاستلام الآجل لا يقبل مبلغاً مدفوعاً الآن');
+    }
 
     next.counters.journal = (next.counters.journal || 0) + 1;
     const journal = createJournal({
@@ -745,6 +978,17 @@ export function receivePurchaseOrder(state, poId, { receivedLines = null, paid =
     po.paid = po.receipts.reduce((sumValue, entry) => sumValue + entry.paid, 0);
     if (invoiceNo) po.invoiceNo = invoiceNo;
     po.journalId = journal.id;
+
+    // ربط الاستلام برصيد المورد: الجزء غير المسدد يزيد الذمم الدائنة.
+    const supplier = (next.suppliers || []).find(entry => entry.id === po.supplierId);
+    if (supplier) {
+        const onCredit = Math.max(0, total - paidMinor);
+        const stored = supplier.balance;
+        supplier.balance = stored !== undefined && stored !== null && stored !== '' && Number.isFinite(Number(stored))
+            ? Math.max(0, Math.round(Number(stored) + onCredit))
+            : supplierBalance(next, supplier.id);
+        supplier.lastPurchaseAt = new Date(now).toISOString();
+    }
 
     audit(next, { action: 'po.receive', entity: 'purchaseOrder', entityId: po.id, by, detail: `${po.number} • ${(total / 100).toFixed(2)}${fullyReceived ? '' : ' • جزئي'}` });
     return { state: next, purchaseOrder: po, journal, receipt: { lines: receiptLines, subtotal, vat, total, fullyReceived } };
@@ -922,24 +1166,86 @@ export function openShift(state, { branchId, cashier, openingFloat = 0 }) {
     return { state: next, session };
 }
 
+/**
+ * حركة النقد الخارجة من الدرج خلال وردية: مصروفات نقدية، سداد مورد نقداً،
+ * ودفعات استلام أوامر الشراء. تُستثنى قيود البيع/الاسترداد لأن shiftTotals
+ * يحتسبها من مدفوعات الفواتير، وقيود تسوية الوردية نفسها.
+ */
+export function shiftCashMovements(state, session) {
+    if (!session) return { cashIn: 0, cashOut: 0, net: 0 };
+    const from = new Date(session.openedAt || 0).getTime();
+    const to = session.closedAt ? new Date(session.closedAt).getTime() : Date.now();
+    let cashIn = 0;
+    let cashOut = 0;
+    for (const journal of state.journals || []) {
+        if (!journal || journal.status === 'void' || journal.status === 'draft') continue;
+        if (['sale', 'shift'].includes(journal.refType)) continue;
+        if (journal.refType === 'refund') {
+            // استرداد فاتورة من نفس الوردية يُخصم أصلاً في shiftTotals من نقد
+            // المبيعات؛ استرداد فاتورة قديمة أثناء الوردية يجب أن يخرج من الدرج.
+            const sale = (state.sales || []).find(entry => entry.id === journal.refId);
+            if (sale && sale.sessionId === session.id) continue;
+        }
+        if (session.branchId && journal.branchId && journal.branchId !== session.branchId) continue;
+        const at = new Date(journal.createdAt || journal.date || 0).getTime();
+        if (!Number.isFinite(at) || at < from || at > to) continue;
+        for (const line of journal.lines || []) {
+            if (line.account !== ACCOUNTS.CASH) continue;
+            cashIn += Number(line.debit) || 0;
+            cashOut += Number(line.credit) || 0;
+        }
+    }
+    cashIn = Math.max(0, Math.round(cashIn));
+    cashOut = Math.max(0, Math.round(cashOut));
+    return { cashIn, cashOut, net: cashIn - cashOut };
+}
+
+/** صافي النقد الخارج من الدرج (متوافق مع الاستخدامات السابقة). */
+export function shiftCashOut(state, session) {
+    return shiftCashMovements(state, session).cashOut;
+}
+
+/**
+ * ملخص وردية واحد لكل الشاشات والسيرفر: مبيعات + حركة نقد داخل/خارج +
+ * النقد المتوقع. الوردية المقفلة تعيد الرقم المثبَّت إن وُجد، والجارية تُحسب
+ * لحظياً من نفس المحرك.
+ */
+export function shiftSummary(state, session, { useStored = true } = {}) {
+    if (!session) return null;
+    const sales = (state.sales || []).filter(sale => sale.sessionId === session.id);
+    const totals = shiftTotals(sales, { openingFloat: session.openingFloat || 0 });
+    const stored = useStored && session.status === 'closed'
+        && Number.isFinite(Number(session.cashOut));
+    const movements = stored
+        ? { cashIn: Number(session.cashIn) || 0, cashOut: Number(session.cashOut) || 0 }
+        : shiftCashMovements(state, session);
+    const expectedCash = stored && Number.isFinite(Number(session.expectedCash))
+        ? Number(session.expectedCash)
+        : Math.max(0, totals.expectedCash + movements.cashIn - movements.cashOut);
+    return { ...totals, ...movements, expectedCash, stored };
+}
+
 export function closeShift(state, { sessionId, countedCash = 0, by = 'cashier', notes = '' }) {
     const next = cloneState(state);
     const session = next.sessions.find(s => s.id === sessionId);
     if (!session) throw new Error('الوردية غير موجودة');
     if (session.status !== 'open') throw new Error('الوردية مغلقة مسبقاً');
 
-    const sales = next.sales.filter(s => s.sessionId === sessionId);
-    const totals = shiftTotals(sales, { openingFloat: session.openingFloat });
+    const summary = shiftSummary(next, session, { useStored: false });
+    const { cashIn, cashOut } = summary;
+    const expectedCash = summary.expectedCash;
     const counted = Math.max(0, Math.round(Number(countedCash) || 0));
-    const variance = counted - totals.expectedCash;
+    const variance = counted - expectedCash;
 
     session.status = 'closed';
     session.closedAt = new Date().toISOString();
     session.countedCash = counted;
-    session.expectedCash = totals.expectedCash;
-    session.salesCount = totals.count;
+    session.cashIn = cashIn;
+    session.cashOut = cashOut;
+    session.expectedCash = expectedCash;
+    session.salesCount = summary.count;
     session.variance = variance;
-    session.totals = totals;
+    session.totals = summary;
     session.notes = notes;
 
     if (variance !== 0) {
@@ -962,7 +1268,7 @@ export function closeShift(state, { sessionId, countedCash = 0, by = 'cashier', 
         session.journalId = journal.id;
     }
     audit(next, { action: 'shift.close', entity: 'session', entityId: session.id, by, detail: `فرق ${variance}` });
-    return { state: next, session, totals };
+    return { state: next, session, totals: summary };
 }
 
 // ---------------- التوصيل ----------------
@@ -1021,7 +1327,9 @@ export function updateDeliveryStatus(state, { deliveryId, status, note = '', by 
         delivery.tip = settings.delivery.tipGoesToDriver === false ? 0 : delivery.tip;
         delivery.tipPayout = commission.tip;
         delivery.payoutTotal = commission.payout;
-        delivery.cashCollected = delivery.cod ? delivery.orderTotal : 0;
+        delivery.cashCollected = delivery.cod
+            ? Math.max(0, Math.round((Number(delivery.orderTotal) || 0) - (Number(delivery.cashRefunded) || 0)))
+            : 0;
 
         // عمولة السائق: مصروف مقابل التزام.
         // البقشيش سبق أن قُيّد التزاماً عند البيع، فلا نكرّر تحميله كمصروف.
@@ -1136,7 +1444,9 @@ export function payDriverCommission(state, { driverId, amount = null, by = 'acco
 
 export function settleVat(state, { from, to, by = 'accountant', now = new Date() }) {
     const next = cloneState(state);
-    const journals = next.journals;
+    // الإقفال تراكمي على كل القيود السارية، لا على فترة الواجهة؛ القيود
+    // الملغاة/المسودات لا تدخل في رصيد الضريبة.
+    const journals = (next.journals || []).filter(j => j && j.status !== 'void' && j.status !== 'draft');
     const outputVat = sum(journals.flatMap(j => j.lines || []).filter(l => l.account === ACCOUNTS.VAT_OUTPUT).map(l => (l.credit || 0) - (l.debit || 0)));
     const inputVat = sum(journals.flatMap(j => j.lines || []).filter(l => l.account === ACCOUNTS.VAT_INPUT).map(l => (l.debit || 0) - (l.credit || 0)));
     if (outputVat === 0 && inputVat === 0) throw new Error('لا توجد ضريبة لإقفالها');
@@ -1203,8 +1513,10 @@ export function dashboardMetrics(state, { from, to, branchId = null } = {}) {
     const orders = sales.length;
     const guests = sum(sales.map(s => (s.items || []).reduce((a, i) => a + (i.qty || 0), 0)));
     const lowStock = (state.items || []).filter(i => {
-        const lvl = (state.levels || []).find(l => l.itemId === i.id && (!branchId || l.branchId === branchId));
-        return lvl && i.reorderPoint && lvl.qty <= i.reorderPoint;
+        const levels = (state.levels || [])
+            .filter(l => l.itemId === i.id && (!branchId || l.branchId === branchId));
+        const qty = levels.reduce((total, l) => total + (Number(l.qty) || 0), 0);
+        return levels.length > 0 && i.reorderPoint && qty <= i.reorderPoint;
     }).length;
     const openDeliveries = (state.deliveries || []).filter(d => ['pending', 'assigned', 'picked_up', 'on_the_way'].includes(d.status) && (!branchId || d.branchId === branchId)).length;
     return {

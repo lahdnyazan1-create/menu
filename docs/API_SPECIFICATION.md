@@ -147,7 +147,7 @@ Content-Type: application/json  # للطلبات المتغيرة
 | Group | Endpoints | ملاحظات |
 |---|---|---|
 | Auth | `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout` | Refresh صريح |
-| POS/Sales | `POST /api/v1/sales`, `POST /api/v1/sales/{id}/refund`, `GET /api/v1/sales/{id}` | السيرفر يحسب |
+| POS/Sales | `POST /api/v1/sales`, `POST /api/v1/refunds`, `POST /api/v1/sales/{id}/collect`, `GET /api/v1/sales/{id}` | السيرفر يحسب؛ التحصيل يقبل `{idempotencyKey,amount,paymentAccount,date,memo}` |
 | Cash | `POST /api/v1/cash-sessions`, `POST /api/v1/cash-sessions/{id}/close` | — |
 | Inventory | `GET/POST /api/v1/inventory/items`, `POST /api/v1/inventory/movements`, `POST /api/v1/inventory/counts` | Domain validation |
 | Purchasing | `GET/POST /api/v1/purchase-orders`, `POST /api/v1/purchase-orders/{id}/send`, `POST /api/v1/purchase-orders/{id}/receive` | استلام جزئي/كامل + Idempotency |
@@ -171,6 +171,8 @@ Content-Type: application/json  # للطلبات المتغيرة
 
 | Endpoint | الصلاحية | الطلب/الاستجابة |
 |---|---|---|
+| `POST /api/v1/sales/{id}/collect` | `sales.create` | `{idempotencyKey,amount,paymentAccount,date?,memo?}`؛ يرفض `amount > due` (400 `OVERPAYMENT`) و`due=0` (409 `NOTHING_DUE`)؛ القيد مدين صندوق/بنك/محفظة ودائن `1100`. يُثبِّت تحديث الفاتورة عبر `overwriteStores:['sales']` |
+| `POST /api/v1/refunds` | `sales.refund` | `{idempotencyKey,saleId,amount?,reason?,items?,refundAccount?}`؛ `refundAccount` ∈ `1000/1010/1020/1030`. يُلغي الذمة أولاً ثم يرد المدفوع؛ `cashRefund` للصندوق فقط. يحدّث `sales` و`deliveries` عبر `overwriteStores` |
 | `GET /api/v1/inventory/balances?branchId&low=1` | `inventory.view` | `rows[{itemId,name,unit,qty,avgCost,value,minQty,low}]` |
 | `GET /api/v1/inventory/movements?branchId&itemId&limit&cursor` | `inventory.view` | حركات مثبتة + `total/hasMore/nextCursor` |
 | `POST /api/v1/inventory/receipts` | `inventory.receive` | `{idempotencyKey,branchId,lines[{itemId,qty,unitCost}],supplierId?,invoiceNo?,paid?,paymentMethod?}` |

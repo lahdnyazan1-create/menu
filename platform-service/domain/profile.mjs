@@ -143,6 +143,7 @@ const SETTINGS_NUMBER_LIMITS = {
     referralPoints: [0, 1000000],
     welcomePoints: [0, 1000000],
     birthdayRewardPoints: [0, 1000000],
+    birthdayRewardWindowDays: [0, 60],
     copies: [1, 5],
     paperWidth: [40, 120],
     openingFloat: [0, 10000000]
@@ -193,8 +194,8 @@ export function normalizeSettingsPatch(patch = {}, current = {}) {
         next.loyalty = mergeSection(next.loyalty, patch.loyalty, [
             'enabled', 'pointsPerCurrency', 'pointsPerCurrencyValue', 'minRedeemPoints',
             'maxRedeemPctOfBill', 'expiryDays', 'referralPoints', 'welcomePoints',
-            'birthdayRewardEnabled', 'birthdayRewardPoints'
-        ], ['pointsPerCurrency', 'pointsPerCurrencyValue', 'minRedeemPoints', 'maxRedeemPctOfBill', 'expiryDays', 'referralPoints', 'welcomePoints', 'birthdayRewardPoints']);
+            'birthdayRewardEnabled', 'birthdayRewardPoints', 'birthdayRewardWindowDays'
+        ], ['pointsPerCurrency', 'pointsPerCurrencyValue', 'minRedeemPoints', 'maxRedeemPctOfBill', 'expiryDays', 'referralPoints', 'welcomePoints', 'birthdayRewardPoints', 'birthdayRewardWindowDays']);
         if (Array.isArray(patch.loyalty?.tiers)) {
             next.loyalty.tiers = patch.loyalty.tiers.slice(0, 6).map(tier => ({
                 id: text(tier?.id, 20) || 'tier',
