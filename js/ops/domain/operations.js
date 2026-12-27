@@ -150,11 +150,21 @@ function cloneState(state) {
         deliveries: [...(state.deliveries || [])],
         sessions: (state.sessions || []).map(session => ({ ...session })),
         drivers: [...(state.drivers || [])],
-        purchaseOrders: (state.purchaseOrders || []).map(order => ({
-            ...order,
-            lines: (order.lines || []).map(line => ({ ...line })),
-            receipts: (order.receipts || []).map(receipt => ({ ...receipt, lines: (receipt.lines || []).map(line => ({ ...line })) }))
-        })),
+        purchaseOrders: (state.purchaseOrders || []).map(order => {
+            const copy = {
+                ...order,
+                lines: (order.lines || []).map(line => ({ ...line }))
+            };
+            // لا نضيف receipts فارغة لأمر قديم بلا استلامات: الإضافة كانت تجعل
+            // diffState يعتبر الأمر القديم معدّلاً فيرفضه append-only.
+            if (Array.isArray(order.receipts)) {
+                copy.receipts = order.receipts.map(receipt => ({
+                    ...receipt,
+                    lines: (receipt.lines || []).map(line => ({ ...line }))
+                }));
+            }
+            return copy;
+        }),
         domains: [...(state.domains || [])],
         auditLog: [...(state.auditLog || [])],
         counters: { ...(state.counters || {}) }
@@ -340,7 +350,9 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
     }
     const pay = validatePayments(payments, totals.total);
     if (pay.due > 0 && !draft.allowCredit) warnings.push(`المتبقي ${(pay.due / 100).toFixed(2)} غير مدفوع`);
-    const status = pay.due === 0 ? 'paid' : (draft.allowCredit ? 'open' : 'partial');
+    // الحالة المخزّنة لا تستخدم 'partial' (حالة تحليلية داخل validatePayments)؛
+    // أي متبقٍ يظهر 'open' ليتوافق مع شاشات المبيعات والآجل.
+    const status = pay.due === 0 ? 'paid' : 'open';
 
     next.counters.sales = (next.counters.sales || 0) + 1;
     const sale = buildSale({

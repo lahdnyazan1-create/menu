@@ -396,6 +396,7 @@ export function buildDemoState({ days = 21, seed = 20261221, now = new Date() } 
                 customerName: customer?.name || (channel === 'delivery' ? `${pick(['أبو', 'أم'])} ${pick(['خالد', 'سمير', 'نوال', 'رامي'])}` : null),
                 customerPhone: customer?.phone || null,
                 payments: [],
+                allowCredit: method === 'credit',
                 paymentMethod: method,
                 deliveryFee: channel === 'delivery' ? zone.baseFee + Math.round(zone.perKm * between(1, 5)) : 0,
                 deliveryZone: channel === 'delivery' ? zone.id : null,
@@ -409,13 +410,16 @@ export function buildDemoState({ days = 21, seed = 20261221, now = new Date() } 
                 const result = commitSale(state, draft, { by: 'seed', now: createdAt });
                 state = result.state;
                 const sale = result.sale;
-                const tendered = method === 'cash' ? Math.ceil(sale.total / 500) * 500 : sale.total;
-                state.sales[state.sales.length - 1] = {
-                    ...sale,
-                    payments: [{ method, amount: sale.total, tendered }],
-                    paid: sale.total,
-                    change: tendered - sale.total
-                };
+                // الآجل يبقى مفتوحاً بذمته؛ لا نستبدل مدفوعاته/حالته كأنه نقدي.
+                if (method !== 'credit') {
+                    const tendered = method === 'cash' ? Math.ceil(sale.total / 500) * 500 : sale.total;
+                    state.sales[state.sales.length - 1] = {
+                        ...sale,
+                        payments: [{ method, amount: sale.total, tendered }],
+                        paid: sale.total,
+                        change: tendered - sale.total
+                    };
+                }
                 saleIndex++;
             } catch (err) {
                 // في حال نقص مخزون غير متوقع نتجاهل الفاتورة بدل كسر البيانات
