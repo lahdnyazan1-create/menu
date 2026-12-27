@@ -1,6 +1,6 @@
 # Lamsa Menu — الحالة الحالية (CURRENT_STATE)
 
-> **الفرع:** `arena/99270195-menu` · **القاعدة:** `main` (PR #28 مفتوح، غير مدمج)
+> **الفرع:** `arena/99270195-menu` · **القاعدة:** `main` (PR #28 مدموج في `b29fb8a` — منشور على Firebase)
 > **التاريخ:** 2026-12-21 · **الإصدار:** V3 Local-First Hybrid
 >
 > هذا المستند يصف الكود الحالي فقط. المستندات التاريخية عن «الكتابة السحابية
@@ -143,5 +143,8 @@ signature = HMAC-SHA256(secret, message)
 - التفاصيل والأثر: `docs/PRODUCT_IMPROVEMENT_LOG.md`.
 - القرارات والمبررات: `docs/ENGINEERING_DECISIONS.md`.
 - ما لم يُنفَّذ ويحتاج موافقة: `docs/REMAINING_WORK.md`.
-- **لم تُشغَّل** اختبارات/build/lint في هذه الجولة؛ أرقام §6 أعلاه من جولة سابقة
-  ولا تُعد دليلاً على هذه التغييرات.
+- **التحقق قبل النشر:** `npm test` 412 ناجح / 9 متخطى / 0 فشل، `npm run check` 14/14،
+  `pwa:check` و`functions:build` ناجحان.
+- **النشر:** Firebase Hosting + Firestore rules/indexes — run `52122504594`،
+  والتحقق الآلي أعاد HTTP 200 لكل المسارات المطلوبة.
+- **لم يُنشر:** Cloud Functions (يحتاج Blaze وأسراراً). **التحقق اليدوي على الإنتاج ما زال مطلوباً.**
