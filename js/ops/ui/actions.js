@@ -118,10 +118,10 @@ export function createActions(app) {
             );
         },
 
-        async refundSale(saleId, amount, reason) {
+        async refundSale(saleId, amount, reason, refundAccount = null) {
             if (app.store.mode === 'service' && app.store.refundSale) {
                 try {
-                    const result = await app.store.refundSale(saleId, amount, reason);
+                    const result = await app.store.refundSale(saleId, amount, reason, refundAccount);
                     await app.store.reload();
                     ok('تم تنفيذ الاسترداد وعكس القيد');
                     app.rerender();
@@ -134,7 +134,9 @@ export function createActions(app) {
             }
             return perform(
                 () => {
-                    const result = ops.refundSaleCompletely(get(), saleId, { amount, reason, by: app.user?.name || 'manager' });
+                    const result = ops.refundSaleCompletely(get(), saleId, {
+                        amount, reason, refundAccount, by: app.user?.name || 'manager'
+                    });
                     set(result.state);
                     return result;
                 },

@@ -634,7 +634,7 @@ export function createServiceStore({
         },
 
         /** استرداد خادمي: المبلغ والقيود وعكس المخزون كلها على السيرفر */
-        async refundSale(saleId, amount, reason) {
+        async refundSale(saleId, amount, reason, refundAccount = null) {
             if (!transport?.request) throw new Error('الاسترداد الخادمي يتطلب خدمة مطعم محلية');
             const idempotencyKey = globalThis.crypto?.randomUUID?.()
                 || `refund-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -642,7 +642,8 @@ export function createServiceStore({
                 idempotencyKey,
                 saleId,
                 amount: amount == null ? null : Number(amount),
-                reason: String(reason || '').slice(0, 200)
+                reason: String(reason || '').slice(0, 200),
+                ...(refundAccount ? { refundAccount: String(refundAccount) } : {})
             });
             await reloadState();
             return result;

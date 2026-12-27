@@ -499,7 +499,8 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
  * نسبة المبلغ. إن لم تُحدَّد أصناف لاسترداد جزئي فلا يُعاد مخزون.
  */
 export function refundSaleCompletely(state, saleId, {
-    amount = null, reason = '', by = 'manager', items = null, token = null, fingerprint = null
+    amount = null, reason = '', by = 'manager', items = null, token = null, fingerprint = null,
+    refundAccount = null
 } = {}) {
     const next = cloneState(state);
     const idx = next.sales.findIndex(s => s.id === saleId);
@@ -602,10 +603,37 @@ export function refundSaleCompletely(state, saleId, {
     const dueBefore = Math.max(0, Number(sale.due) || 0);
     const paidBefore = Math.max(0, Number(sale.paid) || 0);
     const receivableBack = Math.min(refundValue, dueBefore);
-    const cashBack = Math.max(0, refundValue - receivableBack);
-    const refundAccount = sale.channel === 'delivery' && (sale.payments || []).some(p => p.method === 'cash')
-        ? ACCOUNTS.DRIVER_CASH
-        : ACCOUNTS.CASH;
+    const paidBack = Math.max(0, refundValue - receivableBack);
+    const requestedAccount = refundAccount == null || refundAccount === '' ? null : String(refundAccount);
+    if (requestedAccount && ![ACCOUNTS.CASH, ACCOUNTS.BANK, ACCOUNTS.WALLET, ACCOUNTS.DRIVER_CASH].includes(requestedAccount)) {
+        throw new Error('حساب رد المبلغ غير مدعوم');
+    }
+    // الجزء المدفوع يُرد إلى الوسيلة التي يختارها المستخدم؛ الافتراضي هو
+    // سلوك النظام القديم: نقد الدرج، أو نقد السائق للتوصيل.
+    const targetAccount = requestedAccount
+        || (sale.channel === 'delivery' && (sale.payments || []).some(p => p.method === 'cash')
+            ? ACCOUNTS.DRIVER_CASH
+            : ACCOUNTS.CASH);
+    const cashBack = targetAccount === ACCOUNTS.CASH ? paidBack : 0;
+
+    // رد نقد التوصيل يجب أن يخفّض عهدة السائق أيضاً، لا حساب الأصل فقط.
+    if (targetAccount === ACCOUNTS.DRIVER_CASH && paidBack > 0) {
+        const delivery = (next.deliveries || []).find(entry => entry.id === sale.deliveryId);
+        if (!delivery) throw new Error('لا يوجد توصيل مرتبط بهذه الفاتورة لرد نقد العهدة');
+        delivery.cashRefunded = Math.max(0, Math.round(Number(delivery.cashRefunded) || 0) + paidBack);
+        if (delivery.status === 'delivered') {
+            const driver = (next.drivers || []).find(entry => entry.id === delivery.driverId);
+            if (!driver) throw new Error('السائق غير موجود لرد نقد العهدة');
+            const onHand = Math.max(0, Math.round(Number(driver.cashOnHand) || 0));
+            if (onHand < paidBack) {
+                throw new Error('نقد عهدة السائق غير كافٍ — اختر الصندوق أو البنك لرد المبلغ');
+            }
+            delivery.cashCollected = Math.max(0, Math.round(Number(delivery.cashCollected) || 0) - paidBack);
+            const driverIdx = next.drivers.findIndex(entry => entry.id === driver.id);
+            next.drivers[driverIdx] = { ...driver, cashOnHand: onHand - paidBack };
+        }
+    }
+
     const lines = [
         { account: ACCOUNTS.SALES_DISCOUNTS, debit: revenueBack, credit: 0, memo: 'مردودات مبيعات' },
         { account: ACCOUNTS.VAT_OUTPUT, debit: vatBack, credit: 0, memo: 'عكس ضريبة' }
@@ -614,8 +642,11 @@ export function refundSaleCompletely(state, saleId, {
     if (receivableBack > 0) {
         lines.push({ account: ACCOUNTS.RECEIVABLE, debit: 0, credit: receivableBack, memo: 'إلغاء ذمم عميل' });
     }
-    if (cashBack > 0) {
-        lines.push({ account: refundAccount, debit: 0, credit: cashBack, memo: 'استرداد نقدي' });
+    if (paidBack > 0) {
+        lines.push({
+            account: targetAccount, debit: 0, credit: paidBack,
+            memo: targetAccount === ACCOUNTS.CASH ? 'استرداد نقدي' : 'استرداد من حساب دفع'
+        });
     }
     if (stockRestoredValue > 0) {
         lines.push({ account: ACCOUNTS.INVENTORY, debit: stockRestoredValue, credit: 0, memo: 'إرجاع مخزون' });
@@ -640,7 +671,9 @@ export function refundSaleCompletely(state, saleId, {
         token: token || null,
         fingerprint: fingerprint || null,
         amount: refundValue,
+        paidRefund: paidBack,
         cashRefund: cashBack,
+        refundAccount: targetAccount,
         receivableRefund: receivableBack,
         taxBack: vatBack,
         tipBack: tipBack,
@@ -671,7 +704,7 @@ export function refundSaleCompletely(state, saleId, {
             journalId: journal.id
         },
         due: Math.max(0, dueBefore - receivableBack),
-        paid: Math.max(0, paidBefore - cashBack),
+        paid: Math.max(0, paidBefore - paidBack),
         status: refundedTotalNext >= total ? 'refunded' : 'partial_refund',
         refundJournalId: journal.id
     };
@@ -1160,17 +1193,35 @@ export function shiftCashOut(state, session) {
     return shiftCashMovements(state, session).cashOut;
 }
 
+/**
+ * ملخص وردية واحد لكل الشاشات والسيرفر: مبيعات + حركة نقد داخل/خارج +
+ * النقد المتوقع. الوردية المقفلة تعيد الرقم المثبَّت إن وُجد، والجارية تُحسب
+ * لحظياً من نفس المحرك.
+ */
+export function shiftSummary(state, session, { useStored = true } = {}) {
+    if (!session) return null;
+    const sales = (state.sales || []).filter(sale => sale.sessionId === session.id);
+    const totals = shiftTotals(sales, { openingFloat: session.openingFloat || 0 });
+    const stored = useStored && session.status === 'closed'
+        && Number.isFinite(Number(session.cashOut));
+    const movements = stored
+        ? { cashIn: Number(session.cashIn) || 0, cashOut: Number(session.cashOut) || 0 }
+        : shiftCashMovements(state, session);
+    const expectedCash = stored && Number.isFinite(Number(session.expectedCash))
+        ? Number(session.expectedCash)
+        : Math.max(0, totals.expectedCash + movements.cashIn - movements.cashOut);
+    return { ...totals, ...movements, expectedCash, stored };
+}
+
 export function closeShift(state, { sessionId, countedCash = 0, by = 'cashier', notes = '' }) {
     const next = cloneState(state);
     const session = next.sessions.find(s => s.id === sessionId);
     if (!session) throw new Error('الوردية غير موجودة');
     if (session.status !== 'open') throw new Error('الوردية مغلقة مسبقاً');
 
-    const sales = next.sales.filter(s => s.sessionId === sessionId);
-    const totals = shiftTotals(sales, { openingFloat: session.openingFloat });
-    const movements = shiftCashMovements(next, session);
-    const { cashIn, cashOut } = movements;
-    const expectedCash = Math.max(0, totals.expectedCash + cashIn - cashOut);
+    const summary = shiftSummary(next, session, { useStored: false });
+    const { cashIn, cashOut } = summary;
+    const expectedCash = summary.expectedCash;
     const counted = Math.max(0, Math.round(Number(countedCash) || 0));
     const variance = counted - expectedCash;
 
@@ -1180,9 +1231,9 @@ export function closeShift(state, { sessionId, countedCash = 0, by = 'cashier', 
     session.cashIn = cashIn;
     session.cashOut = cashOut;
     session.expectedCash = expectedCash;
-    session.salesCount = totals.count;
+    session.salesCount = summary.count;
     session.variance = variance;
-    session.totals = totals;
+    session.totals = summary;
     session.notes = notes;
 
     if (variance !== 0) {
@@ -1205,7 +1256,7 @@ export function closeShift(state, { sessionId, countedCash = 0, by = 'cashier', 
         session.journalId = journal.id;
     }
     audit(next, { action: 'shift.close', entity: 'session', entityId: session.id, by, detail: `فرق ${variance}` });
-    return { state: next, session, totals: { ...totals, cashIn, cashOut, expectedCash } };
+    return { state: next, session, totals: summary };
 }
 
 // ---------------- التوصيل ----------------
@@ -1264,7 +1315,9 @@ export function updateDeliveryStatus(state, { deliveryId, status, note = '', by 
         delivery.tip = settings.delivery.tipGoesToDriver === false ? 0 : delivery.tip;
         delivery.tipPayout = commission.tip;
         delivery.payoutTotal = commission.payout;
-        delivery.cashCollected = delivery.cod ? delivery.orderTotal : 0;
+        delivery.cashCollected = delivery.cod
+            ? Math.max(0, Math.round((Number(delivery.orderTotal) || 0) - (Number(delivery.cashRefunded) || 0)))
+            : 0;
 
         // عمولة السائق: مصروف مقابل التزام.
         // البقشيش سبق أن قُيّد التزاماً عند البيع، فلا نكرّر تحميله كمصروف.
@@ -1379,7 +1432,9 @@ export function payDriverCommission(state, { driverId, amount = null, by = 'acco
 
 export function settleVat(state, { from, to, by = 'accountant', now = new Date() }) {
     const next = cloneState(state);
-    const journals = next.journals;
+    // الإقفال تراكمي على كل القيود السارية، لا على فترة الواجهة؛ القيود
+    // الملغاة/المسودات لا تدخل في رصيد الضريبة.
+    const journals = (next.journals || []).filter(j => j && j.status !== 'void' && j.status !== 'draft');
     const outputVat = sum(journals.flatMap(j => j.lines || []).filter(l => l.account === ACCOUNTS.VAT_OUTPUT).map(l => (l.credit || 0) - (l.debit || 0)));
     const inputVat = sum(journals.flatMap(j => j.lines || []).filter(l => l.account === ACCOUNTS.VAT_INPUT).map(l => (l.debit || 0) - (l.credit || 0)));
     if (outputVat === 0 && inputVat === 0) throw new Error('لا توجد ضريبة لإقفالها');

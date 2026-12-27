@@ -4,7 +4,6 @@
 import * as ops from '../../domain/operations.js';
 import { kpiCard, panel, table, svgLine, svgBars, svgDonut, legend, badge, button, num, esc, emptyState } from '../components.js';
 import { dailySeries, buildInsights } from '../../domain/forecast.js';
-import { shiftTotals } from '../../domain/sales.js';
 import { diffDays, formatTime, formatDate } from '../../core/dates.js';
 import { bindActs } from '../dom.js';
 
@@ -68,7 +67,7 @@ export default {
         const isLocal = ['local', 'desktop'].includes(ctx.app?.context?.edition);
         const needsMenu = isLocal && !(state.products || []).length;
         const openSession = (state.sessions || []).find(s => s.status === 'open' && (!scope || s.branchId === scope));
-        const sessionTotals = openSession ? shiftTotals((state.sales || []).filter(s => s.sessionId === openSession.id), { openingFloat: openSession.openingFloat }) : null;
+        const sessionTotals = openSession ? ops.shiftSummary(state, openSession, { useStored: false }) : null;
 
         ctx.vs.pageActions = [
             button({ label: 'بيع جديد', act: 'goto-pos', tone: 'primary', icon: 'cash-register' }),
@@ -310,9 +309,8 @@ export default {
                 const state = ctx.state;
                 const session = (state.sessions || []).find(s => s.status === 'open' && (ctx.branchId === 'all' || s.branchId === ctx.branchId));
                 if (!session) return;
-                const totals = shiftTotals(state.sales.filter(s => s.sessionId === session.id), { openingFloat: session.openingFloat });
-                const { cashIn, cashOut } = ops.shiftCashMovements(state, session);
-                const expected = Math.max(0, totals.expectedCash + cashIn - cashOut);
+                const totals = ops.shiftSummary(state, session, { useStored: false });
+                const { cashIn, cashOut, expectedCash: expected } = totals;
                 ctx.app.openModal({
                     title: 'إقفال الوردية',
                     size: 'narrow',

@@ -271,6 +271,7 @@ export function shiftTotals(sales, { openingFloat = 0 } = {}) {
     let refunds = 0;
     let cashRefunds = 0;
     let cashSales = 0;
+    let driverCash = 0;
     let changeGiven = 0;
 
     for (const sale of valid) {
@@ -281,12 +282,19 @@ export function shiftTotals(sales, { openingFloat = 0 } = {}) {
             const entries = Array.isArray(sale.refunds) && sale.refunds.length
                 ? sale.refunds
                 : [{ amount: sale.refund?.amount || 0 }];
-            cashRefunds += entries.reduce((total, refund) => total
-                + (refund.cashRefund !== undefined ? Number(refund.cashRefund) || 0 : Number(refund.amount) || 0), 0);
+            cashRefunds += entries.reduce((total, refund) => {
+                if (refund.cashRefund !== undefined) return total + (Number(refund.cashRefund) || 0);
+                // بيانات قديمة بلا تفصيل: نقد التوصيل لا يخص درج الوردية.
+                return total + (sale.channel === 'delivery' ? 0 : Number(refund.amount) || 0);
+            }, 0);
         }
+        const deliveryCash = sale.channel === 'delivery';
         for (const p of sale.payments || []) {
             byMethod[p.method] = (byMethod[p.method] || 0) + (p.amount || 0);
-            if (p.method === 'cash') cashSales += p.amount || 0;
+            if (p.method === 'cash') {
+                if (deliveryCash) driverCash += p.amount || 0;
+                else cashSales += p.amount || 0;
+            }
         }
         changeGiven += sale.change || 0;
     }
@@ -300,10 +308,146 @@ export function shiftTotals(sales, { openingFloat = 0 } = {}) {
         netSales: gross - refunds,
         byMethod,
         cashSales,
+        driverCash,
         changeGiven,
         // payments تحمل المبلغ المطبّق (بعد الباقي) لذا لا نطرح changeGiven مرة أخرى
         expectedCash: openingFloat + netCashSales,
         avgTicket: valid.length ? Math.round((gross - refunds) / valid.length) : 0
+    };
+}
+
+/**
+ * كشف حساب عميل وأعمار ذممه — دالة نقية تعمل على نفس بيانات المبيعات.
+ * قيد العميل: فاتورة مدينة، ثم سداد وقت البيع/التحصيل دائن، ثم الجزء
+ * الذي ألغى ذمة عند الاسترداد دائن. المرتجع النقدي لا يمسّ ذمة العميل.
+ */
+export function customerStatement(sales, customerId, { now = new Date() } = {}) {
+    const owned = (sales || []).filter(s => s.customerId === customerId && s.status !== 'void');
+    const lines = [];
+    let invoiced = 0;
+    let paidAtSale = 0;
+    let collections = 0;
+    let receivableRefunds = 0;
+    let cashRefunds = 0;
+    let refunds = 0;
+    let legacyRefunds = 0;
+    let creditSales = 0;
+
+    for (const sale of owned) {
+        const total = Math.round(Number(sale.total) || 0);
+        invoiced += total;
+        const payments = Array.isArray(sale.payments) ? sale.payments : [];
+        if (payments.some(p => p.method === 'credit')) creditSales += 1;
+        lines.push({
+            date: sale.createdAt,
+            type: 'invoice',
+            label: 'فاتورة آجلة',
+            ref: sale.number || sale.id,
+            debit: total,
+            credit: 0,
+            saleId: sale.id
+        });
+        for (const payment of payments) {
+            if (payment.method === 'credit') continue;
+            const amount = Math.max(0, Math.round(Number(payment.amount) || 0));
+            if (!amount) continue;
+            paidAtSale += amount;
+            lines.push({
+                date: sale.createdAt,
+                type: 'payment',
+                label: 'مدفوع مع الفاتورة',
+                ref: sale.number || sale.id,
+                debit: 0,
+                credit: amount,
+                saleId: sale.id
+            });
+        }
+        for (const collection of sale.collections || []) {
+            const amount = Math.max(0, Math.round(Number(collection.amount) || 0));
+            if (!amount) continue;
+            collections += amount;
+            lines.push({
+                date: collection.at || collection.date || sale.createdAt,
+                type: 'collection',
+                label: 'تحصيل',
+                ref: collection.id || sale.number || sale.id,
+                debit: 0,
+                credit: amount,
+                saleId: sale.id
+            });
+        }
+        for (const refund of sale.refunds || []) {
+            const amount = Math.max(0, Math.round(Number(refund.amount) || 0));
+            if (!amount) continue;
+            refunds += amount;
+            const againstDue = Math.max(0, Math.round(Number(refund.receivableRefund) || 0));
+            const cashPart = Math.max(0, Math.round(Number(
+                refund.paidRefund !== undefined ? refund.paidRefund : amount - againstDue
+            ) || 0));
+            cashRefunds += cashPart;
+            if (refund.receivableRefund === undefined) legacyRefunds += 1;
+            if (!againstDue) continue;
+            receivableRefunds += againstDue;
+            lines.push({
+                date: refund.at || sale.createdAt,
+                type: 'refund',
+                label: 'إلغاء ذمة من مرتجع',
+                ref: sale.number || sale.id,
+                debit: 0,
+                credit: againstDue,
+                saleId: sale.id
+            });
+        }
+    }
+
+    lines.sort((a, b) => {
+        const diff = new Date(a.date || 0) - new Date(b.date || 0);
+        return diff || String(a.type).localeCompare(String(b.type));
+    });
+    let balance = 0;
+    for (const line of lines) {
+        balance += (Number(line.debit) || 0) - (Number(line.credit) || 0);
+        line.balance = balance;
+    }
+
+    const outstanding = owned.reduce((total, sale) => total + Math.max(0, Math.round(Number(sale.due) || 0)), 0);
+    const dueSales = owned
+        .filter(sale => Number(sale.due) > 0)
+        .map(sale => {
+            const days = Math.max(0, Math.floor((new Date(now) - new Date(sale.createdAt || now)) / 86400000));
+            return {
+                saleId: sale.id,
+                number: sale.number,
+                createdAt: sale.createdAt,
+                due: Math.round(Number(sale.due) || 0),
+                days,
+                bucket: days <= 30 ? 'd0_30' : days <= 60 ? 'd31_60' : days <= 90 ? 'd61_90' : 'd90_plus'
+            };
+        })
+        .sort((a, b) => b.days - a.days);
+    const aging = { d0_30: 0, d31_60: 0, d61_90: 0, d90_plus: 0 };
+    for (const sale of dueSales) aging[sale.bucket] += sale.due;
+
+    return {
+        lines,
+        dueSales,
+        aging,
+        totals: {
+            invoices: owned.length,
+            creditSales,
+            invoiced,
+            paidAtSale,
+            collections,
+            receivableRefunds,
+            cashRefunds,
+            refunds,
+            legacyRefunds,
+            balance,
+            outstanding,
+            // فرق بين الرصيد المشتق والذمم المخزّنة يكشف بيانات تاريخية ناقصة.
+            mismatch: balance - outstanding
+        },
+        oldestDays: dueSales.length ? dueSales[0].days : 0
     };
 }
 

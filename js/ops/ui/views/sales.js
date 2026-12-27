@@ -153,17 +153,34 @@ export default {
             refund: el => {
                 const sale = ctx.state.sales.find(s => s.id === el.dataset.id);
                 if (!sale) return;
-                const remaining = sale.total - (sale.refund?.amount || 0);
+                const refundedSoFar = Number(sale.refundedTotal) || (sale.refunds || []).reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+                const remaining = Math.max(0, (Number(sale.total) || 0) - refundedSoFar);
+                const lastCollection = (sale.collections || []).slice(-1)[0];
+                const lastPayment = (sale.payments || []).filter(p => p.method !== 'credit').slice(-1)[0];
+                const deliveryCash = sale.channel === 'delivery'
+                    && (sale.payments || []).some(p => p.method === 'cash');
+                const suggestedAccount = lastCollection?.paymentAccount
+                    || (deliveryCash ? '1030'
+                        : lastPayment?.method === 'cash' ? '1000'
+                            : lastPayment?.method === 'wallet' ? '1020'
+                                : lastPayment?.method === 'card' ? '1010' : '1000');
                 ctx.app.openModal({
                     title: `استرداد ${sale.number}`,
                     body: `<div class="stack">
                         <dl class="kv">
                             <div><dt>إجمالي الفاتورة</dt><dd>${ctx.fmt(sale.total)}</dd></div>
-                            <div><dt>المسترد سابقاً</dt><dd>${ctx.fmt(sale.refund?.amount || 0)}</dd></div>
+                            <div><dt>المسترد سابقاً</dt><dd>${ctx.fmt(refundedSoFar)}</dd></div>
                             <div><dt>المتاح للاسترداد</dt><dd>${ctx.fmt(remaining)}</dd></div>
                         </dl>
                         <label class="field"><span class="field-label">المبلغ المسترد</span>
                             <input name="amount" type="number" min="0" step="0.01" value="${(remaining / 100).toFixed(2)}"></label>
+                        <label class="field"><span class="field-label">وسيلة رد الجزء المدفوع</span>
+                            <select name="refundAccount">
+                                <option value="1000"${suggestedAccount === '1000' ? ' selected' : ''}>نقداً — الصندوق</option>
+                                <option value="1010"${suggestedAccount === '1010' ? ' selected' : ''}>بنك / بطاقة</option>
+                                <option value="1020"${suggestedAccount === '1020' ? ' selected' : ''}>محفظة إلكترونية</option>
+                                ${sale.channel === 'delivery' ? `<option value="1030"${suggestedAccount === '1030' ? ' selected' : ''}>عهدة السائق — نقد التوصيل</option>` : ''}
+                            </select></label>
                         <label class="field"><span class="field-label">سبب الاسترداد</span>
                             <select name="reason">
                                 <option>طلب العميل</option>
@@ -173,7 +190,7 @@ export default {
                                 <option>أخرى</option>
                             </select></label>
                         <div class="banner warn"><i class="fa-solid fa-triangle-exclamation"></i><div class="banner-text">
-                            <b>عملية غير قابلة للتراجع</b><p>سيُعكس القيد المحاسبي، ويُعاد المخزون، وتُخصم نقاط الولاء المكتسبة.</p>
+                            <b>عملية غير قابلة للتراجع</b><p>سيُعكس القيد المحاسبي، ويُعاد المخزون، وتُخصم نقاط الولاء المكتسبة. أي مبلغ مستحق على الفاتورة يُلغى من الذمم أولاً، ثم يُرد الجزء المدفوع فعلاً بالوسيلة المختارة.</p>
                         </div></div>
                     </div>`,
                     footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn danger" data-act="confirm">تنفيذ الاسترداد</button>`,
@@ -182,8 +199,9 @@ export default {
                             confirm: async () => {
                                 const amount = Math.round((Number(modalRoot.querySelector('[name=amount]').value) || 0) * 100);
                                 const reason = modalRoot.querySelector('[name=reason]').value;
+                                const refundAccount = modalRoot.querySelector('[name=refundAccount]').value;
                                 if (amount <= 0) return ctx.app.toast('أدخل مبلغاً صحيحاً', 'warn');
-                                const result = await ctx.actions.refundSale(sale.id, amount, reason);
+                                const result = await ctx.actions.refundSale(sale.id, amount, reason, refundAccount);
                                 if (result) ctx.app.closeModal();
                             }
                         });

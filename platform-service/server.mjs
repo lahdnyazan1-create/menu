@@ -29,9 +29,8 @@ import {
     commitSale, refundSaleCompletely, openShift, closeShift,
     receiveDirect, recordWaste, stockCount, transferStock, addInventoryItem,
     createPurchaseOrder, sendPurchaseOrder, receivePurchaseOrder, supplierBalance,
-    collectReceivable
+    collectReceivable, shiftSummary
 } from '../js/ops/domain/operations.js';
-import { shiftTotals } from '../js/ops/domain/sales.js';
 import { createRecipe } from '../js/ops/domain/recipes.js';
 import { createJournal, journalForVatSettlement } from '../js/ops/domain/ledger.js';
 import { sequenceRef } from '../js/ops/core/id.js';
@@ -269,6 +268,7 @@ function refundRequestFingerprint(saleId, body = {}) {
         saleId: String(saleId || ''),
         amount: body.amount == null ? null : Math.round(Number(body.amount)),
         reason: String(body.reason || '').slice(0, 200),
+        refundAccount: body.refundAccount == null ? null : String(body.refundAccount),
         items
     }));
 }
@@ -2136,6 +2136,13 @@ export function createLocalService({
                     json(res, 400, { ok: false, error: 'INVALID_REFUND_ITEMS', message: 'عدد الأصناف المرتجعة كبير' });
                     return;
                 }
+                const refundAccount = body.refundAccount == null || body.refundAccount === ''
+                    ? null
+                    : String(body.refundAccount);
+                if (refundAccount && !['1000', '1010', '1020', '1030'].includes(refundAccount)) {
+                    json(res, 400, { ok: false, error: 'INVALID_REFUND_ACCOUNT', message: 'حساب رد المبلغ غير مدعوم' });
+                    return;
+                }
                 const fingerprint = refundRequestFingerprint(saleId, body);
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
                 const sale = (current.sales || []).find(item => item.id === saleId);
@@ -2212,7 +2219,8 @@ export function createLocalService({
                         by: user.email,
                         items: body.items || null,
                         token,
-                        fingerprint
+                        fingerprint,
+                        refundAccount
                     });
                 } catch (error) {
                     json(res, 400, { ok: false, error: 'REFUND_REJECTED', message: error.message || 'تعذر الاسترداد' });
@@ -2239,7 +2247,8 @@ export function createLocalService({
                         ops: operations,
                         atomic: true,
                         // الاسترداد يحدّث الفاتورة الأصلية (حالة/مبلغ/قيد/كميات)
-                        overwriteStores: ['sales']
+                        // وسجل التوصيل عند رد نقد العهدة.
+                        overwriteStores: ['sales', 'deliveries']
                     });
                 } catch (error) {
                     const status = error?.status || 500;
@@ -2392,7 +2401,9 @@ export function createLocalService({
                         idempotencyKey: `receivable:${saleId}:${token}`,
                         actor: user.email,
                         ops: operations,
-                        atomic: true
+                        atomic: true,
+                        // التحصيل يحدّث فاتورة أصلية (مبيعات ليست append-only عند التحديث)
+                        overwriteStores: ['sales']
                     });
                 } catch (error) {
                     json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت التحصيل' });
@@ -3392,7 +3403,7 @@ export function createLocalService({
                     const sales = (current.sales || []).filter(sale => sale.sessionId === sessionId);
                     const totals = session.status === 'closed' && session.totals
                         ? session.totals
-                        : shiftTotals(sales, { openingFloat: session.openingFloat || 0 });
+                        : shiftSummary(current, session, { useStored: false });
                     json(res, 200, {
                         ok: true,
                         report: 'Z',
@@ -3415,8 +3426,7 @@ export function createLocalService({
                         json(res, 404, { ok: false, error: 'SHIFT_NOT_FOUND', message: 'الوردية غير موجودة' });
                         return;
                     }
-                    const sales = (current.sales || []).filter(sale => sale.sessionId === sessionId);
-                    json(res, 200, { ok: true, session, totals: shiftTotals(sales, { openingFloat: session.openingFloat || 0 }) });
+                    json(res, 200, { ok: true, session, totals: shiftSummary(current, session) });
                     return;
                 }
             }

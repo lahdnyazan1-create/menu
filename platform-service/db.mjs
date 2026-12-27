@@ -437,7 +437,18 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
                 if (appendOnly && current && !current.deleted) {
                     // نفس السجل المالي بنفس المحتوى = إعادة إرسال → لا تكرار
                     const same = JSON.stringify(JSON.parse(current.data)) === JSON.stringify(op.payload);
-                    duplicates.push({ store: op.store, id: op.id, reason: same ? 'duplicate' : 'append-conflict' });
+                    if (same) {
+                        duplicates.push({ store: op.store, id: op.id, reason: 'duplicate' });
+                        continue;
+                    }
+                    // سجل append-only موجود بمحتوى مختلف = تعارض تكامل، لا يُتجاهل بصمت.
+                    // تجاهله سابقاً كان يترك قيوداً يتيمة عند نسيان overwriteStores.
+                    conflicts.push({
+                        store: op.store, id: op.id,
+                        serverVersion: current.version, clientVersion: op.baseVersion ?? null,
+                        reason: 'append-conflict'
+                    });
+                    if (atomic) break;
                     continue;
                 }
 
