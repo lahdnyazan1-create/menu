@@ -650,13 +650,29 @@ export function createActions(app) {
         // ---------------- الولاء ----------------
         adjustPoints(customerId, deltaPoints, reason = 'تعديل يدوي') {
             return perform(() => {
-                set(state => ({
-                    ...state,
-                    customers: state.customers.map(c => c.id === customerId
-                        ? { ...c, points: Math.max(0, (c.points || 0) + Math.round(Number(deltaPoints) || 0)) }
-                        : c)
+                const delta = Math.round(Number(deltaPoints) || 0);
+                if (!delta) throw new Error('أدخل عدد نقاط موجباً أو سالباً');
+                const state = get();
+                const customer = (state.customers || []).find(c => c.id === customerId);
+                if (!customer) throw new Error('العميل غير موجود');
+                const after = Math.max(0, (customer.points || 0) + delta);
+                const applied = after - (customer.points || 0);
+                set(current => ({
+                    ...current,
+                    customers: current.customers.map(c => c.id === customerId ? { ...c, points: after } : c),
+                    auditLog: [{
+                        id: newId('log'),
+                        at: new Date().toISOString(),
+                        action: 'loyalty.adjust',
+                        entity: 'customer',
+                        entityId: customerId,
+                        by: app.user?.name || 'manager',
+                        detail: `${applied > 0 ? '+' : ''}${applied} • ${String(reason || 'تعديل يدوي').slice(0, 120)}`,
+                        meta: { delta: applied, balanceAfter: after }
+                    }, ...(current.auditLog || [])].slice(0, 500)
                 }));
-            }, 'تم تعديل نقاط العميل');
+                return { customerId, delta: applied, points: after };
+            }, 'تم تعديل نقاط العميل وتسجيله في السجل');
         },
 
         saveCoupon(couponDraft) {

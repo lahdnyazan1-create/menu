@@ -10,6 +10,7 @@ import { formatTime, formatDate } from '../../core/dates.js';
 import { CHANNELS } from '../../domain/sales.js';
 import { ACCOUNTS } from '../../domain/coa.js';
 import { receiptHtml } from '../receipt.js';
+import { whatsAppButton } from '../whatsapp.js';
 
 function defaultCart(state) {
     return {
@@ -112,6 +113,7 @@ export default {
                     <select class="branch-select" data-act-change="channel">
                         ${Object.entries(CHANNELS).map(([id, label]) => `<option value="${id}" ${ctx.vs.cart.channel === id ? 'selected' : ''}>${label}</option>`).join('')}
                     </select>
+                    <span class="notice" title="اختصارات لوحة المفاتيح">F2 بحث • F4 دفع</span>
                 </div>
 
                 <div class="chip-row">
@@ -522,6 +524,7 @@ function openReceipt(ctx, sale, totals, payments) {
         title: `فاتورة ${sale.number}`,
         body: `<div id="receiptBox">${receipt}</div>`,
         footer: `<button class="btn ghost" data-act="print"><i class="fa-solid fa-print"></i> طباعة${copies > 1 ? ` (${copies} نسخ)` : ''}</button>
+                 ${whatsAppButton(ctx, sale)}
                  <button class="btn primary" data-act="new-sale">فاتورة جديدة</button>`,
         onMount(modalRoot) {
             bindActs(modalRoot, {

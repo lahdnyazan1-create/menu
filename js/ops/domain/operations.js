@@ -450,6 +450,7 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
         const result = applyPurchaseToCustomer(customer, { sale, settings: loyalty });
         Object.assign(customer, result.customer);
         sale.loyaltyEarned = result.earned;
+        sale.loyaltyBirthdayBonus = result.birthdayBonus || 0;
         sale.customerId = customer.id;
     }
 

@@ -5,6 +5,7 @@ import { kpiCard, panel, table, badge, button, esc, num, tabs } from '../compone
 import { bindActs, downloadCsv } from '../dom.js';
 import { openCollect } from '../collect.js';
 import { receiptHtml } from '../receipt.js';
+import { whatsAppButton } from '../whatsapp.js';
 import { formatDate, formatTime } from '../../core/dates.js';
 import { sum } from '../../core/money.js';
 
@@ -142,6 +143,7 @@ export default {
                     title: `إيصال ${sale.number}`,
                     body: html,
                     footer: `<button class="btn ghost" data-act="print-modal"><i class="fa-solid fa-print"></i> طباعة</button>
+                             ${whatsAppButton(ctx, sale)}
                              <button class="btn primary" data-act="close-modal">إغلاق</button>`,
                     onMount(modalRoot) {
                         bindActs(modalRoot, { 'print-modal': () => ctx.app.printReceipt(html) });
@@ -335,6 +337,7 @@ function openSaleDetail(ctx, sale) {
         </div>`,
         footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button>
             <button class="btn ghost" data-act="print"><i class="fa-solid fa-print"></i> إعادة طباعة</button>
+            ${whatsAppButton(ctx, sale)}
             ${sale.due > 0 ? '<button class="btn ghost" data-act="collect"><i class="fa-solid fa-hand-holding-dollar"></i> تحصيل</button>' : ''}
             ${remaining > 0 && !['void'].includes(sale.status) ? '<button class="btn ghost" data-act="refund"><i class="fa-solid fa-rotate-left"></i> استرداد</button>' : ''}
             ${sale.status !== 'void' && remaining > 0 ? '<button class="btn danger" data-act="cancel"><i class="fa-solid fa-ban"></i> إلغاء الطلب</button>' : ''}`,

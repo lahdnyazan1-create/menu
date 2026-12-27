@@ -335,3 +335,83 @@ export function suggestedCampaign(segment, customers, settings) {
         estimatedCost: base.type === 'percent' ? pct(avgSpend * count, base.value) : base.value * count
     };
 }
+
+/**
+ * سجل نقاط قابل للتدقيق لعميل واحد — مشتق من الفواتير والاستردادات
+ * وتعديلات الإدارة في auditLog، دون جدول موازٍ أو نسخ أرصدة.
+ * @returns {{entries:Array, computed:number, stored:number, mismatch:number}}
+ */
+export function loyaltyLedger(state, customerId) {
+    const customer = (state.customers || []).find(entry => entry.id === customerId);
+    if (!customer) return { entries: [], computed: 0, stored: 0, mismatch: 0 };
+    const entries = [];
+    for (const sale of state.sales || []) {
+        if (sale.customerId !== customerId || sale.status === 'void') continue;
+        const earned = Number(sale.loyaltyEarned) || 0;
+        const birthday = Number(sale.loyaltyBirthdayBonus) || 0;
+        const redeemed = Number(sale.loyaltyRedeemedPoints) || 0;
+        if (earned || birthday || redeemed) {
+            const parts = [];
+            if (earned) parts.push(`مكتسب ${earned}`);
+            if (birthday) parts.push(`هدية ميلاد ${birthday}`);
+            if (redeemed) parts.push(`مستبدل ${redeemed}`);
+            entries.push({
+                id: `sale-${sale.id}`,
+                at: sale.createdAt,
+                type: 'sale',
+                delta: earned + birthday - redeemed,
+                label: `فاتورة ${sale.number || sale.id}`,
+                detail: parts.join(' • ')
+            });
+        }
+        for (const refund of sale.refunds || []) {
+            const earnedBack = Number(refund.loyaltyEarnedBack) || 0;
+            const redeemedBack = Number(refund.loyaltyRedeemedBack) || 0;
+            if (!earnedBack && !redeemedBack) continue;
+            entries.push({
+                id: `refund-${refund.id || `${sale.id}-${refund.at}`}`,
+                at: refund.at,
+                type: 'refund',
+                delta: redeemedBack - earnedBack,
+                label: `استرداد ${sale.number || sale.id}`,
+                detail: [earnedBack ? `سحب ${earnedBack}` : '', redeemedBack ? `إعادة ${redeemedBack}` : ''].filter(Boolean).join(' • ')
+            });
+        }
+    }
+    for (const log of state.auditLog || []) {
+        if (log.action !== 'loyalty.adjust' || log.entityId !== customerId) continue;
+        const delta = Number(log.meta?.delta);
+        if (!Number.isFinite(delta) || delta === 0) continue;
+        entries.push({
+            id: log.id,
+            at: log.at,
+            type: 'adjustment',
+            delta,
+            label: 'تعديل إداري',
+            detail: `${log.detail || ''}${log.by ? ` • ${log.by}` : ''}`
+        });
+    }
+    entries.sort((a, b) => new Date(a.at) - new Date(b.at));
+    let running = 0;
+    for (const entry of entries) {
+        running += entry.delta;
+        entry.balance = running;
+    }
+    const stored = Math.max(0, Number(customer.points) || 0);
+    const mismatch = stored - running;
+    if (mismatch) {
+        entries.unshift({
+            id: 'opening',
+            at: null,
+            type: 'opening',
+            delta: mismatch,
+            balance: stored,
+            label: 'رصيد سابق/تسويات غير مسجلة',
+            detail: 'فرق بين مجموع الحركة والرصيد الحالي — بيانات تاريخية قبل تفعيل السجل'
+        });
+        for (const entry of entries) entry.balance = undefined;
+        let balance = 0;
+        for (const entry of entries) { balance += entry.delta; entry.balance = balance; }
+    }
+    return { entries: entries.slice().reverse(), computed: running, stored, mismatch };
+}

@@ -567,9 +567,11 @@ export default {
                     emptyText: 'لا سدادات مسجلة'
                 })}`,
                 footer: `<button class="btn ghost" data-act="export-supplier"><i class="fa-solid fa-file-csv"></i> تصدير كشف الحساب</button>
+                         <button class="btn ghost" data-act="print-supplier"><i class="fa-solid fa-print"></i> طباعة</button>
                          <button class="btn primary" data-act="close-modal">إغلاق</button>`,
                 onMount(modalRoot) {
                     bindActs(modalRoot, {
+                        'print-supplier': () => ctx.app.printReceipt(supplierStatementPrintHtml(ctx, supplier, orders, payments)),
                         'export-supplier': () => {
                             const rows = [['النوع', 'التاريخ', 'المرجع', 'المبلغ', 'البيان']];
                             for (const po of orders) {
@@ -636,7 +638,14 @@ export default {
                             { label: 'الإجمالي', align: 'num', render: l => ctx.fmt(Math.round(l.qty * l.unitCost)) }
                         ],
                         rows: po.lines
-                    })}`
+                    })}`,
+                    footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button>
+                        <button class="btn primary" data-act="print-po"><i class="fa-solid fa-print"></i> طباعة أمر الشراء</button>`,
+                    onMount(modalRoot) {
+                        bindActs(modalRoot, {
+                            'print-po': () => ctx.app.printReceipt(purchaseOrderPrintHtml(ctx, po))
+                        });
+                    }
                 });
             },
             'export-items': () => {
@@ -795,4 +804,66 @@ function renderTab(ctx, { tab, items, branchId, state }) {
             <span class="notice">آخر تحديث ${formatDate(new Date(), { withTime: true })}</span>
             <button class="btn sm ghost" data-act="count"><i class="fa-solid fa-clipboard-check"></i> جرد المخزون</button>
         </div>`;
+}
+
+function purchaseOrderPrintHtml(ctx, po) {
+    const state = ctx.state;
+    const tenant = state.tenant || {};
+    const supplier = (state.suppliers || []).find(entry => entry.id === po.supplierId);
+    const branch = (state.branches || []).find(entry => entry.id === po.branchId);
+    const money = value => `${(Number(value || 0) / 100).toFixed(2)} ${state.settings?.currency || 'ILS'}`;
+    const rows = (po.lines || []).map(line => {
+        const item = (state.items || []).find(entry => entry.id === line.itemId);
+        return `<tr>
+            <td style="padding:6px 8px;border-bottom:1px solid #e5e0d6">${esc(item?.name || line.itemId)}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e5e0d6;text-align:center">${num(line.qty, 2)}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e5e0d6;text-align:left">${money(line.unitCost)}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e5e0d6;text-align:left">${money(Math.round(line.qty * line.unitCost))}</td>
+        </tr>`;
+    }).join('');
+    return `<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;color:#121a21;max-width:190mm;margin:0 auto">
+        <div style="display:flex;justify-content:space-between;border-bottom:2px solid #b08d4f;padding-bottom:10px;margin-bottom:12px">
+            <div><h1 style="margin:0;font-size:19px">${esc(tenant.name || 'المطعم')}</h1>
+                <div style="font-size:12px;color:#6f7b86">أمر شراء ${esc(po.number)}${branch ? ` • ${esc(branch.name)}` : ''}</div></div>
+            <div style="text-align:left;font-size:11px;color:#6f7b86">${esc(formatDate(po.createdAt || new Date()))}</div>
+        </div>
+        <div style="font-size:12px;margin-bottom:10px">المورد: <b>${esc(supplier?.name || '—')}</b>${supplier?.phone ? ` • ${esc(supplier.phone)}` : ''} • الحالة: ${esc(PO_STATUS[po.status]?.label || po.status)}</div>
+        <table style="width:100%;border-collapse:collapse;font-size:11px">
+            <thead><tr>${['المادة', 'الكمية', 'التكلفة', 'الإجمالي'].map(h => `<th style="text-align:right;padding:6px 8px;background:#f4f1eb">${h}</th>`).join('')}</tr></thead>
+            <tbody>${rows || '<tr><td colspan="4" style="padding:8px;color:#6f7b86">لا بنود</td></tr>'}</tbody>
+        </table>
+        <table style="width:45%;margin-top:12px;margin-inline-start:auto;border-collapse:collapse;font-size:12px">
+            <tr><td style="padding:5px 8px">المجموع</td><td style="padding:5px 8px;text-align:left">${money(po.subtotal)}</td></tr>
+            <tr><td style="padding:5px 8px">الضريبة</td><td style="padding:5px 8px;text-align:left">${money(po.vat)}</td></tr>
+            <tr><td style="padding:5px 8px;font-weight:800;border-top:1px solid #b08d4f">الإجمالي</td><td style="padding:5px 8px;text-align:left;font-weight:800;border-top:1px solid #b08d4f">${money(po.total)}</td></tr>
+        </table>
+        <div style="margin-top:22px;display:flex;gap:40px;font-size:11px;color:#6f7b86"><span>توقيع المورد: ____________</span><span>توقيع المستلم: ____________</span></div>
+    </div>`;
+}
+
+function supplierStatementPrintHtml(ctx, supplier, orders, payments) {
+    const state = ctx.state;
+    const tenant = state.tenant || {};
+    const money = value => `${(Number(value || 0) / 100).toFixed(2)} ${state.settings?.currency || 'ILS'}`;
+    const row = cells => `<tr>${cells.map(cell => `<td style="padding:6px 8px;border-bottom:1px solid #e5e0d6">${esc(cell)}</td>`).join('')}</tr>`;
+    return `<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;color:#121a21;max-width:190mm;margin:0 auto">
+        <div style="display:flex;justify-content:space-between;border-bottom:2px solid #b08d4f;padding-bottom:10px;margin-bottom:12px">
+            <div><h1 style="margin:0;font-size:19px">${esc(tenant.name || 'المطعم')}</h1>
+                <div style="font-size:12px;color:#6f7b86">كشف حساب مورد — ${esc(supplier.name)}${supplier.phone ? ` • ${esc(supplier.phone)}` : ''}</div></div>
+            <div style="text-align:left;font-size:11px;color:#6f7b86">${esc(new Date().toLocaleString('ar-EG'))}</div>
+        </div>
+        <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:12px">
+            ${row(['الرصيد المستحق', money(ops.supplierBalance(state, supplier.id))])}
+            ${row(['أوامر الشراء', `${orders.length} أمر`])}
+            ${row(['السدادات', `${payments.length} سداد`])}
+        </table>
+        <h2 style="font-size:13px;margin:10px 0 5px">أوامر الشراء</h2>
+        <table style="width:100%;border-collapse:collapse;font-size:11px">
+            <tbody>${orders.map(po => row([po.number, formatDate(po.createdAt), PO_STATUS[po.status]?.label || po.status, money(po.total), money(po.paid)])).join('') || '<tr><td colspan="5" style="padding:8px;color:#6f7b86">لا أوامر</td></tr>'}</tbody>
+        </table>
+        <h2 style="font-size:13px;margin:12px 0 5px">السدادات</h2>
+        <table style="width:100%;border-collapse:collapse;font-size:11px">
+            <tbody>${payments.map(entry => row([entry.journalId, formatDate(entry.at), money(entry.amount), entry.memo || ''])).join('') || '<tr><td colspan="4" style="padding:8px;color:#6f7b86">لا سدادات</td></tr>'}</tbody>
+        </table>
+    </div>`;
 }

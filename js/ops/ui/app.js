@@ -596,6 +596,19 @@ export function paintShell(app) {
 }
 
 export function bindGlobal(app) {
+    document.addEventListener('keydown', (event) => {
+        if (app.route !== 'pos' || app.modal) return;
+        const target = event.target;
+        if (target && /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName)) return;
+        if (event.key === 'F2') {
+            event.preventDefault();
+            document.querySelector('.pos-tools input[type="search"]')?.focus();
+        } else if (event.key === 'F4') {
+            event.preventDefault();
+            const pay = document.querySelector('[data-act="pay"]:not([disabled])');
+            if (pay) pay.click();
+        }
+    });
     document.addEventListener('click', (event) => {
         const el = event.target.closest('[data-act]');
         if (!el) return;

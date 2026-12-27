@@ -3,7 +3,8 @@
 // ============================================================
 import {
     normalizeLoyalty, tierFor, nextTier, pointsValue,
-    segmentCustomer, segmentCustomers, SEGMENT_LABELS, suggestedCampaign, generateCouponCode
+    segmentCustomer, segmentCustomers, SEGMENT_LABELS, suggestedCampaign, generateCouponCode,
+    loyaltyLedger
 } from '../../domain/loyalty.js';
 import { kpiCard, panel, table, badge, button, esc, num, tabs, emptyState, avatar, progressBar } from '../components.js';
 import { bindActs, downloadCsv } from '../dom.js';
@@ -107,9 +108,14 @@ export default {
                     <div class="row">
                         <label class="field" style="flex:1"><span class="field-label">إضافة / خصم نقاط</span>
                             <input name="points" type="number" step="10" value="100"></label>
+                        <label class="field" style="flex:1"><span class="field-label">سبب التعديل</span>
+                            <input name="pointsReason" placeholder="تصحيح جرد / مكافأة…" minlength="2"></label>
                         <button class="btn primary" data-act="adjust" style="align-self:flex-end">تطبيق</button>
                     </div>
-                    <h4 style="font-size:0.84rem">أحدث الطلبات</h4>
+                    <div class="row between" style="margin-top:12px">
+                        <h4 style="font-size:0.84rem">أحدث الطلبات</h4>
+                        <button class="btn sm ghost" data-act="points-ledger"><i class="fa-solid fa-clock-rotate-left"></i> سجل النقاط</button>
+                    </div>
                     ${table({
                         columns: [
                             { label: 'الفاتورة', render: s => esc(s.number) },
@@ -126,13 +132,45 @@ export default {
                     bindActs(modalRoot, {
                         adjust: () => {
                             const points = Number(modalRoot.querySelector('[name=points]').value) || 0;
-                            ctx.actions.adjustPoints(customer.id, points, 'تعديل من بطاقة العميل');
+                            const reason = String(modalRoot.querySelector('[name=pointsReason]').value || '').trim();
+                            if (!points) return ctx.app.toast('أدخل عدد نقاط غير صفري', 'warn');
+                            if (reason.length < 2) return ctx.app.toast('اكتب سبب تعديل النقاط', 'warn');
+                            ctx.actions.adjustPoints(customer.id, points, reason);
                             ctx.app.closeModal();
                         },
+                        'points-ledger': () => openPointsLedger(customer),
                         statement: () => openStatement(customer),
                         'edit-customer': () => openCustomerForm(customer)
                     });
                 }
+            });
+        }
+
+        function openPointsLedger(customer) {
+            const ledger = loyaltyLedger(state(), customer.id);
+            const typeLabel = { sale: 'فاتورة', refund: 'استرداد', adjustment: 'تعديل إداري', opening: 'رصيد سابق' };
+            ctx.app.openModal({
+                title: `سجل نقاط — ${customer.name}`,
+                body: `<div class="stack">
+                    <div class="grid grid-3">
+                        ${kpiCard({ label: 'الرصيد الحالي', value: num(ledger.stored), icon: 'star', tone: 'info' })}
+                        ${kpiCard({ label: 'قيمة النقاط', value: ctx.fmt(pointsValue(ledger.stored, settings)), icon: 'coins', tone: 'ok' })}
+                        ${kpiCard({ label: 'مجموع الحركة', value: num(ledger.computed), icon: 'clock-rotate-left', tone: ledger.mismatch ? 'warn' : 'default', hint: ledger.mismatch ? `فرق تاريخي ${num(ledger.mismatch)}` : 'مطابق للرصيد' })}
+                    </div>
+                    ${ledger.mismatch ? `<div class="banner warn"><i class="fa-solid fa-triangle-exclamation"></i><div class="banner-text"><b>فرق تاريخي غير مسجّل</b><p>يُعرض كسطر «رصيد سابق» ولا يُعدّل تلقائياً. التعديلات الجديدة تُسجّل بالسبب والمستخدم.</p></div></div>` : ''}
+                    ${table({
+                        columns: [
+                            { label: 'التاريخ', render: entry => entry.at ? formatDate(entry.at) : '—' },
+                            { label: 'الحركة', render: entry => badge(typeLabel[entry.type] || entry.type, entry.type === 'refund' ? 'warn' : entry.type === 'adjustment' ? 'info' : entry.type === 'opening' ? 'default' : 'ok') },
+                            { label: 'المرجع', render: entry => `<b>${esc(entry.label)}</b><span class="cell-sub">${esc(entry.detail || '')}</span>` },
+                            { label: 'التغيير', align: 'center', render: entry => `<b class="${entry.delta >= 0 ? 'text-ok' : 'text-danger'}">${entry.delta >= 0 ? '+' : ''}${num(entry.delta)}</b>` },
+                            { label: 'الرصيد', align: 'num', render: entry => `<b>${num(entry.balance)}</b>` }
+                        ],
+                        rows: ledger.entries,
+                        emptyText: 'لا حركة نقاط مسجلة'
+                    })}
+                </div>`,
+                footer: '<button class="btn ghost" data-act="close-modal">إغلاق</button>'
             });
         }
 
@@ -192,9 +230,14 @@ export default {
                     })}
                     <div class="notice">التحصيل يتم من شاشة «المبيعات» ← تبويب «آجلة» لضمان تسجيل القيد وحركة النقد في الوردية.</div>
                 </div>`,
-                footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button><button class="btn primary" data-act="export-statement"><i class="fa-solid fa-file-csv"></i> تصدير الكشف</button>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button>
+                    <button class="btn ghost" data-act="print-statement"><i class="fa-solid fa-print"></i> طباعة الكشف</button>
+                    <button class="btn primary" data-act="export-statement"><i class="fa-solid fa-file-csv"></i> تصدير الكشف</button>`,
                 onMount(modalRoot) {
                     bindActs(modalRoot, {
+                        'print-statement': () => {
+                            ctx.app.printReceipt(statementPrintHtml(ctx, customer, statement, typeLabel));
+                        },
                         'export-statement': () => {
                             const rows = [['التاريخ', 'الحركة', 'المرجع', 'مدين', 'دائن', 'الرصيد']];
                             for (const line of lineRows) {
@@ -475,4 +518,38 @@ function renderTab(ctx, { tab, customers, couponRows, settings, segments, tierCo
             emptyText: 'لا عملاء ولاء بعد',
             rowAttrs: c => `data-filter-item data-filter-text="${esc(c.name)} ${esc(c.phone || '')}"`
         })}<div class="empty-inline hidden" data-filter-empty><i class="fa-regular fa-face-frown"></i><span>لا نتائج</span></div></div>`;
+}
+
+function statementPrintHtml(ctx, customer, statement, typeLabel) {
+    const tenant = ctx.state.tenant || {};
+    const generated = new Date().toLocaleString('ar-EG');
+    const money = value => `${(Number(value || 0) / 100).toFixed(2)} ${ctx.state.settings?.currency || 'ILS'}`;
+    const row = cells => `<tr>${cells.map(cell => `<td style="padding:6px 8px;border-bottom:1px solid #e5e0d6">${esc(cell)}</td>`).join('')}</tr>`;
+    return `<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;color:#121a21;max-width:190mm;margin:0 auto">
+        <div style="display:flex;justify-content:space-between;border-bottom:2px solid #b08d4f;padding-bottom:10px;margin-bottom:12px">
+            <div><h1 style="margin:0;font-size:19px">${esc(tenant.name || 'المطعم')}</h1>
+                <div style="font-size:12px;color:#6f7b86">كشف حساب عميل — ${esc(customer.name)}${customer.phone ? ` • ${esc(customer.phone)}` : ''}</div></div>
+            <div style="text-align:left;font-size:11px;color:#6f7b86">${esc(generated)}</div>
+        </div>
+        <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:12px">
+            ${row(['الرصيد القائم', money(statement.totals.outstanding)])}
+            ${row(['إجمالي الفواتير', money(statement.totals.invoiced)])}
+            ${row(['المحصّل', money(statement.totals.paidAtSale + statement.totals.collections)])}
+            ${row(['المرتجعات', money(statement.totals.refunds)])}
+            ${row(['0–30 / 31–60 / 61–90 / +90', `${money(statement.aging.d0_30)} / ${money(statement.aging.d31_60)} / ${money(statement.aging.d61_90)} / ${money(statement.aging.d90_plus)}`])}
+        </table>
+        <h2 style="font-size:13px;margin:10px 0 5px">حركة الحساب</h2>
+        <table style="width:100%;border-collapse:collapse;font-size:11px">
+            <thead><tr>${['التاريخ', 'الحركة', 'المرجع', 'مدين', 'دائن', 'الرصيد'].map(h => `<th style="text-align:right;padding:6px 8px;background:#f4f1eb">${h}</th>`).join('')}</tr></thead>
+            <tbody>${(statement.lines || []).map(line => row([
+                String(line.date || '').slice(0, 10), typeLabel[line.type] || line.type,
+                `${line.label} ${line.ref || ''}`, money(line.debit), money(line.credit), money(line.balance)
+            ])).join('') || '<tr><td colspan="6" style="padding:8px;color:#6f7b86">لا حركة</td></tr>'}</tbody>
+        </table>
+        <h2 style="font-size:13px;margin:12px 0 5px">الفواتير القائمة</h2>
+        <table style="width:100%;border-collapse:collapse;font-size:11px">
+            <tbody>${(statement.dueSales || []).map(sale => row([sale.number || sale.saleId, `${sale.days} يوم`, money(sale.due)])).join('') || '<tr><td colspan="3" style="padding:8px;color:#6f7b86">لا ذمم قائمة</td></tr>'}</tbody>
+        </table>
+        <div style="margin-top:14px;padding-top:6px;border-top:1px solid #e5e0d6;font-size:10px;color:#6f7b86">كشف تشغيلي مبني على الفواتير والتحصيلات والاستردادات — لا يُعدّل الأرصدة التاريخية.</div>
+    </div>`;
 }

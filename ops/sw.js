@@ -1,10 +1,10 @@
 // ============================================================
 //  Lamsa Ops — Service Worker (مولَّد آلياً بواسطة tools/build-pwa.mjs)
 //  لا تُعدّل هذا الملف يدوياً: أي تعديل يُستبدل عند إعادة البناء.
-//  الإصدار: f6d203b39e83
+//  الإصدار: bb57b06b8276
 // ============================================================
 
-const CACHE_VERSION = 'lamsa-ops-f6d203b39e83';
+const CACHE_VERSION = 'lamsa-ops-bb57b06b8276';
 const SHELL = [
     "/js/ops/connect/local-transport.js",
     "/js/ops/connect/service-store.js",
@@ -44,6 +44,7 @@ const SHELL = [
     "/js/ops/ui/views/recipes.js",
     "/js/ops/ui/views/sales.js",
     "/js/ops/ui/views/settings.js",
+    "/js/ops/ui/whatsapp.js",
     "/js/platform/sync.js",
     "/js/ui-utils.js",
     "/ops/",
