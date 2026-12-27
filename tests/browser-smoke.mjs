@@ -105,6 +105,35 @@ else {
     }
 }
 
+// ---------- تفاصيل الطلب ومركز التنبيهات ----------
+nav('sales');
+await wait(250);
+const detailBtn = app.querySelector('[data-act="detail"]');
+if (!detailBtn) fail('تفاصيل الطلب', 'لا يوجد زر تفاصيل');
+else {
+    detailBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await wait(150);
+    const modalText = doc.getElementById('modal-root').textContent;
+    if (/سجل التغييرات|القيد المحاسبي/.test(modalText)) pass('تفاصيل الطلب', 'يفتح مع السجل والقيد');
+    else fail('تفاصيل الطلب', 'المحتوى ناقص');
+    doc.querySelector('#modal-root [data-act="close-modal"]')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await wait(80);
+}
+
+doc.querySelector('[data-act="alerts"]')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+await wait(150);
+if (/مركز التنبيهات/.test(doc.getElementById('modal-root').textContent)) pass('مركز التنبيهات', 'يفتح من الشريط العلوي');
+else fail('مركز التنبيهات', 'لم يفتح');
+doc.querySelector('#modal-root [data-act="close-modal"]')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+await wait(80);
+
+doc.querySelector('[data-act="account-menu"]')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+await wait(150);
+if (/حالة المزامنة/.test(doc.getElementById('modal-root').textContent)) pass('قائمة الحساب', 'تعرض الاتصال والمزامنة');
+else fail('قائمة الحساب', 'لا تعرض حالة المزامنة');
+doc.querySelector('#modal-root [data-act="close-modal"]')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+await wait(80);
+
 if (errors.length) fail('أخطاء JavaScript', errors.slice(0, 2).join(' | '));
 else pass('أخطاء JavaScript', 'لا أخطاء');
 
