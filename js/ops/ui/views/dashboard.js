@@ -61,6 +61,14 @@ export default {
         const totalSupplierDues = supplierDues.reduce((total, entry) => total + entry.balance, 0);
         const customerDueSales = (state.sales || []).filter(s => s.status !== 'void' && s.due > 0 && (!scope || s.branchId === scope));
         const totalCustomerDues = customerDueSales.reduce((total, sale) => total + (Number(sale.due) || 0), 0);
+        const nowMs = Date.now();
+        const overdueCustomerDues = customerDueSales
+            .filter(sale => (nowMs - new Date(sale.createdAt || nowMs).getTime()) / 86400000 > 30)
+            .reduce((total, sale) => total + (Number(sale.due) || 0), 0);
+        const oldestCustomerDueDays = customerDueSales.reduce((days, sale) => {
+            const age = Math.floor((nowMs - new Date(sale.createdAt || nowMs).getTime()) / 86400000);
+            return Math.max(days, Number.isFinite(age) ? age : 0);
+        }, 0);
         const recentSales = [...(state.sales || [])].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 6);
         const insights = buildInsights({ ...state, sales: state.sales.filter(s => scope ? s.branchId === scope : true) }, { now: new Date() }).slice(0, 3);
 
@@ -135,7 +143,7 @@ export default {
                 <button class="quick-action" data-act="quick-stock"><i class="fa-solid fa-truck-ramp-box"></i><b>استلام مخزون</b><small>توريد أو استلام مباشر</small></button>
                 ${recentSales[0] ? `<button class="quick-action" data-act="quick-repeat"><i class="fa-solid fa-rotate-right"></i><b>تكرار آخر فاتورة</b><small>${esc(recentSales[0].number || '')} • ${ctx.fmt(recentSales[0].total || 0)}</small></button>` : ''}
                 <button class="quick-action" data-act="quick-suppliers"><i class="fa-solid fa-hand-holding-dollar"></i><b>مستحقات الموردين</b><small>${totalSupplierDues > 0 ? `${ctx.fmt(totalSupplierDues)} • ${num(supplierDues.length)} مورد` : 'لا مستحقات حالياً'}</small></button>
-                <button class="quick-action" data-act="quick-receivables"><i class="fa-solid fa-clock"></i><b>ذمم العملاء</b><small>${totalCustomerDues > 0 ? `${ctx.fmt(totalCustomerDues)} • ${num(customerDueSales.length)} فاتورة` : 'لا مبالغ آجلة'}</small></button>
+                <button class="quick-action" data-act="quick-receivables"><i class="fa-solid fa-clock"></i><b>ذمم العملاء</b><small>${totalCustomerDues > 0 ? `${ctx.fmt(totalCustomerDues)} • ${num(customerDueSales.length)} فاتورة${overdueCustomerDues ? ` • متأخر ${ctx.fmt(overdueCustomerDues)}` : ''}${oldestCustomerDueDays > 30 ? ` • أقدم ${num(oldestCustomerDueDays)} يوم` : ''}` : 'لا مبالغ آجلة'}</small></button>
             </div>`
         })}
 
