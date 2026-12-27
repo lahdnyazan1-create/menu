@@ -121,6 +121,7 @@ export default {
                         ...(ctx.settings.shift || {}),
                         requireOpen: d.shiftRequireOpen !== 'false',
                         autoOpen: d.shiftAutoOpen === 'true',
+                        autoPrint: d.shiftAutoPrint === 'true',
                         openingFloat: Math.max(0, Math.round((Number(d.shiftOpeningFloat) || 0) * 100))
                     },
                     receipt: { ...(ctx.settings.receipt || {}), header: d.invoiceHeader, footer: d.invoiceFooter, showVat: d.invoiceShowVat === 'true' },
@@ -609,6 +610,10 @@ function renderTab(ctx, { tab, state, sub, plan, isLocal = false }) {
                             <option value="false" ${!shift.autoOpen ? 'selected' : ''}>لا</option>
                         </select></label>
                         <label class="field"><span class="field-label">العهدة الافتتاحية الافتراضية</span><input name="shiftOpeningFloat" type="number" min="0" step="0.5" value="${((shift.openingFloat ?? 20000) / 100).toFixed(2)}"></label>
+                        <label class="field"><span class="field-label">طباعة تقرير الوردية تلقائياً عند الإقفال</span><select name="shiftAutoPrint">
+                            <option value="false" ${!shift.autoPrint ? 'selected' : ''}>لا — طباعة يدوية</option>
+                            <option value="true" ${shift.autoPrint ? 'selected' : ''}>نعم — فور الإقفال</option>
+                        </select></label>
                     </div>
                     <div class="notice mt-16">تقرير الوردية يُطبع من شاشة نقطة البيع ويشمل النقد والبطاقة والمحفظة والآجل والمصروفات.</div>`
                 });

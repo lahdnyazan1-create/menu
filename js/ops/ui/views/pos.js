@@ -560,7 +560,7 @@ function openShiftModal(ctx, branchId) {
     });
 }
 
-function openShiftReport(ctx, session) {
+function openShiftReport(ctx, session, { autoPrint = false } = {}) {
     const state = ctx.state;
     const totals = ops.shiftSummary(state, session);
     const from = new Date(session.openedAt).getTime();
@@ -616,6 +616,7 @@ function openShiftReport(ctx, session) {
             bindActs(modalRoot, {
                 'print-report': () => ctx.app.printReceipt(html)
             });
+            if (autoPrint) setTimeout(() => ctx.app.printReceipt(html), 300);
         }
     });
 }
@@ -656,10 +657,15 @@ function closeShiftModal(ctx, branchId) {
             counted.addEventListener('input', update);
             update();
             bindActs(modalRoot, {
-                confirm: () => {
+                confirm: async () => {
                     const amount = Math.round((Number(counted.value) || 0) * 100);
-                    ctx.actions.closeShift(session.id, amount, modalRoot.querySelector('[name=notes]').value);
+                    const result = await ctx.actions.closeShift(session.id, amount, modalRoot.querySelector('[name=notes]').value);
+                    if (!result) return;
                     ctx.app.closeModal();
+                    if (ctx.settings.shift?.autoPrint) {
+                        const closed = (ctx.app.store.getState().sessions || []).find(entry => entry.id === session.id);
+                        if (closed) openShiftReport(ctx, closed, { autoPrint: true });
+                    }
                 }
             });
         }
