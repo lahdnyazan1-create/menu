@@ -28,7 +28,8 @@ import { accessForOperation } from '../js/platform/access-map.js';
 import {
     commitSale, refundSaleCompletely, openShift, closeShift,
     receiveDirect, recordWaste, stockCount, transferStock, addInventoryItem,
-    createPurchaseOrder, sendPurchaseOrder, receivePurchaseOrder, supplierBalance
+    createPurchaseOrder, sendPurchaseOrder, receivePurchaseOrder, supplierBalance,
+    collectReceivable
 } from '../js/ops/domain/operations.js';
 import { shiftTotals } from '../js/ops/domain/sales.js';
 import { createRecipe } from '../js/ops/domain/recipes.js';
@@ -2295,6 +2296,126 @@ export function createLocalService({
                         remaining: Math.max(0, Math.round(saved.total || 0) - (saved.refundedTotal || 0)),
                         total: saved.total
                     },
+                    cursor: committed.cursor
+                });
+                return;
+            }
+
+            const collectPath = url.pathname.match(/^\/api\/v1\/sales\/([A-Za-z0-9:_\-.]{1,120})\/collect$/);
+            if (collectPath && req.method === 'POST') {
+                if (!requirePermission(res, user, 'sales.create')) return;
+                const saleId = collectPath[1];
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const amount = Number(body.amount);
+                if (!Number.isInteger(amount) || amount <= 0 || amount > 100_000_000) {
+                    json(res, 400, { ok: false, error: 'INVALID_AMOUNT', message: 'قيمة التحصيل غير صالحة' });
+                    return;
+                }
+                const paymentAccount = String(body.paymentAccount || '1000');
+                if (!['1000', '1010', '1020'].includes(paymentAccount)) {
+                    json(res, 400, { ok: false, error: 'INVALID_PAYMENT_ACCOUNT', message: 'حساب التحصيل غير مدعوم' });
+                    return;
+                }
+                const date = body.date ? String(body.date).slice(0, 10) : null;
+                if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+                    json(res, 400, { ok: false, error: 'INVALID_DATE', message: 'تاريخ التحصيل غير صالح' });
+                    return;
+                }
+                const memo = String(body.memo || '').slice(0, 240);
+                const fingerprint = sha256(stableStringify({ saleId, amount, paymentAccount, date, memo })).slice(0, 16);
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const sale = (current.sales || []).find(item => item.id === saleId);
+                if (!sale) {
+                    json(res, 404, { ok: false, error: 'SALE_NOT_FOUND', message: 'الفاتورة غير موجودة' });
+                    return;
+                }
+                const existing = (sale.collections || []).find(entry => entry.token === token);
+                if (existing) {
+                    if (existing.fingerprint && existing.fingerprint !== fingerprint) {
+                        json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح التحصيل استُخدم لطلب مختلف' });
+                        return;
+                    }
+                    json(res, 200, {
+                        ok: true,
+                        duplicate: true,
+                        sale,
+                        journal: (current.journals || []).find(entry => entry.id === existing.journalId) || null
+                    });
+                    return;
+                }
+                if (sale.status === 'void') {
+                    json(res, 409, { ok: false, error: 'SALE_VOID', message: 'فاتورة ملغاة لا تُحصَّل' });
+                    return;
+                }
+                if (sale.status === 'refunded') {
+                    json(res, 409, { ok: false, error: 'SALE_REFUNDED', message: 'فاتورة مستردة بالكامل لا تُحصَّل' });
+                    return;
+                }
+                const due = Math.max(0, Math.round(Number(sale.due) || 0));
+                if (due <= 0) {
+                    json(res, 409, { ok: false, error: 'NOTHING_DUE', message: 'لا يوجد مبلغ مستحق على هذه الفاتورة' });
+                    return;
+                }
+                if (amount > due) {
+                    json(res, 400, { ok: false, error: 'OVERPAYMENT', message: 'قيمة التحصيل تتجاوز المتبقي على الفاتورة', due });
+                    return;
+                }
+
+                let result;
+                try {
+                    result = collectReceivable(current, saleId, {
+                        amount, paymentAccount, date, memo,
+                        by: user.email, token, fingerprint
+                    });
+                } catch (error) {
+                    json(res, 400, { ok: false, error: 'COLLECTION_REJECTED', message: error.message || 'تعذر التحصيل' });
+                    return;
+                }
+                const currentSaleDoc = db.getDoc('sales', saleId);
+                if (!currentSaleDoc) {
+                    json(res, 404, { ok: false, error: 'SALE_NOT_FOUND', message: 'الفاتورة غير موجودة' });
+                    return;
+                }
+                const operations = diffState(current, result.state).map(op => (
+                    op.store === 'sales' && op.id === saleId
+                        ? { ...op, baseVersion: currentSaleDoc.version }
+                        : op
+                ));
+                let committed;
+                try {
+                    committed = db.applyCommit({
+                        idempotencyKey: `receivable:${saleId}:${token}`,
+                        actor: user.email,
+                        ops: operations,
+                        atomic: true
+                    });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت التحصيل' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّرت الفاتورة أثناء التحصيل — أعد المحاولة', conflicts: committed.conflicts });
+                    return;
+                }
+                const stored = db.getDoc('sales', saleId);
+                const saved = stored ? { id: stored.id, ...(stored.data || {}) } : null;
+                const savedCollection = (saved?.collections || []).find(entry => entry.token === token);
+                if (!saved || !savedCollection) {
+                    json(res, 500, { ok: false, error: 'COMMIT_NOT_VERIFIED', message: 'لم يُثبت التحصيل — أعد المحاولة' });
+                    return;
+                }
+                db.audit({ actor: user.email, action: 'receivable.collect.v1', detail: `${saved.number || saleId} • ${(amount / 100).toFixed(2)}` });
+                json(res, 200, {
+                    ok: true,
+                    duplicate: Boolean(committed.duplicate),
+                    sale: saved,
+                    journal: result.journal,
+                    collection: savedCollection,
                     cursor: committed.cursor
                 });
                 return;

@@ -617,6 +617,22 @@ export function createServiceStore({
             return transport.request('GET', `/api/v1/shifts/${encodeURIComponent(sessionId)}/z-report`);
         },
 
+        /** تحصيل فاتورة آجلة: القيد وتحديث الرصيد على السيرفر */
+        async collectReceivable(saleId, { amount, paymentAccount = '1000', date = null, memo = '', idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('تحصيل الفواتير يتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `receivable-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/sales/${encodeURIComponent(saleId)}/collect`, {
+                idempotencyKey: token,
+                amount: Number(amount),
+                paymentAccount,
+                ...(date ? { date } : {}),
+                ...(memo ? { memo } : {})
+            });
+            await reloadState();
+            return result;
+        },
+
         /** استرداد خادمي: المبلغ والقيود وعكس المخزون كلها على السيرفر */
         async refundSale(saleId, amount, reason) {
             if (!transport?.request) throw new Error('الاسترداد الخادمي يتطلب خدمة مطعم محلية');

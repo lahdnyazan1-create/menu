@@ -700,6 +700,102 @@ export function refundSaleCompletely(state, saleId, {
     return { state: next, sale: next.sales[idx], journal, refund: refundEntry };
 }
 
+/**
+ * تحصيل مبلغ من فاتورة آجلة/غير مسددة. ينشئ قيداً: مدين وسيلة التحصيل،
+ * دائن ذمم العملاء (1100)، ويخفّض due الفاتورة. لا يمسّ sale.payments كي لا
+ * يُحتسب التحصيل مرتين في تقارير وردية البيع الأصلية؛ النقد يدخل الوردية عبر
+ * قيد التحصيل نفسه.
+ */
+export function collectReceivable(state, saleId, {
+    amount = 0, paymentAccount = ACCOUNTS.CASH, date = null, memo = '',
+    by = 'cashier', token = null, fingerprint = null
+} = {}) {
+    const next = cloneState(state);
+    const idx = next.sales.findIndex(sale => sale.id === saleId);
+    if (idx < 0) throw new Error('الفاتورة غير موجودة');
+    const sale = next.sales[idx];
+    const collections = Array.isArray(sale.collections) ? sale.collections : [];
+
+    if (token) {
+        const existing = collections.find(entry => entry.token === token);
+        if (existing) {
+            if (fingerprint && existing.fingerprint && existing.fingerprint !== fingerprint) {
+                throw new Error('مفتاح التحصيل مرتبط بطلب مختلف');
+            }
+            return {
+                state,
+                sale,
+                journal: (next.journals || []).find(entry => entry.id === existing.journalId) || null,
+                collection: existing,
+                duplicate: true
+            };
+        }
+    }
+
+    if (sale.status === 'void') throw new Error('فاتورة ملغاة لا تُحصَّل');
+    if (sale.status === 'refunded') throw new Error('فاتورة مستردة بالكامل لا تُحصَّل');
+    const due = Math.max(0, Math.round(Number(sale.due) || 0));
+    if (due <= 0) throw new Error('لا يوجد مبلغ مستحق على هذه الفاتورة');
+    const value = Math.round(Number(amount) || 0);
+    if (!Number.isFinite(value) || value <= 0) throw new Error('قيمة التحصيل غير صالحة');
+    if (value > due) throw new Error('قيمة التحصيل تتجاوز المتبقي على الفاتورة');
+    if (![ACCOUNTS.CASH, ACCOUNTS.BANK, ACCOUNTS.WALLET].includes(paymentAccount)) {
+        throw new Error('حساب التحصيل غير مدعوم');
+    }
+
+    const day = date ? String(date).slice(0, 10) : dayKey(new Date());
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('تاريخ التحصيل غير صالح');
+    const memoText = String(memo || `تحصيل فاتورة ${sale.number || sale.id}`).slice(0, 240);
+
+    next.counters.journal = (next.counters.journal || 0) + 1;
+    const journal = createJournal({
+        date: new Date(`${day}T12:00:00.000Z`),
+        memo: memoText,
+        lines: [
+            { account: paymentAccount, debit: value, credit: 0, memo: 'تحصيل من عميل' },
+            { account: ACCOUNTS.RECEIVABLE, debit: 0, credit: value, memo: 'تخفيض ذمم العملاء' }
+        ],
+        refType: 'receivable',
+        refId: sale.id,
+        branchId: sale.branchId,
+        createdBy: by
+    });
+    journal.id = sequenceRef('JV', next.counters.journal, Number(day.slice(0, 4)));
+    next.journals.push(journal);
+
+    const total = Math.round(Number(sale.total) || 0);
+    const dueAfter = Math.max(0, due - value);
+    const paidAfter = Math.min(total, Math.max(0, Math.round(Number(sale.paid) || 0)) + value);
+    const collection = {
+        id: newId('rcpt'),
+        token,
+        fingerprint,
+        journalId: journal.id,
+        at: new Date().toISOString(),
+        date: day,
+        amount: value,
+        paymentAccount,
+        memo: memoText,
+        by
+    };
+    next.sales[idx] = {
+        ...sale,
+        paid: paidAfter,
+        due: dueAfter,
+        status: dueAfter === 0
+            ? (['refunded', 'partial_refund'].includes(sale.status) ? sale.status : 'paid')
+            : (sale.status === 'paid' ? 'open' : sale.status),
+        paidAt: dueAfter === 0 ? new Date().toISOString() : sale.paidAt || null,
+        lastCollectionAt: collection.at,
+        collections: [...collections, collection]
+    };
+    audit(next, {
+        action: 'sale.collect', entity: 'sale', entityId: sale.id, by,
+        detail: `${(value / 100).toFixed(2)} • ${dueAfter === 0 ? 'مكتمل' : 'جزئي'}`
+    });
+    return { state: next, sale: next.sales[idx], journal, collection, duplicate: false };
+}
+
 // ---------------- أوامر الشراء والاستلام ----------------
 
 export function createPurchaseOrder(state, draft) {
@@ -1030,23 +1126,38 @@ export function openShift(state, { branchId, cashier, openingFloat = 0 }) {
  * ودفعات استلام أوامر الشراء. تُستثنى قيود البيع/الاسترداد لأن shiftTotals
  * يحتسبها من مدفوعات الفواتير، وقيود تسوية الوردية نفسها.
  */
-export function shiftCashOut(state, session) {
-    if (!session) return 0;
+export function shiftCashMovements(state, session) {
+    if (!session) return { cashIn: 0, cashOut: 0, net: 0 };
     const from = new Date(session.openedAt || 0).getTime();
     const to = session.closedAt ? new Date(session.closedAt).getTime() : Date.now();
-    let out = 0;
+    let cashIn = 0;
+    let cashOut = 0;
     for (const journal of state.journals || []) {
         if (!journal || journal.status === 'void' || journal.status === 'draft') continue;
-        if (['sale', 'refund', 'shift'].includes(journal.refType)) continue;
+        if (['sale', 'shift'].includes(journal.refType)) continue;
+        if (journal.refType === 'refund') {
+            // استرداد فاتورة من نفس الوردية يُخصم أصلاً في shiftTotals من نقد
+            // المبيعات؛ استرداد فاتورة قديمة أثناء الوردية يجب أن يخرج من الدرج.
+            const sale = (state.sales || []).find(entry => entry.id === journal.refId);
+            if (sale && sale.sessionId === session.id) continue;
+        }
         if (session.branchId && journal.branchId && journal.branchId !== session.branchId) continue;
         const at = new Date(journal.createdAt || journal.date || 0).getTime();
         if (!Number.isFinite(at) || at < from || at > to) continue;
         for (const line of journal.lines || []) {
             if (line.account !== ACCOUNTS.CASH) continue;
-            out += (Number(line.credit) || 0) - (Number(line.debit) || 0);
+            cashIn += Number(line.debit) || 0;
+            cashOut += Number(line.credit) || 0;
         }
     }
-    return Math.max(0, Math.round(out));
+    cashIn = Math.max(0, Math.round(cashIn));
+    cashOut = Math.max(0, Math.round(cashOut));
+    return { cashIn, cashOut, net: cashIn - cashOut };
+}
+
+/** صافي النقد الخارج من الدرج (متوافق مع الاستخدامات السابقة). */
+export function shiftCashOut(state, session) {
+    return shiftCashMovements(state, session).cashOut;
 }
 
 export function closeShift(state, { sessionId, countedCash = 0, by = 'cashier', notes = '' }) {
@@ -1057,14 +1168,16 @@ export function closeShift(state, { sessionId, countedCash = 0, by = 'cashier', 
 
     const sales = next.sales.filter(s => s.sessionId === sessionId);
     const totals = shiftTotals(sales, { openingFloat: session.openingFloat });
-    const cashOut = shiftCashOut(next, session);
-    const expectedCash = Math.max(0, totals.expectedCash - cashOut);
+    const movements = shiftCashMovements(next, session);
+    const { cashIn, cashOut } = movements;
+    const expectedCash = Math.max(0, totals.expectedCash + cashIn - cashOut);
     const counted = Math.max(0, Math.round(Number(countedCash) || 0));
     const variance = counted - expectedCash;
 
     session.status = 'closed';
     session.closedAt = new Date().toISOString();
     session.countedCash = counted;
+    session.cashIn = cashIn;
     session.cashOut = cashOut;
     session.expectedCash = expectedCash;
     session.salesCount = totals.count;
@@ -1092,7 +1205,7 @@ export function closeShift(state, { sessionId, countedCash = 0, by = 'cashier', 
         session.journalId = journal.id;
     }
     audit(next, { action: 'shift.close', entity: 'session', entityId: session.id, by, detail: `فرق ${variance}` });
-    return { state: next, session, totals: { ...totals, cashOut, expectedCash } };
+    return { state: next, session, totals: { ...totals, cashIn, cashOut, expectedCash } };
 }
 
 // ---------------- التوصيل ----------------

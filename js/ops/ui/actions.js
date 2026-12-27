@@ -92,6 +92,32 @@ export function createActions(app) {
             }
         },
 
+        async collectReceivable(saleId, { amount, paymentAccount = '1000', date = null, memo = '', idempotencyKey = null } = {}) {
+            if (app.store.mode === 'service' && app.store.collectReceivable) {
+                try {
+                    const result = await app.store.collectReceivable(saleId, { amount, paymentAccount, date, memo, idempotencyKey });
+                    ok('تم تسجيل التحصيل على السيرفر');
+                    app.rerender();
+                    return result?.sale || result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
+            return perform(
+                () => {
+                    const result = ops.collectReceivable(get(), saleId, {
+                        amount, paymentAccount, date, memo,
+                        by: app.user?.name || 'cashier',
+                        token: idempotencyKey
+                    });
+                    set(result.state);
+                    return result;
+                },
+                'تم تسجيل التحصيل'
+            );
+        },
+
         async refundSale(saleId, amount, reason) {
             if (app.store.mode === 'service' && app.store.refundSale) {
                 try {
@@ -1245,6 +1271,7 @@ export function createActions(app) {
 // تحسين تجربة فقط: السيرفر (خدمة المطعم/Cloud Functions) يعيد التحقق دائماً
 const ACTION_PERMISSIONS = {
     commitSale: 'sales.create',
+    collectReceivable: 'sales.create',
     refundSale: 'sales.refund',
     addItem: 'inventory.items.manage',
     quickReceive: 'inventory.receive',

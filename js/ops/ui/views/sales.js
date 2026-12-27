@@ -36,15 +36,21 @@ export default {
         const branchId = ctx.branchId;
         const all = salesInPeriod(state, { from: ctx.period.from, to: ctx.period.to, branchId });
         const sorted = [...all].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        // الذمم القائمة تُعرض بكل الفترات: فاتورة آجلة قديمة لا يجوز أن تختفي
+        // من شاشة التحصيل لمجرد أن الفترة المختارة حديثة.
+        const dueSales = [...(state.sales || [])]
+            .filter(s => s.status !== 'void' && s.due > 0)
+            .filter(s => branchId === 'all' || s.branchId === branchId)
+            .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
         const activeTab = ctx.vs.tab || 'all';
         const filtered = activeTab === 'all' ? sorted
             : activeTab === 'refunded' ? sorted.filter(s => s.status === 'refunded' || s.status === 'partial_refund')
-            : activeTab === 'open' ? sorted.filter(s => s.status === 'open' || s.due > 0)
+            : activeTab === 'open' ? dueSales
             : sorted.filter(s => s.channel === activeTab);
 
         const revenue = sum(all.map(s => s.total));
         const refunds = sum(all.map(s => s.refund?.amount || 0));
-        const openDue = sum(all.filter(s => s.due > 0).map(s => s.due || 0));
+        const openDue = sum(dueSales.map(s => s.due || 0));
 
         ctx.vs.pageActions = [
             button({ label: 'بيع جديد', act: 'goto-pos', tone: 'primary', icon: 'cash-register' }),
@@ -55,14 +61,14 @@ export default {
         <div class="grid grid-4">
             ${kpiCard({ label: `مبيعات ${ctx.period.label}`, value: ctx.fmt(revenue), icon: 'receipt', hint: `${num(all.length)} فاتورة` })}
             ${kpiCard({ label: 'متوسط الفاتورة', value: ctx.fmt(all.length ? Math.round(revenue / all.length) : 0), icon: 'calculator', tone: 'info', hint: 'صافي الإيراد لكل فاتورة' })}
-            ${kpiCard({ label: 'مبالغ آجلة', value: ctx.fmt(openDue), icon: 'clock', tone: openDue ? 'warn' : 'default', hint: `${num(all.filter(s => s.due > 0).length)} فاتورة غير مسددة` })}
+            ${kpiCard({ label: 'ذمم آجلة قائمة', value: ctx.fmt(openDue), icon: 'clock', tone: openDue ? 'warn' : 'default', hint: `${num(dueSales.length)} فاتورة بكل الفترات — اضغط «آجلة» للتحصيل` })}
             ${kpiCard({ label: 'مرتجع/مسترد', value: ctx.fmt(refunds), icon: 'rotate-left', tone: refunds ? 'danger' : 'default', hint: 'معكوس محاسبياً ومخزونياً' })}
         </div>
 
         ${panel({
             className: 'mt-16',
             title: 'الفواتير',
-            subtitle: 'اضغط على الفاتورة لعرض الإيصال أو تنفيذ استرداد',
+            subtitle: 'الإيصال، تحصيل الآجل، أو استرداد — كل إجراء يمر بمحرك التشغيل نفسه',
             actions: `<div class="search-box" style="min-width:220px">
                 <i class="fa-solid fa-magnifying-glass"></i>
                 <input type="search" placeholder="رقم الفاتورة أو العميل…" data-filter-scope="#salesTable">
@@ -73,7 +79,7 @@ export default {
                     { id: 'dine_in', label: 'صالة', count: sorted.filter(s => s.channel === 'dine_in').length },
                     { id: 'takeaway', label: 'سفري', count: sorted.filter(s => s.channel === 'takeaway').length },
                     { id: 'delivery', label: 'توصيل', count: sorted.filter(s => s.channel === 'delivery').length },
-                    { id: 'open', label: 'آجلة', count: sorted.filter(s => s.status === 'open' || s.due > 0).length },
+                    { id: 'open', label: 'آجلة', count: dueSales.length },
                     { id: 'refunded', label: 'مستردة', count: sorted.filter(s => s.status === 'refunded' || s.status === 'partial_refund').length }
                 ],
                 active: activeTab,
@@ -86,8 +92,12 @@ export default {
                     { label: 'الأصناف', align: 'center', render: s => num((s.items || []).reduce((a, i) => a + i.qty, 0)) },
                     { label: 'الدفع', render: s => (s.payments || []).map(p => `<span class="badge">${esc(METHOD_LABELS[p.method] || p.method)}</span>`).join(' ') || '—' },
                     { label: 'الإجمالي', align: 'num', render: s => `<b>${ctx.fmt(s.total)}</b>` },
+                    { label: 'المتبقي', align: 'num', render: s => s.due > 0
+                        ? `<span class="text-danger">${ctx.fmt(s.due)}</span>`
+                        : '<span class="muted">—</span>' },
                     { label: 'الحالة', align: 'center', render: s => badge(STATUS_MAP[s.status]?.label || s.status, STATUS_MAP[s.status]?.tone || 'default') },
                     { label: '', align: 'left', render: s => `<div class="actions">
+                        ${s.due > 0 ? `<button class="icon-btn ghost" data-act="collect" data-id="${s.id}" title="تحصيل المتبقي"><i class="fa-solid fa-hand-holding-dollar"></i></button>` : ''}
                         <button class="icon-btn ghost" data-act="receipt" data-id="${s.id}" title="إيصال"><i class="fa-solid fa-receipt"></i></button>
                         <button class="icon-btn ghost" data-act="refund" data-id="${s.id}" title="استرداد"><i class="fa-solid fa-rotate-left"></i></button>
                     </div>` }
@@ -96,7 +106,7 @@ export default {
                 emptyText: 'لا فواتير في هذه الفترة',
                 rowAttrs: s => `data-filter-item data-filter-text="${esc(s.number)} ${esc(s.customerName || '')} ${esc(s.customerPhone || '')}"`
             })}
-            <div class="row between mt-16"><span class="notice">${filtered.length > 150 ? `يُعرض آخر 150 فاتورة من ${num(filtered.length)} — التصدير يشمل الكل` : `${num(filtered.length)} فاتورة`}</span>
+            <div class="row between mt-16"><span class="notice">${filtered.length > 150 ? `يُعرض 150 من ${num(filtered.length)} — التصدير يشمل فواتير الفترة` : `${num(filtered.length)} فاتورة`}</span>
             <span class="notice">إجمالي المعروض ${ctx.fmt(sum(filtered.slice(0, 150).map(s => s.total)))}</span></div>
             <div class="empty-inline hidden" data-filter-empty><i class="fa-regular fa-face-frown"></i><span>لا نتائج</span></div></div>`
         })}`;
@@ -110,13 +120,13 @@ export default {
             },
             'goto-pos': () => { location.hash = '#/pos'; },
             export: () => {
-                const rows = [['رقم الفاتورة', 'التاريخ', 'الفرع', 'القناة', 'العميل', 'الإجمالي', 'الضريبة', 'التكلفة', 'الحالة']];
+                const rows = [['رقم الفاتورة', 'التاريخ', 'الفرع', 'القناة', 'العميل', 'الإجمالي', 'المدفوع', 'المتبقي', 'الضريبة', 'التكلفة', 'الحالة']];
                 const state = ctx.state;
                 // التصدير يحترم الفترة والفرع المعروضين، لا كل تاريخ المطعم.
                 const periodSales = salesInPeriod(state, { from: ctx.period.from, to: ctx.period.to, branchId: ctx.branchId });
                 for (const s of periodSales) {
                     const branch = state.branches.find(b => b.id === s.branchId);
-                    rows.push([s.number, s.createdAt, branch?.name || s.branchId, CHANNEL_LABELS[s.channel] || s.channel, s.customerName || '', (s.total / 100).toFixed(2), (s.taxTotal / 100).toFixed(2), ((s.costTotal || 0) / 100).toFixed(2), STATUS_MAP[s.status]?.label || s.status]);
+                    rows.push([s.number, s.createdAt, branch?.name || s.branchId, CHANNEL_LABELS[s.channel] || s.channel, s.customerName || '', (s.total / 100).toFixed(2), ((s.paid || 0) / 100).toFixed(2), ((s.due || 0) / 100).toFixed(2), (s.taxTotal / 100).toFixed(2), ((s.costTotal || 0) / 100).toFixed(2), STATUS_MAP[s.status]?.label || s.status]);
                 }
                 downloadCsv(`sales-${new Date().toISOString().slice(0, 10)}.csv`, rows);
                 ctx.app.toast(`تم تصدير ${periodSales.length} فاتورة ضمن ${ctx.period.label}`, 'ok');
@@ -135,6 +145,10 @@ export default {
                         bindActs(modalRoot, { 'print-modal': () => ctx.app.printReceipt(html) });
                     }
                 });
+            },
+            collect: el => {
+                const sale = ctx.state.sales.find(s => s.id === el.dataset.id);
+                if (sale) openCollect(ctx, sale);
             },
             refund: el => {
                 const sale = ctx.state.sales.find(s => s.id === el.dataset.id);
@@ -179,3 +193,52 @@ export default {
         });
     }
 };
+
+function openCollect(ctx, sale) {
+    const due = Math.max(0, Math.round(Number(sale.due) || 0));
+    if (due <= 0) return ctx.app.toast('لا يوجد مبلغ مستحق على هذه الفاتورة', 'info');
+    const today = new Date().toISOString().slice(0, 10);
+    ctx.app.openModal({
+        title: `تحصيل ${sale.number}`,
+        size: 'narrow',
+        body: `<form id="collectForm" class="form-grid">
+            <label class="field"><span class="field-label">المبلغ المحصّل</span>
+                <input name="amount" type="number" min="0.01" step="0.01" max="${(due / 100).toFixed(2)}" value="${(due / 100).toFixed(2)}" required></label>
+            <label class="field"><span class="field-label">وسيلة التحصيل</span>
+                <select name="paymentAccount">
+                    <option value="1000">نقداً — الصندوق</option>
+                    <option value="1010">بنك</option>
+                    <option value="1020">محفظة إلكترونية</option>
+                </select></label>
+            <label class="field"><span class="field-label">التاريخ</span><input name="date" type="date" value="${today}" required></label>
+            <label class="field"><span class="field-label">ملاحظة</span><input name="memo" placeholder="رقم حوالة / ملاحظة"></label>
+        </form>
+        <div class="notice mt-16">المتبقي على الفاتورة: <b>${ctx.fmt(due)}</b> • سيُنشأ قيد مدين للصندوق/البنك ودائن لذمم العملاء.</div>`,
+        footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="confirm-collect">تأكيد التحصيل</button>`,
+        onMount(modalRoot) {
+            const form = modalRoot.querySelector('#collectForm');
+            let token = globalThis.crypto?.randomUUID?.()
+                || `receivable-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            form.addEventListener('input', () => {
+                token = globalThis.crypto?.randomUUID?.()
+                    || `receivable-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            });
+            bindActs(modalRoot, {
+                'confirm-collect': async () => {
+                    const data = Object.fromEntries(new FormData(form).entries());
+                    const amount = Math.round((Number(data.amount) || 0) * 100);
+                    if (amount <= 0) return ctx.app.toast('أدخل مبلغاً صحيحاً', 'warn');
+                    if (amount > due) return ctx.app.toast('المبلغ يتجاوز المتبقي على الفاتورة', 'warn');
+                    const result = await ctx.actions.collectReceivable(sale.id, {
+                        amount,
+                        paymentAccount: data.paymentAccount,
+                        date: data.date,
+                        memo: data.memo || `تحصيل فاتورة ${sale.number}`,
+                        idempotencyKey: token
+                    });
+                    if (result) ctx.app.closeModal();
+                }
+            });
+        }
+    });
+}

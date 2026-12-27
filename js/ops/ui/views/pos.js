@@ -559,8 +559,13 @@ function openShiftReport(ctx, session) {
     // تُحسب لحظياً بنفس دالة المحرك.
     const storedCashOut = session.status === 'closed' && Number.isFinite(Number(session.cashOut));
     const storedExpected = session.status === 'closed' && storedCashOut && Number.isFinite(Number(session.expectedCash));
-    const cashOut = storedCashOut ? Number(session.cashOut) : ops.shiftCashOut(state, session);
-    const expectedCash = storedExpected ? Number(session.expectedCash) : Math.max(0, totals.expectedCash - cashOut);
+    const movements = storedCashOut
+        ? { cashIn: Number(session.cashIn) || 0, cashOut: Number(session.cashOut) || 0 }
+        : ops.shiftCashMovements(state, session);
+    const { cashIn, cashOut } = movements;
+    const expectedCash = storedExpected
+        ? Number(session.expectedCash)
+        : Math.max(0, totals.expectedCash + cashIn - cashOut);
     const credit = totals.byMethod.credit || 0;
     const label = session.status === 'closed' ? 'تقرير وردية مقفلة' : 'تقرير وردية جارية';
     const html = `<div class="receipt shift-report">
@@ -577,6 +582,7 @@ function openShiftReport(ctx, session) {
         <div class="r-line"><span>محفظة</span><span>${ctx.fmt(totals.byMethod.wallet || 0)}</span></div>
         <div class="r-line"><span>آجل / ديون</span><span>${ctx.fmt(credit)}</span></div>
         <div class="r-line"><span>مدفوعات نقدية من الدرج</span><span>${ctx.fmt(cashOut)}</span></div>
+        ${cashIn ? `<div class="r-line"><span>مقبوضات نقدية أخرى</span><span>${ctx.fmt(cashIn)}</span></div>` : ''}
         <div class="r-line"><span>إجمالي المصروفات</span><span>${ctx.fmt(expenses)}</span></div>
         <div class="r-line"><span>سحوبات / إيداعات</span><span>غير مسجلة</span></div>
         <div style="height:6px"></div>
@@ -605,8 +611,8 @@ function closeShiftModal(ctx, branchId) {
     if (!session) return ctx.app.toast('لا وردية مفتوحة', 'warn');
     const sales = state.sales.filter(s => s.sessionId === session.id);
     const totals = shiftTotals(sales, { openingFloat: session.openingFloat });
-    const cashOut = ops.shiftCashOut(state, session);
-    const expected = Math.max(0, totals.expectedCash - cashOut);
+    const { cashIn, cashOut } = ops.shiftCashMovements(state, session);
+    const expected = Math.max(0, totals.expectedCash + cashIn - cashOut);
 
     ctx.app.openModal({
         title: 'إقفال الوردية',
@@ -615,6 +621,7 @@ function closeShiftModal(ctx, branchId) {
                 <div><dt>الفواتير</dt><dd>${num(sales.length)}</dd></div>
                 <div><dt>إجمالي المبيعات</dt><dd>${ctx.fmt(totals.netSales)}</dd></div>
                 <div><dt>العهدة الافتتاحية</dt><dd>${ctx.fmt(session.openingFloat)}</dd></div>
+                ${cashIn ? `<div><dt>مقبوضات نقدية أخرى</dt><dd>${ctx.fmt(cashIn)}</dd></div>` : ''}
                 <div><dt>مدفوعات نقدية من الدرج</dt><dd>${ctx.fmt(cashOut)}</dd></div>
                 <div><dt>النقد المتوقع</dt><dd>${ctx.fmt(expected)}</dd></div>
             </dl>

@@ -5,6 +5,7 @@ import { esc, num } from './components.js';
 import { formatDate } from '../core/dates.js';
 
 const METHOD_AR = { cash: 'نقداً', card: 'بطاقة', wallet: 'محفظة', credit: 'آجل', online: 'أونلاين', gift_card: 'بطاقة هدايا', loyalty: 'نقاط' };
+const COLLECTION_AR = { '1000': 'نقداً', '1010': 'بنك', '1020': 'محفظة إلكترونية' };
 
 export function receiptHtml(ctx, sale, _totals, payments, branch) {
     const state = ctx.state;
@@ -44,7 +45,8 @@ export function receiptHtml(ctx, sale, _totals, payments, branch) {
         <div class="r-line r-total"><span>الإجمالي</span><span>${ctx.fmt(sale.total)}</span></div>
         ${list.map(p => `<div class="r-line"><span>${esc(METHOD_AR[p.method] || p.method)}</span><span>${ctx.fmt(p.amount)}</span></div>`).join('')}
         ${sale.change ? `<div class="r-line"><span>الباقي</span><span>${ctx.fmt(sale.change)}</span></div>` : ''}
-        ${sale.due ? `<div class="r-line"><span>المتبقي (آجل)</span><span>${ctx.fmt(sale.due)}</span></div>` : ''}
+        ${(sale.collections || []).map(c => `<div class="r-line"><span>تحصيل — ${esc(COLLECTION_AR[c.paymentAccount] || 'حساب')}</span><span>${ctx.fmt(c.amount)}</span></div>`).join('')}
+        ${sale.due ? `<div class="r-line"><span>المتبقي (آجل)</span><span>${ctx.fmt(sale.due)}</span></div>` : ((sale.collections || []).length ? `<div class="r-line"><span>حالة الآجل</span><span>مسدد بالكامل</span></div>` : '')}
         ${sale.loyaltyEarned ? `<div class="r-line"><span>نقاط مكتسبة</span><span>+${num(sale.loyaltyEarned)}</span></div>` : ''}
         ${showQr ? `<div class="r-qr">${receiptQrSvg(qrPayload)}</div>` : ''}
         <div class="r-foot">${esc(footer)}<br>Lamsa Ops • نظام تشغيل المطاعم</div>

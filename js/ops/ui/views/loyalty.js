@@ -96,7 +96,7 @@ export default {
                         <div><dt>آخر زيارة</dt><dd>${customer.lastVisitAt ? relativeTime(customer.lastVisitAt) : '—'}</dd></div>
                         <div><dt>متوسط الفاتورة</dt><dd>${ctx.fmt(info.avgTicket)}</dd></div>
                         ${creditTotal ? `<div><dt>إجمالي الآجل</dt><dd class="text-danger">${ctx.fmt(creditTotal)}</dd></div>
-                        <div><dt>المتبقي</dt><dd class="text-danger">${ctx.fmt(dueTotal || creditTotal)}</dd></div>` : ''}
+                        <div><dt>المتبقي</dt><dd class="${dueTotal > 0 ? 'text-danger' : 'text-ok'}">${ctx.fmt(dueTotal)}</dd></div>` : ''}
                     </dl>
                     ${customer.email || customer.birthday ? `<div class="row small muted">
                         ${customer.email ? `<span dir="ltr">${esc(customer.email)}</span>` : ''}
