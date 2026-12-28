@@ -29,7 +29,8 @@ import {
     commitSale, refundSaleCompletely, openShift, closeShift,
     receiveDirect, recordWaste, stockCount, transferStock, addInventoryItem,
     createPurchaseOrder, sendPurchaseOrder, receivePurchaseOrder, supplierBalance,
-    collectReceivable, shiftSummary
+    collectReceivable, recordCustomerAdvance, applyCustomerCredit,
+    recordSupplierPrepayment, applySupplierPrepayment, shiftSummary
 } from '../js/ops/domain/operations.js';
 import { createRecipe } from '../js/ops/domain/recipes.js';
 import { createJournal, journalForVatSettlement } from '../js/ops/domain/ledger.js';
@@ -2430,6 +2431,233 @@ export function createLocalService({
                     cursor: committed.cursor
                 });
                 return;
+            }
+
+            // ---- رصيد دائن/دفعة مقدمة للعميل، وخصمه على فاتورة ----
+            const advancePath = url.pathname.match(/^\/api\/v1\/customers\/([A-Za-z0-9:_\-.]{1,120})\/advance$/);
+            const creditApplyPath = url.pathname.match(/^\/api\/v1\/customers\/([A-Za-z0-9:_\-.]{1,120})\/credit-apply$/);
+            if ((advancePath || creditApplyPath) && req.method === 'POST') {
+                if (!requirePermission(res, user, 'sales.create')) return;
+                const customerId = (advancePath || creditApplyPath)[1];
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const amount = Number(body.amount);
+                if (!Number.isInteger(amount) || amount <= 0 || amount > 100_000_000) {
+                    json(res, 400, { ok: false, error: 'INVALID_AMOUNT', message: 'القيمة غير صالحة' });
+                    return;
+                }
+                const date = body.date ? String(body.date).slice(0, 10) : null;
+                if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+                    json(res, 400, { ok: false, error: 'INVALID_DATE', message: 'التاريخ غير صالح' });
+                    return;
+                }
+                const memo = String(body.memo || '').slice(0, 240);
+                const branchId = body.branchId ? String(body.branchId).slice(0, 40) : null;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const customer = (current.customers || []).find(entry => entry.id === customerId);
+                if (!customer) {
+                    json(res, 404, { ok: false, error: 'CUSTOMER_NOT_FOUND', message: 'العميل غير موجود' });
+                    return;
+                }
+                let result;
+                let paymentAccount = null;
+                let saleId = null;
+                try {
+                    if (advancePath) {
+                        paymentAccount = String(body.paymentAccount || '1000');
+                        if (!['1000', '1010', '1020'].includes(paymentAccount)) {
+                            json(res, 400, { ok: false, error: 'INVALID_PAYMENT_ACCOUNT', message: 'حساب الاستلام غير مدعوم' });
+                            return;
+                        }
+                        const fingerprint = sha256(stableStringify({ customerId, amount, paymentAccount, date, memo })).slice(0, 16);
+                        result = recordCustomerAdvance(current, {
+                            customerId, amount, paymentAccount, date, memo, branchId,
+                            by: user.email, token, fingerprint
+                        });
+                        if (result.duplicate) {
+                            const storedDoc = db.getDoc('customers', customerId);
+                            json(res, 200, {
+                                ok: true,
+                                duplicate: true,
+                                customer: storedDoc ? { id: storedDoc.id, ...(storedDoc.data || {}) } : result.customer,
+                                journal: result.journal,
+                                entry: result.entry
+                            });
+                            return;
+                        }
+                        const currentDoc = db.getDoc('customers', customerId);
+                        const operations = diffState(current, result.state).map(op => (
+                            op.store === 'customers' && op.id === customerId
+                                ? { ...op, baseVersion: currentDoc?.version }
+                                : op
+                        ));
+                        const committed = db.applyCommit({
+                            idempotencyKey: `customer-advance:${customerId}:${token}`,
+                            actor: user.email,
+                            ops: operations,
+                            atomic: true,
+                            overwriteStores: ['customers']
+                        });
+                        if (committed.conflicts?.length) {
+                            json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّر العميل أثناء الحفظ — أعد المحاولة', conflicts: committed.conflicts });
+                            return;
+                        }
+                        const stored = db.getDoc('customers', customerId);
+                        const saved = stored ? { id: stored.id, ...(stored.data || {}) } : null;
+                        const entry = (saved?.creditLedger || []).find(item => item.token === token);
+                        if (!entry) {
+                            json(res, 500, { ok: false, error: 'COMMIT_NOT_VERIFIED', message: 'لم تُثبت الدفعة المقدمة — أعد المحاولة' });
+                            return;
+                        }
+                        db.audit({ actor: user.email, action: 'customer.advance.v1', detail: `${customerId} • ${(amount / 100).toFixed(2)}` });
+                        json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), customer: saved, journal: result.journal, entry, cursor: committed.cursor });
+                        return;
+                    }
+                    saleId = String(body.saleId || '').trim();
+                    const sale = (current.sales || []).find(item => item.id === saleId);
+                    if (!sale) {
+                        json(res, 404, { ok: false, error: 'SALE_NOT_FOUND', message: 'الفاتورة غير موجودة' });
+                        return;
+                    }
+                    const fingerprint = sha256(stableStringify({ customerId, saleId, amount, date, memo })).slice(0, 16);
+                    result = applyCustomerCredit(current, {
+                        customerId, saleId, amount, date, memo,
+                        by: user.email, token, fingerprint
+                    });
+                    if (result.duplicate) {
+                        const storedSaleDoc = db.getDoc('sales', saleId);
+                        const storedCustomerDoc = db.getDoc('customers', customerId);
+                        json(res, 200, {
+                            ok: true,
+                            duplicate: true,
+                            customer: storedCustomerDoc ? { id: storedCustomerDoc.id, ...(storedCustomerDoc.data || {}) } : result.customer,
+                            sale: storedSaleDoc ? { id: storedSaleDoc.id, ...(storedSaleDoc.data || {}) } : result.sale,
+                            journal: result.journal,
+                            collection: result.collection
+                        });
+                        return;
+                    }
+                    const currentSaleDoc = db.getDoc('sales', saleId);
+                    const currentCustomerDoc = db.getDoc('customers', customerId);
+                    const operations = diffState(current, result.state).map(op => {
+                        if (op.store === 'sales' && op.id === saleId) return { ...op, baseVersion: currentSaleDoc?.version };
+                        if (op.store === 'customers' && op.id === customerId) return { ...op, baseVersion: currentCustomerDoc?.version };
+                        return op;
+                    });
+                    const committed = db.applyCommit({
+                        idempotencyKey: `customer-credit:${customerId}:${token}`,
+                        actor: user.email,
+                        ops: operations,
+                        atomic: true,
+                        overwriteStores: ['customers', 'sales']
+                    });
+                    if (committed.conflicts?.length) {
+                        json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّرت الفاتورة/العميل أثناء الخصم — أعد المحاولة', conflicts: committed.conflicts });
+                        return;
+                    }
+                    const storedSale = db.getDoc('sales', saleId);
+                    const savedSale = storedSale ? { id: storedSale.id, ...(storedSale.data || {}) } : null;
+                    const collection = (savedSale?.collections || []).find(item => item.token === token);
+                    if (!collection) {
+                        json(res, 500, { ok: false, error: 'COMMIT_NOT_VERIFIED', message: 'لم يُثبت خصم الرصيد — أعد المحاولة' });
+                        return;
+                    }
+                    const storedCustomer = db.getDoc('customers', customerId);
+                    const savedCustomer = storedCustomer ? { id: storedCustomer.id, ...(storedCustomer.data || {}) } : null;
+                    db.audit({ actor: user.email, action: 'customer.credit-apply.v1', detail: `${saleId} • ${(amount / 100).toFixed(2)}` });
+                    json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), customer: savedCustomer, sale: savedSale, journal: result.journal, collection, cursor: committed.cursor });
+                    return;
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'CREDIT_REJECTED', message: error?.message || 'تعذر تنفيذ العملية' });
+                    return;
+                }
+            }
+
+            // ---- دفعات مقدمة للمورد وخصمها من المستحقات ----
+            const prepayPath = url.pathname.match(/^\/api\/v1\/suppliers\/([A-Za-z0-9:_\-.]{1,120})\/prepay$/);
+            const prepayApplyPath = url.pathname.match(/^\/api\/v1\/suppliers\/([A-Za-z0-9:_\-.]{1,120})\/prepay-apply$/);
+            if ((prepayPath || prepayApplyPath) && req.method === 'POST') {
+                if (!requirePermission(res, user, 'accounting.journal')) return;
+                const supplierId = (prepayPath || prepayApplyPath)[1];
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const amount = Number(body.amount);
+                if (!Number.isInteger(amount) || amount <= 0 || amount > 100_000_000) {
+                    json(res, 400, { ok: false, error: 'INVALID_AMOUNT', message: 'القيمة غير صالحة' });
+                    return;
+                }
+                const date = body.date ? String(body.date).slice(0, 10) : null;
+                if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+                    json(res, 400, { ok: false, error: 'INVALID_DATE', message: 'التاريخ غير صالح' });
+                    return;
+                }
+                const memo = String(body.memo || '').slice(0, 240);
+                const branchId = body.branchId ? String(body.branchId).slice(0, 40) : null;
+                const paymentAccount = String(body.paymentAccount || '1000');
+                if (prepayPath && !['1000', '1010', '1020'].includes(paymentAccount)) {
+                    json(res, 400, { ok: false, error: 'INVALID_PAYMENT_ACCOUNT', message: 'حساب الدفع غير مدعوم' });
+                    return;
+                }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                if (!(current.suppliers || []).some(entry => entry.id === supplierId)) {
+                    json(res, 404, { ok: false, error: 'SUPPLIER_NOT_FOUND', message: 'المورد غير موجود' });
+                    return;
+                }
+                try {
+                    const fingerprint = sha256(stableStringify({ supplierId, amount, paymentAccount, date, memo, apply: Boolean(prepayApplyPath) })).slice(0, 16);
+                    const result = prepayPath
+                        ? recordSupplierPrepayment(current, { supplierId, amount, paymentAccount, date, memo, branchId, by: user.email, token, fingerprint })
+                        : applySupplierPrepayment(current, { supplierId, amount, date, memo, branchId, by: user.email, token, fingerprint });
+                    if (result.duplicate) {
+                        const storedDoc = db.getDoc('suppliers', supplierId);
+                        json(res, 200, {
+                            ok: true,
+                            duplicate: true,
+                            supplier: storedDoc ? { id: storedDoc.id, ...(storedDoc.data || {}) } : result.supplier,
+                            journal: result.journal,
+                            entry: result.entry
+                        });
+                        return;
+                    }
+                    const currentDoc = db.getDoc('suppliers', supplierId);
+                    const operations = diffState(current, result.state).map(op => (
+                        op.store === 'suppliers' && op.id === supplierId
+                            ? { ...op, baseVersion: currentDoc?.version }
+                            : op
+                    ));
+                    const committed = db.applyCommit({
+                        idempotencyKey: `supplier-prepay:${supplierId}:${token}`,
+                        actor: user.email,
+                        ops: operations,
+                        atomic: true,
+                        overwriteStores: ['suppliers']
+                    });
+                    if (committed.conflicts?.length) {
+                        json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّر المورد أثناء الحفظ — أعد المحاولة', conflicts: committed.conflicts });
+                        return;
+                    }
+                    const stored = db.getDoc('suppliers', supplierId);
+                    const saved = stored ? { id: stored.id, ...(stored.data || {}) } : null;
+                    const entry = (saved?.prepaidLedger || []).find(item => item.token === token);
+                    if (!entry) {
+                        json(res, 500, { ok: false, error: 'COMMIT_NOT_VERIFIED', message: 'لم تُثبت العملية — أعد المحاولة' });
+                        return;
+                    }
+                    db.audit({ actor: user.email, action: prepayPath ? 'supplier.prepay.v1' : 'supplier.prepay-apply.v1', detail: `${supplierId} • ${(amount / 100).toFixed(2)}` });
+                    json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), supplier: saved, journal: result.journal, entry, cursor: committed.cursor });
+                    return;
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'PREPAY_REJECTED', message: error?.message || 'تعذر تنفيذ العملية' });
+                    return;
+                }
             }
 
             // ---- المحاسبة: قيود متوازنة وميزان مراجعة (M1.7) ----

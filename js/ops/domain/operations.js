@@ -5,7 +5,7 @@
 //  توصيل، وإقفال ضريبة. كل الدوال نقية (تعيد حالة جديدة).
 // ============================================================
 import { sum, pct } from '../core/money.js';
-import { dayKey } from '../core/dates.js';
+import { dayKey, addDays } from '../core/dates.js';
 import { newId, sequenceRef } from '../core/id.js';
 import { ACCOUNTS, DEFAULT_COA, mergeChartOfAccounts } from './coa.js';
 import {
@@ -75,7 +75,219 @@ export function supplierBalance(state, supplierId) {
     return Math.max(0, opening + movements);
 }
 
+/**
+ * ملخص ائتمان العميل من نفس مصدر الذمم: الفواتير غير المسددة ناقص الرصيد الدائن.
+ * الحد صفر يعني «غير محدود» للحفاظ على توافق العملاء القدامى.
+ */
+export function customerCreditSummary(state, customerId, { now = new Date() } = {}) {
+    const customer = (state.customers || []).find(entry => entry.id === customerId) || null;
+    const limit = Math.max(0, Math.round(Number(customer?.creditLimit) || 0));
+    const creditBalance = Math.max(0, Math.round(Number(customer?.creditBalance) || 0));
+    const dueSales = (state.sales || []).filter(sale => sale.customerId === customerId
+        && sale.status !== 'void' && Number(sale.due) > 0);
+    const outstanding = dueSales.reduce((total, sale) => total + Math.max(0, Math.round(Number(sale.due) || 0)), 0);
+    let overdue = 0;
+    for (const sale of dueSales) {
+        if (!sale.dueDate) {
+            const age = Math.floor((new Date(now) - new Date(sale.createdAt || now)) / 86400000);
+            if (age > 30) overdue += Math.max(0, Math.round(Number(sale.due) || 0));
+            continue;
+        }
+        const lateDays = Math.floor((new Date(now) - new Date(`${sale.dueDate}T23:59:59`)) / 86400000);
+        if (lateDays > 0) overdue += Math.max(0, Math.round(Number(sale.due) || 0));
+    }
+    const exposure = Math.max(0, outstanding - creditBalance);
+    return {
+        customerId: customer?.id || customerId,
+        limit,
+        limited: limit > 0,
+        outstanding,
+        overdue,
+        creditBalance,
+        exposure,
+        available: limit > 0 ? Math.max(0, limit - exposure) : null,
+        overLimit: limit > 0 && exposure > limit
+    };
+}
+
 /** سدادات المورد المسجلة كقيود مرتبطة به (مرجع supplier/refId). */
+/** دفعة مقدمة لمورد: أصل (1150) لا تخفيض ذمة قبل وجود فاتورة/استلام. */
+export function recordSupplierPrepayment(state, {
+    supplierId, amount = 0, paymentAccount = ACCOUNTS.CASH, date = null, memo = '',
+    branchId = null, by = 'manager', token = null, fingerprint = null
+} = {}) {
+    const next = cloneState(state);
+    const supplier = (next.suppliers || []).find(entry => entry.id === supplierId);
+    if (!supplier) throw new Error('المورد غير موجود');
+    const ledger = Array.isArray(supplier.prepaidLedger) ? supplier.prepaidLedger : [];
+    if (token) {
+        const existing = ledger.find(entry => entry.token === token);
+        if (existing) {
+            if (fingerprint && existing.fingerprint && existing.fingerprint !== fingerprint) {
+                throw new Error('مفتاح الدفعة المقدمة مرتبط بطلب مختلف');
+            }
+            return { state, supplier, journal: (next.journals || []).find(entry => entry.id === existing.journalId) || null, entry: existing, duplicate: true };
+        }
+    }
+    const value = Math.max(0, Math.round(Number(amount) || 0));
+    if (!value || value > 100_000_000) throw new Error('قيمة الدفعة المقدمة غير صالحة');
+    if (![ACCOUNTS.CASH, ACCOUNTS.BANK, ACCOUNTS.WALLET].includes(paymentAccount)) {
+        throw new Error('حساب الدفع غير مدعوم');
+    }
+    const day = date ? String(date).slice(0, 10) : dayKey(new Date());
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('تاريخ الدفعة غير صالح');
+    next.counters.journal = (next.counters.journal || 0) + 1;
+    const journal = createJournal({
+        date: new Date(`${day}T12:00:00.000Z`),
+        memo: String(memo || `دفعة مقدمة لمورد — ${supplier.name}`).slice(0, 240),
+        lines: [
+            { account: ACCOUNTS.SUPPLIER_ADVANCES, debit: value, credit: 0, memo: 'دفعة مقدمة لمورد' },
+            { account: paymentAccount, debit: 0, credit: value, memo: 'دفع دفعة مقدمة' }
+        ],
+        refType: 'supplier_advance', refId: supplier.id, branchId: branchId || null, createdBy: by
+    });
+    journal.id = sequenceRef('JV', next.counters.journal, Number(day.slice(0, 4)));
+    next.journals.push(journal);
+    const before = Math.max(0, Math.round(Number(supplier.prepaidBalance) || 0));
+    const entry = {
+        id: newId('supadv'), token, fingerprint, type: 'advance', amount: value,
+        balance: before + value, journalId: journal.id,
+        at: new Date(`${day}T12:00:00.000Z`).toISOString(), date: day, memo: journal.memo, by
+    };
+    supplier.prepaidBalance = before + value;
+    supplier.prepaidLedger = [...ledger, entry];
+    audit(next, { action: 'supplier.prepay', entity: 'supplier', entityId: supplier.id, by, detail: `${(value / 100).toFixed(2)} • رصيد ${(supplier.prepaidBalance / 100).toFixed(2)}` });
+    return { state: next, supplier, journal, entry, duplicate: false };
+}
+
+/** خصم دفعة مقدمة من مستحقات المورد: 2000 مدين مقابل 1150 دائن. */
+export function applySupplierPrepayment(state, {
+    supplierId, amount = 0, date = null, memo = '', branchId = null, by = 'manager',
+    token = null, fingerprint = null
+} = {}) {
+    const next = cloneState(state);
+    const supplier = (next.suppliers || []).find(entry => entry.id === supplierId);
+    if (!supplier) throw new Error('المورد غير موجود');
+    const ledger = Array.isArray(supplier.prepaidLedger) ? supplier.prepaidLedger : [];
+    if (token) {
+        const existing = ledger.find(entry => entry.token === token);
+        if (existing) {
+            if (fingerprint && existing.fingerprint && existing.fingerprint !== fingerprint) {
+                throw new Error('مفتاح خصم الدفعة مرتبط بطلب مختلف');
+            }
+            return { state, supplier, journal: (next.journals || []).find(entry => entry.id === existing.journalId) || null, entry: existing, duplicate: true };
+        }
+    }
+    const value = Math.max(0, Math.round(Number(amount) || 0));
+    if (!value) throw new Error('قيمة الخصم غير صالحة');
+    const balance = Math.max(0, Math.round(Number(supplier.prepaidBalance) || 0));
+    if (value > balance) throw new Error('رصيد الدفعات المقدمة غير كافٍ');
+    const payable = supplierBalance(next, supplierId);
+    if (value > payable) throw new Error('قيمة الخصم تتجاوز مستحقات المورد');
+    const day = date ? String(date).slice(0, 10) : dayKey(new Date());
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('تاريخ الخصم غير صالح');
+    next.counters.journal = (next.counters.journal || 0) + 1;
+    const journal = createJournal({
+        date: new Date(`${day}T12:00:00.000Z`),
+        memo: String(memo || `خصم دفعة مقدمة — ${supplier.name}`).slice(0, 240),
+        lines: [
+            { account: ACCOUNTS.PAYABLE, debit: value, credit: 0, memo: 'تخفيض ذمم المورد' },
+            { account: ACCOUNTS.SUPPLIER_ADVANCES, debit: 0, credit: value, memo: 'استهلاك دفعة مقدمة' }
+        ],
+        refType: 'supplier', refId: supplier.id, branchId: branchId || null, createdBy: by
+    });
+    journal.id = sequenceRef('JV', next.counters.journal, Number(day.slice(0, 4)));
+    next.journals.push(journal);
+    const entry = {
+        id: newId('supadv'), token, fingerprint, type: 'apply', amount: value,
+        balance: balance - value, journalId: journal.id,
+        at: new Date(`${day}T12:00:00.000Z`).toISOString(), date: day, memo: journal.memo, by
+    };
+    supplier.prepaidBalance = balance - value;
+    supplier.prepaidLedger = [...ledger, entry];
+    // الرصيد المخزّن هو ما تقرأه الشاشات؛ يجب أن ينخفض مع قيد الخصم.
+    supplier.balance = Math.max(0, payable - value);
+    audit(next, { action: 'supplier.prepay_apply', entity: 'supplier', entityId: supplier.id, by, detail: `${(value / 100).toFixed(2)}` });
+    return { state: next, supplier, journal, entry, duplicate: false };
+}
+
+/**
+ * أعمار مستحقات المورد بتخصيص السدادات على الأقدم أولاً (FIFO).
+ * المصدر هو استلامات أوامر الشراء والرصيد الافتتاحي، لا جدول موازٍ.
+ */
+export function supplierDueRows(state, supplierId, { now = new Date() } = {}) {
+    const supplier = (state.suppliers || []).find(entry => entry.id === supplierId) || null;
+    const terms = Math.max(0, Math.min(365, Math.round(Number(supplier?.paymentTermsDays ?? 30) || 0)));
+    const rows = [];
+    const opening = Math.max(0, Math.round(Number(supplier?.openingBalance) || 0));
+    if (opening > 0) {
+        rows.push({ type: 'opening', ref: 'رصيد افتتاحي', at: null, dueDate: null, total: opening, paid: 0, due: opening });
+    }
+    for (const po of state.purchaseOrders || []) {
+        if (!po || po.supplierId !== supplierId || po.status === 'cancelled') continue;
+        const receipts = Array.isArray(po.receipts) ? po.receipts : [];
+        if (receipts.length) {
+            for (const receipt of receipts) {
+                const total = Math.max(0, Math.round(Number(receipt.total) || 0));
+                const paid = Math.max(0, Math.round(Number(receipt.paid) || 0));
+                if (total - paid <= 0) continue;
+                const at = receipt.at || po.receivedAt || po.createdAt;
+                rows.push({
+                    type: 'receipt', ref: po.number || po.id, poId: po.id, invoiceNo: receipt.invoiceNo || po.invoiceNo || '',
+                    at, dueDate: receipt.dueDate || addDays(at, terms).toISOString().slice(0, 10),
+                    total, paid, due: total - paid
+                });
+            }
+            continue;
+        }
+        if (!['received', 'partially_received'].includes(po.status)) continue;
+        const total = Math.max(0, Math.round(Number(po.total) || 0));
+        const paid = Math.max(0, Math.round(Number(po.paid) || 0));
+        if (total - paid <= 0) continue;
+        const at = po.receivedAt || po.createdAt;
+        rows.push({
+            type: 'receipt', ref: po.number || po.id, poId: po.id, invoiceNo: po.invoiceNo || '',
+            at, dueDate: po.dueDate || addDays(at, terms).toISOString().slice(0, 10),
+            total, paid, due: total - paid
+        });
+    }
+    rows.sort((a, b) => new Date(a.at || 0) - new Date(b.at || 0));
+    let remainingPayment = supplierPayments(state, supplierId)
+        .reduce((total, entry) => total + Math.max(0, Number(entry.amount) || 0), 0);
+    for (const row of rows) {
+        const applied = Math.min(row.due, remainingPayment);
+        row.paidAllocated = applied;
+        remainingPayment -= applied;
+        row.due = Math.max(0, row.due - applied);
+    }
+    const overdueRows = [];
+    const aging = { d0_30: 0, d31_60: 0, d61_90: 0, d90_plus: 0 };
+    for (const row of rows) {
+        if (row.due <= 0) continue;
+        const lateDays = row.dueDate
+            ? Math.max(0, Math.floor((new Date(now) - new Date(`${row.dueDate}T23:59:59`)) / 86400000))
+            : 0;
+        row.overdueDays = lateDays;
+        row.isOverdue = Boolean(row.dueDate && lateDays > 0);
+        row.bucket = lateDays <= 30 ? 'd0_30' : lateDays <= 60 ? 'd31_60' : lateDays <= 90 ? 'd61_90' : 'd90_plus';
+        aging[row.bucket] += row.due;
+        if (row.isOverdue) overdueRows.push(row);
+    }
+    const outstanding = rows.reduce((total, row) => total + row.due, 0);
+    const overdue = overdueRows.reduce((total, row) => total + row.due, 0);
+    return {
+        rows: rows.filter(row => row.due > 0),
+        aging,
+        terms,
+        totals: {
+            outstanding,
+            overdue,
+            current: Math.max(0, outstanding - overdue),
+            unapplied: Math.max(0, Math.round(remainingPayment))
+        }
+    };
+}
+
 export function supplierPayments(state, supplierId) {
     return (state.journals || [])
         .filter(journal => journal.refType === 'supplier' && journal.refId === supplierId
@@ -145,6 +357,7 @@ function cloneState(state) {
         sales: [...(state.sales || [])],
         payments: [...(state.payments || [])],
         customers: (state.customers || []).map(c => ({ ...c })),
+        suppliers: (state.suppliers || []).map(supplier => ({ ...supplier })),
         couponUses: { ...(state.couponUses || {}) },
         coupons: [...(state.coupons || [])],
         deliveries: [...(state.deliveries || [])],
@@ -350,6 +563,20 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
     }
     const pay = validatePayments(payments, totals.total);
     if (pay.due > 0 && !draft.allowCredit) warnings.push(`المتبقي ${(pay.due / 100).toFixed(2)} غير مدفوع`);
+
+    // حد الائتمان يُفحص قبل أي كتابة، من نفس ذمم العميل. الصفر = بلا حد.
+    if (pay.due > 0 && customer) {
+        const credit = customerCreditSummary(next, customer.id, { now });
+        if (credit.limited && credit.exposure + pay.due > credit.limit) {
+            const available = Math.max(0, credit.limit - credit.exposure);
+            throw new Error(`تجاوز حد الائتمان — المتاح ${(available / 100).toFixed(2)} والمطلوب ${(pay.due / 100).toFixed(2)}`);
+        }
+    }
+    // تاريخ الاستحقاق يُحسب من شروط العميل، ويُحفظ على الفاتورة للتقادم والتنبيهات.
+    const termsDays = Math.max(0, Math.min(365, Math.round(Number(
+        customer?.paymentTermsDays ?? draft.paymentTermsDays ?? 30
+    ) || 0)));
+    const dueDate = pay.due > 0 ? addDays(now, termsDays).toISOString().slice(0, 10) : null;
     // الحالة المخزّنة لا تستخدم 'partial' (حالة تحليلية داخل validatePayments)؛
     // أي متبقٍ يظهر 'open' ليتوافق مع شاشات المبيعات والآجل.
     const status = pay.due === 0 ? 'paid' : 'open';
@@ -370,6 +597,8 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
             paid: pay.paid,
             change: pay.change,
             due: pay.due,
+            dueDate,
+            paymentTermsDays: termsDays,
             status,
             couponCode: pricing.coupon?.code || null,
             loyaltyRedeemedPoints: pricing.redeemedPoints,
@@ -842,6 +1071,198 @@ export function collectReceivable(state, saleId, {
     return { state: next, sale: next.sales[idx], journal, collection, duplicate: false };
 }
 
+/**
+ * دفعة مقدمة/رصيد دائن للعميل: نقد يدخل الخزينة مقابل التزام (2300)،
+ * لا مقابل إيراد. يُستهلك لاحقاً على فاتورة عبر applyCustomerCredit.
+ */
+export function recordCustomerAdvance(state, {
+    customerId, amount = 0, paymentAccount = ACCOUNTS.CASH, date = null, memo = '',
+    branchId = null, by = 'cashier', token = null, fingerprint = null
+} = {}) {
+    const next = cloneState(state);
+    const customer = (next.customers || []).find(entry => entry.id === customerId);
+    if (!customer) throw new Error('العميل غير موجود');
+    const ledger = Array.isArray(customer.creditLedger) ? customer.creditLedger : [];
+    if (token) {
+        const existing = ledger.find(entry => entry.token === token);
+        if (existing) {
+            if (fingerprint && existing.fingerprint && existing.fingerprint !== fingerprint) {
+                throw new Error('مفتاح الدفعة المقدمة مرتبط بطلب مختلف');
+            }
+            return {
+                state,
+                customer,
+                journal: (next.journals || []).find(entry => entry.id === existing.journalId) || null,
+                entry: existing,
+                duplicate: true
+            };
+        }
+    }
+    const value = Math.max(0, Math.round(Number(amount) || 0));
+    if (!value || value > 100_000_000) throw new Error('قيمة الدفعة المقدمة غير صالحة');
+    if (![ACCOUNTS.CASH, ACCOUNTS.BANK, ACCOUNTS.WALLET].includes(paymentAccount)) {
+        throw new Error('حساب استلام الدفعة غير مدعوم');
+    }
+    const day = date ? String(date).slice(0, 10) : dayKey(new Date());
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('تاريخ الدفعة غير صالح');
+    const before = Math.max(0, Math.round(Number(customer.creditBalance) || 0));
+    next.counters.journal = (next.counters.journal || 0) + 1;
+    const journal = createJournal({
+        date: new Date(`${day}T12:00:00.000Z`),
+        memo: String(memo || `دفعة مقدمة — ${customer.name}`).slice(0, 240),
+        lines: [
+            { account: paymentAccount, debit: value, credit: 0, memo: 'دفعة مقدمة من عميل' },
+            { account: ACCOUNTS.GIFT_CARD_LIABILITY, debit: 0, credit: value, memo: 'رصيد دائن للعميل' }
+        ],
+        refType: 'customer_advance',
+        refId: customer.id,
+        branchId: branchId || null,
+        createdBy: by
+    });
+    journal.id = sequenceRef('JV', next.counters.journal, Number(day.slice(0, 4)));
+    next.journals.push(journal);
+    const entry = {
+        id: newId('cred'), token, fingerprint, type: 'advance', amount: value,
+        balance: before + value, journalId: journal.id,
+        at: new Date(`${day}T12:00:00.000Z`).toISOString(), date: day,
+        memo: journal.memo, by
+    };
+    customer.creditBalance = before + value;
+    customer.creditLedger = [...ledger, entry];
+    audit(next, {
+        action: 'customer.advance', entity: 'customer', entityId: customer.id, by,
+        detail: `${(value / 100).toFixed(2)} • رصيد ${(customer.creditBalance / 100).toFixed(2)}`
+    });
+    return { state: next, customer, journal, entry, duplicate: false };
+}
+
+/** استهلاك رصيد دائن على فاتورة آجلة — لا حركة نقدية، فقط 2300 مقابل 1100. */
+export function applyCustomerCredit(state, {
+    customerId, saleId, amount = 0, date = null, memo = '', by = 'cashier',
+    token = null, fingerprint = null
+} = {}) {
+    const next = cloneState(state);
+    const customer = (next.customers || []).find(entry => entry.id === customerId);
+    if (!customer) throw new Error('العميل غير موجود');
+    const idx = next.sales.findIndex(sale => sale.id === saleId);
+    if (idx < 0) throw new Error('الفاتورة غير موجودة');
+    const sale = next.sales[idx];
+    if (sale.customerId !== customer.id) throw new Error('الفاتورة لا تخص هذا العميل');
+    const collections = Array.isArray(sale.collections) ? sale.collections : [];
+    if (token) {
+        const existing = collections.find(entry => entry.token === token);
+        if (existing) {
+            if (fingerprint && existing.fingerprint && existing.fingerprint !== fingerprint) {
+                throw new Error('مفتاح خصم الرصيد مرتبط بطلب مختلف');
+            }
+            return {
+                state,
+                customer,
+                sale,
+                journal: (next.journals || []).find(entry => entry.id === existing.journalId) || null,
+                collection: existing,
+                duplicate: true
+            };
+        }
+    }
+    if (sale.status === 'void' || sale.status === 'refunded') throw new Error('لا يمكن خصم رصيد على فاتورة ملغاة/مستردة');
+    const value = Math.max(0, Math.round(Number(amount) || 0));
+    if (!value || value > 100_000_000) throw new Error('قيمة الخصم غير صالحة');
+    const balance = Math.max(0, Math.round(Number(customer.creditBalance) || 0));
+    if (value > balance) throw new Error('الرصيد الدائن غير كافٍ');
+    const due = Math.max(0, Math.round(Number(sale.due) || 0));
+    if (value > due) throw new Error('قيمة الخصم تتجاوز المتبقي على الفاتورة');
+    const day = date ? String(date).slice(0, 10) : dayKey(new Date());
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('تاريخ الخصم غير صالح');
+
+    next.counters.journal = (next.counters.journal || 0) + 1;
+    const journal = createJournal({
+        date: new Date(`${day}T12:00:00.000Z`),
+        memo: String(memo || `خصم رصيد دائن — ${sale.number || sale.id}`).slice(0, 240),
+        lines: [
+            { account: ACCOUNTS.GIFT_CARD_LIABILITY, debit: value, credit: 0, memo: 'استهلاك رصيد عميل' },
+            { account: ACCOUNTS.RECEIVABLE, debit: 0, credit: value, memo: 'تخفيض ذمم العملاء' }
+        ],
+        refType: 'customer_credit',
+        refId: sale.id,
+        branchId: sale.branchId,
+        createdBy: by
+    });
+    journal.id = sequenceRef('JV', next.counters.journal, Number(day.slice(0, 4)));
+    next.journals.push(journal);
+
+    const total = Math.round(Number(sale.total) || 0);
+    const dueAfter = Math.max(0, due - value);
+    const paidAfter = Math.min(total, Math.max(0, Math.round(Number(sale.paid) || 0)) + value);
+    const collection = {
+        id: newId('rcpt'), token, fingerprint, journalId: journal.id,
+        at: new Date().toISOString(), date: day, amount: value,
+        paymentAccount: ACCOUNTS.GIFT_CARD_LIABILITY, source: 'customer_credit',
+        memo: journal.memo, by
+    };
+    next.sales[idx] = {
+        ...sale,
+        paid: paidAfter,
+        due: dueAfter,
+        status: dueAfter === 0
+            ? (['refunded', 'partial_refund'].includes(sale.status) ? sale.status : 'paid')
+            : (sale.status === 'paid' ? 'open' : sale.status),
+        paidAt: dueAfter === 0 ? new Date().toISOString() : sale.paidAt || null,
+        lastCollectionAt: collection.at,
+        collections: [...collections, collection]
+    };
+    const ledger = Array.isArray(customer.creditLedger) ? customer.creditLedger : [];
+    const entry = {
+        id: newId('cred'), token, fingerprint, type: 'apply', amount: value,
+        balance: balance - value, journalId: journal.id, saleId: sale.id,
+        at: collection.at, date: day, memo: journal.memo, by
+    };
+    customer.creditBalance = balance - value;
+    customer.creditLedger = [...ledger, entry];
+    audit(next, {
+        action: 'customer.credit_apply', entity: 'customer', entityId: customer.id, by,
+        detail: `${(value / 100).toFixed(2)} • ${sale.number || sale.id}`
+    });
+    return { state: next, customer, sale: next.sales[idx], journal, collection, duplicate: false };
+}
+
+/** أسعار الموردين لمادة من استلامات أوامر الشراء — مصدر واحد للمقارنة. */
+export function itemSupplierPrices(state, itemId) {
+    const map = new Map();
+    for (const po of state.purchaseOrders || []) {
+        if (!po || po.status === 'cancelled') continue;
+        const receipts = Array.isArray(po.receipts) && po.receipts.length
+            ? po.receipts
+            : (po.status === 'received' || po.status === 'partially_received')
+                ? [{ at: po.receivedAt || po.createdAt, lines: po.receivedLines || po.lines || [] }]
+                : [];
+        for (const receipt of receipts) {
+            for (const line of receipt.lines || []) {
+                if (line.itemId !== itemId) continue;
+                const unitCost = Math.max(0, Math.round(Number(line.unitCost) || 0));
+                if (!unitCost) continue;
+                const key = po.supplierId || 'none';
+                const row = map.get(key) || {
+                    supplierId: po.supplierId || null,
+                    supplierName: (state.suppliers || []).find(entry => entry.id === po.supplierId)?.name || 'بدون مورد',
+                    lastCost: unitCost, lastAt: receipt.at || po.createdAt,
+                    minCost: unitCost, maxCost: unitCost, qty: 0, orders: 0
+                };
+                if (new Date(receipt.at || po.createdAt) >= new Date(row.lastAt || 0)) {
+                    row.lastCost = unitCost;
+                    row.lastAt = receipt.at || po.createdAt;
+                }
+                row.minCost = Math.min(row.minCost, unitCost);
+                row.maxCost = Math.max(row.maxCost, unitCost);
+                row.qty += Number(line.qty) || 0;
+                row.orders += 1;
+                map.set(key, row);
+            }
+        }
+    }
+    return Array.from(map.values()).sort((a, b) => a.lastCost - b.lastCost);
+}
+
 // ---------------- أوامر الشراء والاستلام ----------------
 
 export function createPurchaseOrder(state, draft) {
@@ -962,6 +1383,8 @@ export function receivePurchaseOrder(state, poId, { receivedLines = null, paid =
     next.journals.push(journal);
 
     const fullyReceived = po.lines.every(line => roundQty((Number(line.receivedQty) || 0) - (Number(line.qty) || 0)) >= 0);
+    const supplierRecord = (next.suppliers || []).find(entry => entry.id === po.supplierId);
+    const supplierTerms = Math.max(0, Math.min(365, Math.round(Number(supplierRecord?.paymentTermsDays ?? 30) || 0)));
     po.status = fullyReceived ? 'received' : 'partially_received';
     po.receivedAt = fullyReceived ? new Date(now).toISOString() : po.receivedAt || null;
     po.receivedLines = receiptLines;
@@ -971,6 +1394,8 @@ export function receivePurchaseOrder(state, poId, { receivedLines = null, paid =
         subtotal, vat, total,
         paid: paidMinor,
         invoiceNo,
+        dueDate: addDays(now, supplierTerms).toISOString().slice(0, 10),
+        paymentTermsDays: supplierTerms,
         journalId: journal.id
     }];
     po.subtotal = po.receipts.reduce((sumValue, entry) => sumValue + entry.subtotal, 0);
@@ -981,7 +1406,7 @@ export function receivePurchaseOrder(state, poId, { receivedLines = null, paid =
     po.journalId = journal.id;
 
     // ربط الاستلام برصيد المورد: الجزء غير المسدد يزيد الذمم الدائنة.
-    const supplier = (next.suppliers || []).find(entry => entry.id === po.supplierId);
+    const supplier = supplierRecord;
     if (supplier) {
         const onCredit = Math.max(0, total - paidMinor);
         const stored = supplier.balance;

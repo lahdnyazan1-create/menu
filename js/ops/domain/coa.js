@@ -91,6 +91,7 @@ export const ACCOUNTS = {
     WALLET: '1020',
     DRIVER_CASH: '1030',
     RECEIVABLE: '1100',
+    SUPPLIER_ADVANCES: '1150',
     INVENTORY: '1200',
     VAT_INPUT: '1300',
     PAYABLE: '2000',

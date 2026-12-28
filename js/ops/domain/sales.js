@@ -6,6 +6,7 @@
 // ============================================================
 import { pct, sum, allocate, roundTotal } from '../core/money.js';
 import { newId } from '../core/id.js';
+import { ACCOUNTS } from './coa.js';
 
 export const CHANNELS = {
     dine_in: 'صالة',
@@ -236,6 +237,8 @@ export function buildSale({ totals, cart = {}, meta = {} }) {
         deliveryZone: meta.deliveryZone || null,
         notes: meta.notes || '',
         cashier: meta.cashier || null,
+        dueDate: meta.dueDate || null,
+        paymentTermsDays: Number.isFinite(Number(meta.paymentTermsDays)) ? Number(meta.paymentTermsDays) : null,
         createdAt: now.toISOString(),
         paidAt: (meta.status || 'paid') === 'paid' ? now.toISOString() : null,
         journalId: meta.journalId || null
@@ -327,6 +330,7 @@ export function customerStatement(sales, customerId, { now = new Date() } = {}) 
     let invoiced = 0;
     let paidAtSale = 0;
     let collections = 0;
+    let creditApplied = 0;
     let receivableRefunds = 0;
     let cashRefunds = 0;
     let refunds = 0;
@@ -365,11 +369,14 @@ export function customerStatement(sales, customerId, { now = new Date() } = {}) 
         for (const collection of sale.collections || []) {
             const amount = Math.max(0, Math.round(Number(collection.amount) || 0));
             if (!amount) continue;
-            collections += amount;
+            const fromCredit = collection.source === 'customer_credit'
+                || collection.paymentAccount === ACCOUNTS.GIFT_CARD_LIABILITY;
+            if (fromCredit) creditApplied += amount;
+            else collections += amount;
             lines.push({
                 date: collection.at || collection.date || sale.createdAt,
-                type: 'collection',
-                label: 'تحصيل',
+                type: fromCredit ? 'credit' : 'collection',
+                label: fromCredit ? 'خصم رصيد دائن' : 'تحصيل',
                 ref: collection.id || sale.number || sale.id,
                 debit: 0,
                 credit: amount,
@@ -415,18 +422,27 @@ export function customerStatement(sales, customerId, { now = new Date() } = {}) 
         .filter(sale => Number(sale.due) > 0)
         .map(sale => {
             const days = Math.max(0, Math.floor((new Date(now) - new Date(sale.createdAt || now)) / 86400000));
+            const dueDate = sale.dueDate || null;
+            const overdueDays = dueDate
+                ? Math.max(0, Math.floor((new Date(now) - new Date(`${dueDate}T23:59:59`)) / 86400000))
+                : Math.max(0, days - 30);
+            const ageDays = dueDate ? overdueDays : days;
             return {
                 saleId: sale.id,
                 number: sale.number,
                 createdAt: sale.createdAt,
-                due: Math.round(Number(sale.due) || 0),
+                dueDate,
                 days,
-                bucket: days <= 30 ? 'd0_30' : days <= 60 ? 'd31_60' : days <= 90 ? 'd61_90' : 'd90_plus'
+                overdueDays,
+                isOverdue: dueDate ? overdueDays > 0 : days > 30,
+                due: Math.round(Number(sale.due) || 0),
+                bucket: ageDays <= 30 ? 'd0_30' : ageDays <= 60 ? 'd31_60' : ageDays <= 90 ? 'd61_90' : 'd90_plus'
             };
         })
         .sort((a, b) => b.days - a.days);
     const aging = { d0_30: 0, d31_60: 0, d61_90: 0, d90_plus: 0 };
     for (const sale of dueSales) aging[sale.bucket] += sale.due;
+    const overdue = dueSales.filter(sale => sale.isOverdue).reduce((total, sale) => total + sale.due, 0);
 
     return {
         lines,
@@ -438,12 +454,15 @@ export function customerStatement(sales, customerId, { now = new Date() } = {}) 
             invoiced,
             paidAtSale,
             collections,
+            creditApplied,
             receivableRefunds,
             cashRefunds,
             refunds,
             legacyRefunds,
             balance,
             outstanding,
+            overdue,
+            current: Math.max(0, outstanding - overdue),
             // فرق بين الرصيد المشتق والذمم المخزّنة يكشف بيانات تاريخية ناقصة.
             mismatch: balance - outstanding
         },

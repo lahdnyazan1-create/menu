@@ -87,7 +87,13 @@ export function normalizeTenantPatch(patch = {}, current = {}) {
     return next;
 }
 
-const CUSTOMER_FIELDS = ['name', 'phone', 'email', 'birthday', 'notes', 'address', 'tags'];
+const CUSTOMER_FIELDS = ['name', 'phone', 'email', 'birthday', 'notes', 'address', 'tags', 'creditLimit', 'paymentTermsDays'];
+
+function clampMinor(value) {
+    const num = Number(value);
+    if (value === undefined || value === null || value === '' || !Number.isFinite(num)) return 0;
+    return Math.max(0, Math.min(1_000_000_000, Math.round(num)));
+}
 
 /** تطبيع عميل جديد أو تعديل عميل موجود. */
 export function normalizeCustomerInput(input = {}, existing = null, { id = null, now = new Date() } = {}) {
@@ -104,6 +110,11 @@ export function normalizeCustomerInput(input = {}, existing = null, { id = null,
     const tags = 'tags' in input && Array.isArray(input.tags)
         ? [...new Set(input.tags.map(tag => text(tag, 24)).filter(Boolean))].slice(0, 10)
         : (Array.isArray(current.tags) ? current.tags.slice(0, 10) : []);
+    const creditLimit = clampMinor('creditLimit' in input ? input.creditLimit : current.creditLimit);
+    const termsRaw = 'paymentTermsDays' in input ? input.paymentTermsDays : current.paymentTermsDays;
+    const paymentTermsDays = termsRaw === undefined || termsRaw === null || termsRaw === ''
+        ? 30
+        : Math.max(0, Math.min(365, Math.round(Number(termsRaw) || 0)));
 
     return {
         ...current,
@@ -115,6 +126,9 @@ export function normalizeCustomerInput(input = {}, existing = null, { id = null,
         notes,
         address,
         tags,
+        creditLimit,
+        paymentTermsDays,
+        creditBalance: Math.max(0, Math.round(Number(current.creditBalance) || 0)),
         points: Number(current.points) || 0,
         totalSpend: Number(current.totalSpend) || 0,
         visits: Number(current.visits) || 0,
