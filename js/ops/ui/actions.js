@@ -118,6 +118,58 @@ export function createActions(app) {
             );
         },
 
+        async recordCustomerAdvance(customerId, { amount, paymentAccount = '1000', date = null, memo = '', branchId = null, idempotencyKey = null } = {}) {
+            if (app.store.mode === 'service' && app.store.recordCustomerAdvance) {
+                try {
+                    const result = await app.store.recordCustomerAdvance(customerId, { amount, paymentAccount, date, memo, branchId, idempotencyKey });
+                    ok('تم تسجيل الدفعة المقدمة على السيرفر');
+                    app.rerender();
+                    return result?.entry || result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
+            return perform(
+                () => {
+                    const result = ops.recordCustomerAdvance(get(), {
+                        customerId, amount, paymentAccount, date, memo, branchId,
+                        by: app.user?.name || 'cashier',
+                        token: idempotencyKey || newId('cred')
+                    });
+                    set(result.state);
+                    return result;
+                },
+                'تم تسجيل الدفعة المقدمة'
+            );
+        },
+
+        async applyCustomerCredit(customerId, saleId, { amount, date = null, memo = '', idempotencyKey = null } = {}) {
+            if (app.store.mode === 'service' && app.store.applyCustomerCredit) {
+                try {
+                    const result = await app.store.applyCustomerCredit(customerId, saleId, { amount, date, memo, idempotencyKey });
+                    ok('تم خصم الرصيد الدائن على السيرفر');
+                    app.rerender();
+                    return result?.collection || result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
+            return perform(
+                () => {
+                    const result = ops.applyCustomerCredit(get(), {
+                        customerId, saleId, amount, date, memo,
+                        by: app.user?.name || 'cashier',
+                        token: idempotencyKey || newId('cred')
+                    });
+                    set(result.state);
+                    return result;
+                },
+                'تم خصم الرصيد الدائن'
+            );
+        },
+
         async refundSale(saleId, amount, reason, refundAccount = null) {
             if (app.store.mode === 'service' && app.store.refundSale) {
                 try {
@@ -141,6 +193,58 @@ export function createActions(app) {
                     return result;
                 },
                 'تم تنفيذ الاسترداد وعكس القيد'
+            );
+        },
+
+        async recordSupplierPrepayment(supplierId, { amount, paymentAccount = '1000', date = null, memo = '', branchId = null, idempotencyKey = null } = {}) {
+            if (app.store.mode === 'service' && app.store.recordSupplierPrepayment) {
+                try {
+                    const result = await app.store.recordSupplierPrepayment(supplierId, { amount, paymentAccount, date, memo, branchId, idempotencyKey });
+                    ok('تم تسجيل الدفعة المقدمة للمورد على السيرفر');
+                    app.rerender();
+                    return result?.entry || result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
+            return perform(
+                () => {
+                    const result = ops.recordSupplierPrepayment(get(), {
+                        supplierId, amount, paymentAccount, date, memo, branchId,
+                        by: app.user?.name || 'manager',
+                        token: idempotencyKey || newId('supadv')
+                    });
+                    set(result.state);
+                    return result;
+                },
+                'تم تسجيل الدفعة المقدمة للمورد'
+            );
+        },
+
+        async applySupplierPrepayment(supplierId, { amount, date = null, memo = '', branchId = null, idempotencyKey = null } = {}) {
+            if (app.store.mode === 'service' && app.store.applySupplierPrepayment) {
+                try {
+                    const result = await app.store.applySupplierPrepayment(supplierId, { amount, date, memo, branchId, idempotencyKey });
+                    ok('تم خصم الدفعة المقدمة على السيرفر');
+                    app.rerender();
+                    return result?.entry || result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
+            return perform(
+                () => {
+                    const result = ops.applySupplierPrepayment(get(), {
+                        supplierId, amount, date, memo, branchId,
+                        by: app.user?.name || 'manager',
+                        token: idempotencyKey || newId('supadv')
+                    });
+                    set(result.state);
+                    return result;
+                },
+                'تم خصم الدفعة المقدمة من مستحقات المورد'
             );
         },
 
@@ -348,6 +452,7 @@ export function createActions(app) {
                     suppliers: [...state.suppliers, {
                         ...draft,
                         id: newId('sup'),
+                        paymentTermsDays: Math.max(0, Math.min(365, Math.round(Number(draft.paymentTermsDays ?? 30) || 0))),
                         rating: 4,
                         balance: openingBalance,
                         openingBalance,
@@ -1075,6 +1180,10 @@ export function createActions(app) {
                     email: String(draft.email || existing?.email || '').trim(),
                     birthday: draft.birthday || existing?.birthday || '',
                     notes: String(draft.notes || existing?.notes || '').slice(0, 500),
+                    address: String(draft.address ?? existing?.address ?? '').slice(0, 240),
+                    creditLimit: Math.max(0, Math.round(Number(draft.creditLimit ?? existing?.creditLimit) || 0)),
+                    paymentTermsDays: Math.max(0, Math.min(365, Math.round(Number(draft.paymentTermsDays ?? existing?.paymentTermsDays ?? 30) || 0))),
+                    creditBalance: Math.max(0, Math.round(Number(existing?.creditBalance) || 0)),
                     points: existing?.points || 0,
                     totalSpend: existing?.totalSpend || 0,
                     visits: existing?.visits || 0,
@@ -1290,6 +1399,8 @@ export function createActions(app) {
 const ACTION_PERMISSIONS = {
     commitSale: 'sales.create',
     collectReceivable: 'sales.create',
+    recordCustomerAdvance: 'sales.create',
+    applyCustomerCredit: 'sales.create',
     refundSale: 'sales.refund',
     addItem: 'inventory.items.manage',
     quickReceive: 'inventory.receive',
@@ -1305,6 +1416,8 @@ const ACTION_PERMISSIONS = {
     applyPrice: 'menu.manage',
     addJournal: 'accounting.journal',
     paySupplier: 'accounting.journal',
+    recordSupplierPrepayment: 'accounting.journal',
+    applySupplierPrepayment: 'accounting.journal',
     settleVat: 'accounting.vat',
     openShift: 'shift.manage',
     closeShift: 'shift.manage',

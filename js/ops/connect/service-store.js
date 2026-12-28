@@ -633,6 +633,63 @@ export function createServiceStore({
             return result;
         },
 
+        async recordCustomerAdvance(customerId, { amount, paymentAccount = '1000', date = null, memo = '', branchId = null, idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('الدفعة المقدمة تتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `advance-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/customers/${encodeURIComponent(customerId)}/advance`, {
+                idempotencyKey: token,
+                amount: Number(amount),
+                paymentAccount,
+                ...(branchId ? { branchId } : {}),
+                ...(date ? { date } : {}),
+                ...(memo ? { memo } : {})
+            });
+            await reloadState();
+            return result;
+        },
+
+        async applyCustomerCredit(customerId, saleId, { amount, date = null, memo = '', idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('خصم الرصيد الدائن يتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `credit-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/customers/${encodeURIComponent(customerId)}/credit-apply`, {
+                idempotencyKey: token,
+                saleId,
+                amount: Number(amount),
+                ...(date ? { date } : {}),
+                ...(memo ? { memo } : {})
+            });
+            await reloadState();
+            return result;
+        },
+
+        async recordSupplierPrepayment(supplierId, { amount, paymentAccount = '1000', date = null, memo = '', branchId = null, idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('دفعة المورد المقدمة تتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `prepay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/suppliers/${encodeURIComponent(supplierId)}/prepay`, {
+                idempotencyKey: token, amount: Number(amount), paymentAccount,
+                ...(branchId ? { branchId } : {}),
+                ...(date ? { date } : {}), ...(memo ? { memo } : {})
+            });
+            await reloadState();
+            return result;
+        },
+
+        async applySupplierPrepayment(supplierId, { amount, date = null, memo = '', branchId = null, idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('خصم دفعة المورد يتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `prepay-apply-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/suppliers/${encodeURIComponent(supplierId)}/prepay-apply`, {
+                idempotencyKey: token, amount: Number(amount),
+                ...(branchId ? { branchId } : {}),
+                ...(date ? { date } : {}), ...(memo ? { memo } : {})
+            });
+            await reloadState();
+            return result;
+        },
+
         /** استرداد خادمي: المبلغ والقيود وعكس المخزون كلها على السيرفر */
         async refundSale(saleId, amount, reason, refundAccount = null) {
             if (!transport?.request) throw new Error('الاسترداد الخادمي يتطلب خدمة مطعم محلية');

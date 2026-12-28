@@ -78,11 +78,16 @@ export function operationalAlerts(state, {
         });
     }
 
-    // 3) ذمم العملاء المتأخرة (أكثر من 30 يوماً)
+    // 3) ذمم العملاء المتأخرة حسب تاريخ الاستحقاق (أو أكثر من 30 يوماً للبيانات القديمة)
     const dueSales = (source.sales || [])
         .filter(sale => sale.status !== 'void' && Number(sale.due) > 0 && scoped(sale))
-        .map(sale => ({ sale, age: ageDays(sale.createdAt, now) }));
-    const overdue = dueSales.filter(entry => entry.age > 30);
+        .map(sale => ({
+            sale,
+            age: sale.dueDate
+                ? Math.max(0, ageDays(`${sale.dueDate}T23:59:59`, now))
+                : Math.max(0, ageDays(sale.createdAt, now) - 30)
+        }));
+    const overdue = dueSales.filter(entry => entry.age > 0);
     if (overdue.length) {
         const total = overdue.reduce((sumValue, entry) => sumValue + (Number(entry.sale.due) || 0), 0);
         const oldest = overdue.reduce((max, entry) => Math.max(max, entry.age), 0);

@@ -256,10 +256,11 @@ export default {
             const st = state();
             const item = st.items.find(i => i.id === itemId);
             const moves = (st.stockMoves || []).filter(m => m.itemId === itemId).sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 60);
+            const prices = ops.itemSupplierPrices(st, itemId);
             ctx.app.openModal({
                 title: `حركات ${item?.name || ''}`,
                 size: 'wide',
-                body: table({
+                body: `${table({
                     columns: [
                         { label: 'التاريخ', render: m => formatDate(m.at, { withTime: true }) },
                         { label: 'النوع', render: m => badge(MOVE_TYPES[m.type] || m.type, MOVE_TONE[m.type] || 'default') },
@@ -270,7 +271,20 @@ export default {
                     ],
                     rows: moves,
                     emptyText: 'لا حركات مسجلة'
-                })
+                })}
+                <h4 style="margin:16px 0 8px">مقارنة أسعار الموردين</h4>
+                ${table({
+                    columns: [
+                        { label: 'المورد', render: row => `<b>${esc(row.supplierName)}</b>` },
+                        { label: 'آخر تكلفة', align: 'num', render: row => ctx.fmt(row.lastCost) },
+                        { label: 'آخر استلام', render: row => row.lastAt ? formatDate(row.lastAt) : '—' },
+                        { label: 'أقل/أعلى', align: 'num', render: row => `${ctx.fmt(row.minCost)} / ${ctx.fmt(row.maxCost)}` },
+                        { label: 'الكمية', align: 'num', render: row => num(row.qty, 2) },
+                        { label: 'التقييم', align: 'center', render: row => row === prices[0] ? badge('الأفضل سعراً', 'ok') : badge('أعلى', 'default') }
+                    ],
+                    rows: prices,
+                    emptyText: 'لا استلامات مسعّرة لهذه المادة'
+                })}`
             });
         }
 
@@ -455,6 +469,7 @@ export default {
                     <label class="field"><span class="field-label">اسم المورد</span><input name="name" required></label>
                     <label class="field"><span class="field-label">الهاتف</span><input name="phone" dir="ltr"></label>
                     <label class="field"><span class="field-label">شروط الدفع</span><input name="terms" placeholder="نقدي / 30 يوم"></label>
+                    <label class="field"><span class="field-label">مهلة السداد (أيام)</span><input name="paymentTermsDays" type="number" min="0" max="365" step="1" value="30"><span class="field-hint">تُحسب منها أعمار مستحقات كل استلام.</span></label>
                     <label class="field"><span class="field-label">الرصيد الافتتاحي</span><input name="openingBalance" type="number" min="0" step="0.01" value="0" placeholder="0.00"><span class="field-hint">المبلغ المستحق للمورد قبل بدء الحركات (اختياري)</span></label>
                     <label class="field"><span class="field-label">ملاحظات</span><input name="notes"></label>
                 </div>`,
@@ -527,19 +542,111 @@ export default {
             });
         }
 
+        function openSupplierPrepay(supplier) {
+            const today = new Date().toISOString().slice(0, 10);
+            ctx.app.openModal({
+                title: `دفعة مقدمة — ${supplier.name}`,
+                size: 'narrow',
+                body: `<div class="stack">
+                    <div class="notice">تُقيَّد الدفعة كأصل «سلف ومقدمات» (1150) ولا تُخفّض ذمة المورد حتى تُخصم على مستحقات قائمة.</div>
+                    <label class="field"><span class="field-label">المبلغ (${esc(ctx.state.settings?.currency || 'ILS')})</span><input name="amount" type="number" min="0.01" step="0.01" required></label>
+                    <label class="field"><span class="field-label">حساب الدفع</span>
+                        <select name="paymentAccount"><option value="1000">نقدية الصندوق</option><option value="1010">البنك</option><option value="1020">محفظة إلكترونية</option></select></label>
+                    <label class="field"><span class="field-label">التاريخ</span><input name="date" type="date" value="${today}"></label>
+                    <label class="field"><span class="field-label">ملاحظة</span><input name="memo" maxlength="200" placeholder="دفعة مقدمة / عربون توريد"></label>
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save"><i class="fa-solid fa-check"></i> ترحيل الدفعة</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        save: async () => {
+                            const amount = Math.round((Number(modalRoot.querySelector('[name=amount]').value) || 0) * 100);
+                            if (amount <= 0) return ctx.app.toast('أدخل مبلغاً صالحاً', 'warn');
+                            const result = await ctx.actions.recordSupplierPrepayment(supplier.id, {
+                                amount,
+                                paymentAccount: modalRoot.querySelector('[name=paymentAccount]').value,
+                                date: modalRoot.querySelector('[name=date]').value || null,
+                                memo: modalRoot.querySelector('[name=memo]').value.trim(),
+                                branchId: branchForAction(),
+                                idempotencyKey: `prepay-${supplier.id}-${Date.now().toString(36)}`
+                            });
+                            if (!result) return;
+                            ctx.app.closeModal();
+                            const fresh = state().suppliers.find(entry => entry.id === supplier.id) || supplier;
+                            openSupplierLedger(fresh.id);
+                        }
+                    });
+                }
+            });
+        }
+
+        function openSupplierPrepayApply(supplier) {
+            const st = state();
+            const balance = Math.max(0, Math.round(Number(supplier.prepaidBalance) || 0));
+            const payable = ops.supplierBalance(st, supplier.id);
+            if (!balance || !payable) return ctx.app.toast('لا دفعة مقدمة أو مستحقات قابلة للخصم', 'warn');
+            const today = new Date().toISOString().slice(0, 10);
+            ctx.app.openModal({
+                title: `خصم دفعة مقدمة — ${supplier.name}`,
+                size: 'narrow',
+                body: `<div class="stack">
+                    <div class="notice">المتاح ${ctx.fmt(balance)} • المستحق ${ctx.fmt(payable)}. يُخصم من الأقدم أولاً وفق أعمار المستحقات.</div>
+                    <label class="field"><span class="field-label">المبلغ (${esc(ctx.state.settings?.currency || 'ILS')})</span><input name="amount" type="number" min="0.01" step="0.01" max="${(Math.min(balance, payable) / 100).toFixed(2)}" value="${(Math.min(balance, payable) / 100).toFixed(2)}"></label>
+                    <label class="field"><span class="field-label">التاريخ</span><input name="date" type="date" value="${today}"></label>
+                    <label class="field"><span class="field-label">ملاحظة</span><input name="memo" maxlength="200" placeholder="خصم دفعة مقدمة"></label>
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save"><i class="fa-solid fa-check"></i> ترحيل الخصم</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        save: async () => {
+                            const amount = Math.round((Number(modalRoot.querySelector('[name=amount]').value) || 0) * 100);
+                            if (amount <= 0) return ctx.app.toast('أدخل مبلغاً صالحاً', 'warn');
+                            if (amount > Math.min(balance, payable)) return ctx.app.toast('المبلغ يتجاوز المتاح', 'warn');
+                            const result = await ctx.actions.applySupplierPrepayment(supplier.id, {
+                                amount,
+                                date: modalRoot.querySelector('[name=date]').value || null,
+                                memo: modalRoot.querySelector('[name=memo]').value.trim(),
+                                branchId: branchForAction(),
+                                idempotencyKey: `prepay-apply-${supplier.id}-${Date.now().toString(36)}`
+                            });
+                            if (!result) return;
+                            ctx.app.closeModal();
+                            const fresh = state().suppliers.find(entry => entry.id === supplier.id) || supplier;
+                            openSupplierLedger(fresh.id);
+                        }
+                    });
+                }
+            });
+        }
+
         function openSupplierLedger(supplierId) {
             const supplier = state().suppliers.find(entry => entry.id === supplierId);
             if (!supplier) return;
             const payments = ops.supplierPayments(state(), supplierId);
             const orders = (state().purchaseOrders || []).filter(po => po.supplierId === supplierId);
+            const due = ops.supplierDueRows(state(), supplierId);
             ctx.app.openModal({
                 title: `كشف حساب — ${supplier.name}`,
                 size: 'wide',
-                body: `<dl class="kv">
-                    <div><dt>الرصيد المستحق</dt><dd>${ctx.fmt(ops.supplierBalance(state(), supplierId))}</dd></div>
-                    <div><dt>أوامر الشراء</dt><dd>${num(orders.length)}</dd></div>
-                    <div><dt>عدد السدادات</dt><dd>${num(payments.length)}</dd></div>
-                </dl>
+                body: `<div class="grid grid-4">
+                    ${kpiCard({ label: 'الرصيد المستحق', value: ctx.fmt(ops.supplierBalance(state(), supplierId)), icon: 'file-invoice-dollar', tone: due.totals.outstanding ? 'warn' : 'ok' })}
+                    ${kpiCard({ label: 'المتأخر', value: ctx.fmt(due.totals.overdue), icon: 'triangle-exclamation', tone: due.totals.overdue ? 'danger' : 'ok', hint: `${num(due.rows.filter(row => row.isOverdue).length)} استلام متأخر` })}
+                    ${kpiCard({ label: 'أوامر الشراء', value: num(orders.length), icon: 'cart-flatbed', hint: `${num(payments.length)} سداد` })}
+                    ${kpiCard({ label: 'شروط السداد', value: `${num(due.terms)} يوم`, icon: 'calendar-days', hint: 'تخصيص السدادات FIFO' })}
+                    ${kpiCard({ label: 'دفعات مقدمة', value: ctx.fmt(supplier.prepaidBalance || 0), icon: 'wallet', tone: supplier.prepaidBalance ? 'info' : 'default', hint: 'أصل 1150 — لا تخفض الذمة قبل الخصم' })}
+                </div>
+                <div class="notice mt-16">أعمار المستحقات تخصّص السدادات على الأقدم أولاً. الرصيد الافتتاحي ودفعات الاستلام المسبقة لا تُحتسب مستحقة.</div>
+                <h4 style="margin:16px 0 8px">المستحقات حسب الاستلام</h4>
+                ${table({
+                    columns: [
+                        { label: 'المرجع', render: row => `<b>${esc(row.ref)}</b>${row.invoiceNo ? `<span class="cell-sub">فاتورة ${esc(row.invoiceNo)}</span>` : ''}` },
+                        { label: 'تاريخ الاستلام', render: row => row.at ? formatDate(row.at) : '—' },
+                        { label: 'الاستحقاق', render: row => row.dueDate ? formatDate(row.dueDate) : '—' },
+                        { label: 'الحالة', align: 'center', render: row => row.isOverdue ? badge(`متأخر ${num(row.overdueDays)} يوم`, 'danger') : badge('ضمن المهلة', 'ok') },
+                        { label: 'المتبقي', align: 'num', render: row => `<b>${ctx.fmt(row.due)}</b>` }
+                    ],
+                    rows: due.rows,
+                    emptyText: 'لا مستحقات قائمة'
+                })}
                 <h4 style="margin:16px 0 8px">أوامر الشراء</h4>
                 ${table({
                     columns: [
@@ -565,12 +672,28 @@ export default {
                     ],
                     rows: payments,
                     emptyText: 'لا سدادات مسجلة'
+                })}
+                <h4 style="margin:16px 0 8px">الدفعات المقدمة</h4>
+                ${table({
+                    columns: [
+                        { label: 'النوع', render: entry => badge(entry.type === 'apply' ? 'خصم' : 'دفعة', entry.type === 'apply' ? 'info' : 'ok') },
+                        { label: 'التاريخ', render: entry => entry.at ? formatDate(entry.at) : '—' },
+                        { label: 'المبلغ', align: 'num', render: entry => ctx.fmt(entry.amount) },
+                        { label: 'الرصيد بعد', align: 'num', render: entry => ctx.fmt(entry.balance) },
+                        { label: 'البيان', render: entry => esc(entry.memo || '—') }
+                    ],
+                    rows: [...(supplier.prepaidLedger || [])].reverse(),
+                    emptyText: 'لا دفعات مقدمة'
                 })}`,
                 footer: `<button class="btn ghost" data-act="export-supplier"><i class="fa-solid fa-file-csv"></i> تصدير كشف الحساب</button>
+                         <button class="btn ghost" data-act="prepay"><i class="fa-solid fa-circle-plus"></i> دفعة مقدمة</button>
+                         ${Number(supplier.prepaidBalance) > 0 ? '<button class="btn ghost" data-act="prepay-apply"><i class="fa-solid fa-wallet"></i> خصم دفعة مقدمة</button>' : ''}
                          <button class="btn ghost" data-act="print-supplier"><i class="fa-solid fa-print"></i> طباعة</button>
                          <button class="btn primary" data-act="close-modal">إغلاق</button>`,
                 onMount(modalRoot) {
                     bindActs(modalRoot, {
+                        prepay: () => openSupplierPrepay(supplier),
+                        'prepay-apply': () => openSupplierPrepayApply(supplier),
                         'print-supplier': () => ctx.app.printReceipt(supplierStatementPrintHtml(ctx, supplier, orders, payments)),
                         'export-supplier': () => {
                             const rows = [['النوع', 'التاريخ', 'المرجع', 'المبلغ', 'البيان']];
@@ -719,13 +842,18 @@ function renderTab(ctx, { tab, items, branchId, state }) {
         <div id="suppliersTable">` + table({
                 columns: [
                     { label: 'المورد', render: s => `<div class="cell-main">${esc(s.name)}</div><span class="cell-sub">${esc(s.phone || '')}</span>` },
-                    { label: 'شروط الدفع', render: s => esc(s.terms || '—') },
+                    { label: 'شروط الدفع', render: s => `${esc(s.terms || '—')}<span class="cell-sub">${num(s.paymentTermsDays ?? 30)} يوم</span>` },
+                    { label: 'المتأخر', align: 'num', render: s => {
+                        const overdue = ops.supplierDueRows(state, s.id).totals.overdue;
+                        return overdue ? `<span class="text-danger">${ctx.fmt(overdue)}</span>` : '<span class="muted">—</span>';
+                    } },
                     { label: 'التقييم', align: 'center', render: s => `${'★'.repeat(Math.round(s.rating || 4))}<span class="cell-sub">${(s.rating || 4).toFixed(1)}</span>` },
                     { label: 'أوامر الشراء', align: 'center', render: s => num(state.purchaseOrders.filter(p => p.supplierId === s.id).length) },
                     { label: 'الرصيد المستحق', align: 'num', render: s => {
                         const balance = ops.supplierBalance(state, s.id);
                         const payments = ops.supplierPayments(state, s.id);
-                        return `<div class="cell-main" style="${balance > 0 ? 'color:var(--danger)' : ''}">${ctx.fmt(balance)}</div><span class="cell-sub">${num(payments.length)} سداد${payments.length ? ` • آخرها ${formatDate(payments[payments.length - 1].at)}` : ''}</span>`;
+                        const prepaid = Math.max(0, Math.round(Number(s.prepaidBalance) || 0));
+                        return `<div class="cell-main" style="${balance > 0 ? 'color:var(--danger)' : ''}">${ctx.fmt(balance)}</div><span class="cell-sub">${num(payments.length)} سداد${payments.length ? ` • آخرها ${formatDate(payments[payments.length - 1].at)}` : ''}${prepaid ? ` • مقدم ${ctx.fmt(prepaid)}` : ''}</span>`;
                     } },
                     { label: 'الإجراءات', align: 'center', render: s => {
                         const due = ops.supplierBalance(state, s.id) > 0;

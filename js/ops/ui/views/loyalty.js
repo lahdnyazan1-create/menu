@@ -11,6 +11,7 @@ import { bindActs, downloadCsv } from '../dom.js';
 import { formatDate, relativeTime } from '../../core/dates.js';
 import { sum } from '../../core/money.js';
 import { customerStatement } from '../../domain/sales.js';
+import { customerCreditSummary } from '../../domain/operations.js';
 
 const TIER_TONE = { bronze: 'bronze', silver: 'silver', gold: 'gold' };
 const SEGMENT_TONE = { vip: 'accent', loyal: 'ok', active: 'info', at_risk: 'warn', dormant: 'danger', new: 'default' };
@@ -177,11 +178,12 @@ export default {
         function openStatement(customer) {
             const st = state();
             const statement = customerStatement(st.sales || [], customer.id);
+            const credit = customerCreditSummary(st, customer.id);
             const aging = statement.aging;
             const dueRows = statement.dueSales;
             const lineRows = statement.lines;
-            const typeLabel = { invoice: 'فاتورة', payment: 'سداد', collection: 'تحصيل', refund: 'مرتجع' };
-            const typeTone = { invoice: 'info', payment: 'ok', collection: 'ok', refund: 'warn' };
+            const typeLabel = { invoice: 'فاتورة', payment: 'سداد', collection: 'تحصيل', credit: 'خصم رصيد', refund: 'مرتجع' };
+            const typeTone = { invoice: 'info', payment: 'ok', collection: 'ok', credit: 'accent', refund: 'warn' };
             const mismatch = statement.totals.mismatch;
             ctx.app.openModal({
                 title: `كشف حساب — ${customer.name}`,
@@ -192,6 +194,12 @@ export default {
                         ${kpiCard({ label: 'إجمالي الفواتير', value: ctx.fmt(statement.totals.invoiced), icon: 'receipt', hint: `${num(statement.totals.invoices)} فاتورة` })}
                         ${kpiCard({ label: 'المحصّل', value: ctx.fmt(statement.totals.paidAtSale + statement.totals.collections), icon: 'hand-holding-dollar', tone: 'ok', hint: `منها ${ctx.fmt(statement.totals.collections)} تحصيل آجل` })}
                         ${kpiCard({ label: 'المرتجعات', value: ctx.fmt(statement.totals.refunds), icon: 'rotate-left', tone: statement.totals.refunds ? 'danger' : 'default', hint: `نقدي ${ctx.fmt(statement.totals.cashRefunds)} • ألغى ذمم ${ctx.fmt(statement.totals.receivableRefunds)}` })}
+                    </div>
+                    <div class="grid grid-4">
+                        ${kpiCard({ label: 'المتأخر السداد', value: ctx.fmt(statement.totals.overdue), icon: 'triangle-exclamation', tone: statement.totals.overdue ? 'danger' : 'ok', hint: `${num(dueRows.filter(row => row.isOverdue).length)} فاتورة متأخرة` })}
+                        ${kpiCard({ label: 'حد الائتمان', value: credit.limited ? ctx.fmt(credit.limit) : 'غير محدود', icon: 'shield-halved', hint: credit.limited ? `المتاح ${ctx.fmt(credit.available)}` : 'يمكن ضبطه من تعديل العميل' })}
+                        ${kpiCard({ label: 'صافي التعرض', value: ctx.fmt(credit.exposure), icon: 'scale-balanced', tone: credit.overLimit ? 'danger' : 'default', hint: credit.overLimit ? 'تجاوز الحد الائتماني' : 'بعد الرصيد الدائن' })}
+                        ${kpiCard({ label: 'رصيد دائن/دفعات مقدمة', value: ctx.fmt(credit.creditBalance), icon: 'wallet', tone: credit.creditBalance ? 'ok' : 'default', hint: credit.creditBalance ? 'يُخصم من التعرض' : 'لا رصيد دائن' })}
                     </div>
                     ${mismatch ? `<div class="banner warn"><i class="fa-solid fa-triangle-exclamation"></i><div class="banner-text">
                         <b>فرق بين الرصيد المشتق والذمم المخزّنة</b>
@@ -222,19 +230,26 @@ export default {
                         columns: [
                             { label: 'الفاتورة', render: sale => esc(sale.number || sale.saleId) },
                             { label: 'التاريخ', render: sale => formatDate(sale.createdAt) },
-                            { label: 'العمر', align: 'center', render: sale => `${num(sale.days)} يوم` },
+                            { label: 'الاستحقاق', align: 'center', render: sale => sale.dueDate ? `<span class="small">${formatDate(sale.dueDate)}</span>` : '<span class="muted">—</span>' },
+                            { label: 'التقادم', align: 'center', render: sale => sale.isOverdue ? badge(`متأخر ${num(sale.overdueDays)} يوم`, 'danger') : badge('ضمن المهلة', 'ok') },
                             { label: 'المتبقي', align: 'num', render: sale => `<span class="text-danger">${ctx.fmt(sale.due)}</span>` }
                         ],
                         rows: dueRows,
                         emptyText: 'لا ذمم قائمة — يمكن إغلاق الكشف'
                     })}
-                    <div class="notice">التحصيل يتم من شاشة «المبيعات» ← تبويب «آجلة» لضمان تسجيل القيد وحركة النقد في الوردية.</div>
+                    <div class="notice">التحصيل المفرد من «المبيعات» ← «آجلة» أو دفعة موزعة هنا. كل تخصيص يمر عبر محرك التحصيل نفسه ويقيّد النقد في الوردية.</div>
                 </div>`,
                 footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button>
+                    ${dueRows.length ? '<button class="btn primary" data-act="bulk-collect"><i class="fa-solid fa-hand-holding-dollar"></i> توزيع دفعة</button>' : ''}
+                    ${dueRows.length && credit.creditBalance > 0 ? '<button class="btn ghost" data-act="apply-credit"><i class="fa-solid fa-wallet"></i> خصم رصيد دائن</button>' : ''}
+                    <button class="btn ghost" data-act="advance"><i class="fa-solid fa-circle-plus"></i> دفعة مقدمة</button>
                     <button class="btn ghost" data-act="print-statement"><i class="fa-solid fa-print"></i> طباعة الكشف</button>
-                    <button class="btn primary" data-act="export-statement"><i class="fa-solid fa-file-csv"></i> تصدير الكشف</button>`,
+                    <button class="btn ghost" data-act="export-statement"><i class="fa-solid fa-file-csv"></i> تصدير الكشف</button>`,
                 onMount(modalRoot) {
                     bindActs(modalRoot, {
+                        'bulk-collect': () => openBulkCollect(customer, dueRows),
+                        'apply-credit': () => openApplyCredit(customer, dueRows, credit),
+                        advance: () => openAdvance(customer),
                         'print-statement': () => {
                             ctx.app.printReceipt(statementPrintHtml(ctx, customer, statement, typeLabel));
                         },
@@ -260,6 +275,168 @@ export default {
             });
         }
 
+        function openAdvance(customer) {
+            const today = new Date().toISOString().slice(0, 10);
+            ctx.app.openModal({
+                title: `دفعة مقدمة — ${customer.name}`,
+                size: 'narrow',
+                body: `<div class="stack">
+                    <div class="notice">تُقيَّد الدفعة كالتزام على المطعم (حساب 2300)، لا كإيراد. تُخصم لاحقاً من فاتورة آجلة.</div>
+                    <label class="field"><span class="field-label">المبلغ (${esc(ctx.state.settings?.currency || 'ILS')})</span><input name="amount" type="number" min="0.01" step="0.01" required></label>
+                    <label class="field"><span class="field-label">حساب الاستلام</span>
+                        <select name="paymentAccount"><option value="1000">نقدية الصندوق</option><option value="1010">البنك</option><option value="1020">محفظة إلكترونية</option></select></label>
+                    <label class="field"><span class="field-label">التاريخ</span><input name="date" type="date" value="${today}"></label>
+                    <label class="field"><span class="field-label">ملاحظة</span><input name="memo" maxlength="200" placeholder="دفعة مقدمة / عربون"></label>
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save"><i class="fa-solid fa-check"></i> ترحيل الدفعة</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        save: async () => {
+                            const amount = Math.round((Number(modalRoot.querySelector('[name=amount]').value) || 0) * 100);
+                            if (amount <= 0) return ctx.app.toast('أدخل مبلغاً صالحاً', 'warn');
+                            const result = await ctx.actions.recordCustomerAdvance(customer.id, {
+                                amount,
+                                paymentAccount: modalRoot.querySelector('[name=paymentAccount]').value,
+                                date: modalRoot.querySelector('[name=date]').value || null,
+                                memo: modalRoot.querySelector('[name=memo]').value.trim(),
+                                branchId: ctx.branchId && ctx.branchId !== 'all' ? ctx.branchId : null,
+                                idempotencyKey: `advance-${customer.id}-${Date.now().toString(36)}`
+                            });
+                            if (!result) return;
+                            ctx.app.closeModal();
+                            const fresh = state().customers.find(entry => entry.id === customer.id) || customer;
+                            openStatement(fresh);
+                        }
+                    });
+                }
+            });
+        }
+
+        function openApplyCredit(customer, dueRows, credit) {
+            const rows = (dueRows || []).filter(row => row.due > 0);
+            if (!rows.length || credit.creditBalance <= 0) return ctx.app.toast('لا يوجد رصيد أو ذمة قابلة للخصم', 'warn');
+            const today = new Date().toISOString().slice(0, 10);
+            ctx.app.openModal({
+                title: `خصم رصيد دائن — ${customer.name}`,
+                size: 'narrow',
+                body: `<div class="stack">
+                    <div class="notice">الرصيد المتاح ${ctx.fmt(credit.creditBalance)}. الخصم لا يحرّك النقد؛ يُخفض التزام العميل وذمته.</div>
+                    <label class="field"><span class="field-label">الفاتورة</span>
+                        <select name="saleId">${rows.map(row => `<option value="${esc(row.saleId)}" data-due="${row.due}">${esc(row.number || row.saleId)} — متبقٍ ${ctx.fmt(row.due)}</option>`).join('')}</select></label>
+                    <label class="field"><span class="field-label">المبلغ (${esc(ctx.state.settings?.currency || 'ILS')})</span><input name="amount" type="number" min="0.01" step="0.01" value="${(Math.min(credit.creditBalance, rows[0].due) / 100).toFixed(2)}"></label>
+                    <label class="field"><span class="field-label">التاريخ</span><input name="date" type="date" value="${today}"></label>
+                    <label class="field"><span class="field-label">ملاحظة</span><input name="memo" maxlength="200" placeholder="خصم رصيد دائن"></label>
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save"><i class="fa-solid fa-check"></i> ترحيل الخصم</button>`,
+                onMount(modalRoot) {
+                    const select = modalRoot.querySelector('[name=saleId]');
+                    const amountEl = modalRoot.querySelector('[name=amount]');
+                    select?.addEventListener('change', () => {
+                        const due = Number(select.selectedOptions[0]?.dataset.due) || 0;
+                        amountEl.value = (Math.min(credit.creditBalance, due) / 100).toFixed(2);
+                        amountEl.max = (Math.min(credit.creditBalance, due) / 100).toFixed(2);
+                    });
+                    bindActs(modalRoot, {
+                        save: async () => {
+                            const amount = Math.round((Number(amountEl.value) || 0) * 100);
+                            if (amount <= 0) return ctx.app.toast('أدخل مبلغاً صالحاً', 'warn');
+                            if (amount > credit.creditBalance) return ctx.app.toast('المبلغ يتجاوز الرصيد الدائن', 'warn');
+                            const result = await ctx.actions.applyCustomerCredit(customer.id, select.value, {
+                                amount,
+                                date: modalRoot.querySelector('[name=date]').value || null,
+                                memo: modalRoot.querySelector('[name=memo]').value.trim(),
+                                idempotencyKey: `credit-${customer.id}-${select.value}-${Date.now().toString(36)}`
+                            });
+                            if (!result) return;
+                            ctx.app.closeModal();
+                            const fresh = state().customers.find(entry => entry.id === customer.id) || customer;
+                            openStatement(fresh);
+                        }
+                    });
+                }
+            });
+        }
+
+        function openBulkCollect(customer, dueRows) {
+            const rows = (dueRows || []).filter(row => row.due > 0);
+            if (!rows.length) return ctx.app.toast('لا ذمم قائمة على العميل', 'warn');
+            const today = new Date().toISOString().slice(0, 10);
+            ctx.app.openModal({
+                title: `توزيع دفعة — ${customer.name}`,
+                size: 'wide',
+                body: `<div class="stack">
+                    <div class="grid grid-3">
+                        <label class="field"><span class="field-label">حساب التحصيل</span>
+                            <select name="paymentAccount">
+                                <option value="1000">نقدية الصندوق</option>
+                                <option value="1010">البنك</option>
+                                <option value="1020">محفظة إلكترونية</option>
+                            </select></label>
+                        <label class="field"><span class="field-label">تاريخ التحصيل</span><input name="date" type="date" value="${today}"></label>
+                        <label class="field"><span class="field-label">مرجع/ملاحظة</span><input name="memo" placeholder="دفعة موزعة على عدة فواتير" maxlength="200"></label>
+                    </div>
+                    <div class="notice">عدّل المبلغ المخصص لكل فاتورة. مجموع التخصيصات يجب ألا يتجاوز المتبقي، ولا يمكن أن يتجاوز أي سطر متبقيه.</div>
+                    <table class="table">
+                        <thead><tr><th>تخصيص</th><th>الفاتورة</th><th>الاستحقاق</th><th>المتبقي</th><th>المبلغ المخصص</th></tr></thead>
+                        <tbody>${rows.map(row => `<tr>
+                            <td><input type="checkbox" data-pick="${esc(row.saleId)}" checked></td>
+                            <td><b>${esc(row.number || row.saleId)}</b><span class="cell-sub">${formatDate(row.createdAt)}</span></td>
+                            <td>${row.dueDate ? formatDate(row.dueDate) : '—'}${row.isOverdue ? `<span class="cell-sub text-danger">متأخر ${num(row.overdueDays)} يوم</span>` : ''}</td>
+                            <td class="num">${ctx.fmt(row.due)}</td>
+                            <td><input type="number" min="0" step="0.01" max="${(row.due / 100).toFixed(2)}" value="${(row.due / 100).toFixed(2)}" data-amount="${esc(row.saleId)}" style="max-width:140px"></td>
+                        </tr>`).join('')}</tbody>
+                    </table>
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="apply"><i class="fa-solid fa-check"></i> ترحيل الدفعة</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        apply: async () => {
+                            const account = modalRoot.querySelector('[name=paymentAccount]').value;
+                            const date = modalRoot.querySelector('[name=date]').value || null;
+                            const memo = modalRoot.querySelector('[name=memo]').value.trim();
+                            const batchId = `bulk-${Date.now().toString(36)}`;
+                            let overLimit = null;
+                            const allocations = rows.map(row => {
+                                const pick = modalRoot.querySelector(`[data-pick="${row.saleId}"]`);
+                                const amountEl = modalRoot.querySelector(`[data-amount="${row.saleId}"]`);
+                                const amount = Math.max(0, Math.round((Number(amountEl?.value) || 0) * 100));
+                                if (!pick?.checked || !amount) return null;
+                                if (amount > row.due) {
+                                    overLimit = row;
+                                    return null;
+                                }
+                                return { saleId: row.saleId, amount };
+                            }).filter(Boolean);
+                            if (overLimit) {
+                                return ctx.app.toast(`المبلغ المخصص للفاتورة ${overLimit.number || overLimit.saleId} يتجاوز المتبقي`, 'warn');
+                            }
+                            const total = allocations.reduce((sumValue, entry) => sumValue + entry.amount, 0);
+                            if (!total) return ctx.app.toast('أدخل تخصيصاً واحداً على الأقل', 'warn');
+                            let done = 0;
+                            for (const allocation of allocations) {
+                                const result = await ctx.actions.collectReceivable(allocation.saleId, {
+                                    amount: allocation.amount,
+                                    paymentAccount: account,
+                                    date,
+                                    memo: `${memo ? `${memo} — ` : ''}دفعة موزعة ${batchId}`,
+                                    idempotencyKey: `${batchId}-${allocation.saleId}`
+                                });
+                                if (result) done += 1;
+                            }
+                            ctx.app.closeModal();
+                            const fresh = state().customers.find(entry => entry.id === customer.id) || customer;
+                            if (done === allocations.length) {
+                                ctx.app.toast(`تم توزيع ${ctx.fmt(total)} على ${num(done)} فاتورة`, 'ok');
+                            } else {
+                                ctx.app.toast(`تم تحصيل ${num(done)} من ${num(allocations.length)} فواتير — راجع الكشف وأعد المحاولة`, 'warn');
+                            }
+                            openStatement(fresh);
+                        }
+                    });
+                }
+            });
+        }
+
         function openCustomerForm(customer) {
             ctx.app.openModal({
                 title: `تعديل ${customer.name}`,
@@ -269,6 +446,8 @@ export default {
                     <label class="field"><span class="field-label">الهاتف</span><input name="phone" dir="ltr" value="${esc(customer.phone || '')}" placeholder="0599…"></label>
                     <label class="field"><span class="field-label">البريد الإلكتروني</span><input name="email" type="email" dir="ltr" value="${esc(customer.email || '')}"></label>
                     <label class="field"><span class="field-label">تاريخ الميلاد</span><input name="birthday" type="date" value="${esc(customer.birthday || '')}"></label>
+                    <label class="field"><span class="field-label">حد الائتمان (${esc(ctx.state.settings?.currency || 'ILS')})</span><input name="creditLimit" type="number" min="0" step="0.01" value="${((Number(customer.creditLimit) || 0) / 100).toFixed(2)}"><span class="field-hint">0 = غير محدود. يُمنع البيع الآجل فوق الحد.</span></label>
+                    <label class="field"><span class="field-label">مهلة السداد (أيام)</span><input name="paymentTermsDays" type="number" min="0" max="365" step="1" value="${Number(customer.paymentTermsDays ?? 30)}"><span class="field-hint">تُحسب منها تواريخ استحقاق الفواتير الآجلة.</span></label>
                     <label class="field"><span class="field-label">ملاحظات</span><input name="notes" value="${esc(customer.notes || '')}"></label>
                 </form>`,
                 footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save-customer"><i class="fa-solid fa-floppy-disk"></i> حفظ</button>`,
@@ -278,7 +457,12 @@ export default {
                             const form = modalRoot.querySelector('#customerForm');
                             if (!form.reportValidity()) return;
                             const data = Object.fromEntries(new FormData(form).entries());
-                            const saved = await ctx.actions.saveCustomer({ ...customer, ...data });
+                            const saved = await ctx.actions.saveCustomer({
+                                ...customer,
+                                ...data,
+                                creditLimit: Math.max(0, Math.round((Number(data.creditLimit) || 0) * 100)),
+                                paymentTermsDays: Math.max(0, Math.min(365, Math.round(Number(data.paymentTermsDays) || 0)))
+                            });
                             if (saved) ctx.app.closeModal();
                         }
                     });
@@ -536,6 +720,8 @@ function statementPrintHtml(ctx, customer, statement, typeLabel) {
             ${row(['إجمالي الفواتير', money(statement.totals.invoiced)])}
             ${row(['المحصّل', money(statement.totals.paidAtSale + statement.totals.collections)])}
             ${row(['المرتجعات', money(statement.totals.refunds)])}
+            ${row(['المتأخر السداد', money(statement.totals.overdue)])}
+            ${row(['حد الائتمان', customer.creditLimit ? money(customer.creditLimit) : 'غير محدود'])}
             ${row(['0–30 / 31–60 / 61–90 / +90', `${money(statement.aging.d0_30)} / ${money(statement.aging.d31_60)} / ${money(statement.aging.d61_90)} / ${money(statement.aging.d90_plus)}`])}
         </table>
         <h2 style="font-size:13px;margin:10px 0 5px">حركة الحساب</h2>
@@ -548,7 +734,7 @@ function statementPrintHtml(ctx, customer, statement, typeLabel) {
         </table>
         <h2 style="font-size:13px;margin:12px 0 5px">الفواتير القائمة</h2>
         <table style="width:100%;border-collapse:collapse;font-size:11px">
-            <tbody>${(statement.dueSales || []).map(sale => row([sale.number || sale.saleId, `${sale.days} يوم`, money(sale.due)])).join('') || '<tr><td colspan="3" style="padding:8px;color:#6f7b86">لا ذمم قائمة</td></tr>'}</tbody>
+            <tbody>${(statement.dueSales || []).map(sale => row([sale.number || sale.saleId, sale.dueDate ? `استحقاق ${sale.dueDate}` : '—', sale.isOverdue ? `متأخر ${sale.overdueDays} يوم` : 'ضمن المهلة', money(sale.due)])).join('') || '<tr><td colspan="4" style="padding:8px;color:#6f7b86">لا ذمم قائمة</td></tr>'}</tbody>
         </table>
         <div style="margin-top:14px;padding-top:6px;border-top:1px solid #e5e0d6;font-size:10px;color:#6f7b86">كشف تشغيلي مبني على الفواتير والتحصيلات والاستردادات — لا يُعدّل الأرصدة التاريخية.</div>
     </div>`;

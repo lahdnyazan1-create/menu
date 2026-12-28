@@ -95,7 +95,7 @@ export default {
                     { label: 'الدفع', render: s => (s.payments || []).map(p => `<span class="badge">${esc(METHOD_LABELS[p.method] || p.method)}</span>`).join(' ') || '—' },
                     { label: 'الإجمالي', align: 'num', render: s => `<b>${ctx.fmt(s.total)}</b>` },
                     { label: 'المتبقي', align: 'num', render: s => s.due > 0
-                        ? `<span class="text-danger">${ctx.fmt(s.due)}</span>`
+                        ? `<span class="text-danger">${ctx.fmt(s.due)}</span>${s.dueDate ? `<span class="cell-sub">استحقاق ${formatDate(s.dueDate)}</span>` : ''}`
                         : '<span class="muted">—</span>' },
                     { label: 'الحالة', align: 'center', render: s => badge(STATUS_MAP[s.status]?.label || s.status, STATUS_MAP[s.status]?.tone || 'default') },
                     { label: '', align: 'left', render: s => `<div class="actions">

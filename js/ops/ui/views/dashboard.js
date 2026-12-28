@@ -63,11 +63,16 @@ export default {
         const customerDueSales = (state.sales || []).filter(s => s.status !== 'void' && s.due > 0 && (!scope || s.branchId === scope));
         const totalCustomerDues = customerDueSales.reduce((total, sale) => total + (Number(sale.due) || 0), 0);
         const nowMs = Date.now();
+        const overdueAge = sale => sale.dueDate
+            ? Math.max(0, Math.floor((nowMs - new Date(`${sale.dueDate}T23:59:59`).getTime()) / 86400000))
+            : Math.max(0, Math.floor((nowMs - new Date(sale.createdAt || nowMs).getTime()) / 86400000) - 30);
         const overdueCustomerDues = customerDueSales
-            .filter(sale => (nowMs - new Date(sale.createdAt || nowMs).getTime()) / 86400000 > 30)
+            .filter(sale => overdueAge(sale) > 0)
             .reduce((total, sale) => total + (Number(sale.due) || 0), 0);
         const oldestCustomerDueDays = customerDueSales.reduce((days, sale) => {
-            const age = Math.floor((nowMs - new Date(sale.createdAt || nowMs).getTime()) / 86400000);
+            const age = sale.dueDate
+                ? Math.floor((nowMs - new Date(sale.createdAt || nowMs).getTime()) / 86400000)
+                : Math.floor((nowMs - new Date(sale.createdAt || nowMs).getTime()) / 86400000);
             return Math.max(days, Number.isFinite(age) ? age : 0);
         }, 0);
         const recentSales = [...(state.sales || [])].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 6);
