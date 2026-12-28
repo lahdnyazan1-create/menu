@@ -30,7 +30,8 @@
 | بيع خادمي v1 | ✅ | `local-sales-v1` |
 | مخزون/شراء/وصفات | ✅ | `inventory|purchasing|recipes-v1` |
 | محاسبة/ضريبة | ✅ | `accounting|vat-v1` |
-| تحصيل آجل العملاء | 🟡 | `collectReceivable` + `/api/v1/sales/{id}/collect` + `customerStatement` | كشف حساب/أعمار وتصدير من ملف العميل؛ لم يُختبر سلوكياً؛ لا حد ائتمان/تخصيص دفعات متعددة |
+| تحصيل آجل العملاء | 🟡 | `collectReceivable` + `/api/v1/sales/{id}/collect` + `customerStatement` + `BATCH_01_CREDIT_PAYABLES` | حد ائتمان/شروط/استحقاق/توزيع دفعة/دفعات مقدمة منفّذة آلياً؛ لم تُختبر سلوكياً يدوياً، وتوزيع الدفعة قيود متعددة لا قيد واحد |
+| مستحقات الموردين وأعمارها | 🟡 | `supplierDueRows` + `supplierBalance` + `recordSupplierPrepayment` | أعمار FIFO ودفعات مقدمة ومقارنة أسعار؛ لا ربط خصم الدفعة باستلام محدد، ولم يُختبر يدوياً |
 | كتالوج v1 + idempotency | ✅ | `catalog-v1` |
 | `/api/commit` إنتاجاً 410 | ✅ | `catalog-v1` |
 | منع الكتابة السحابية | ✅ | `rules-security` |
