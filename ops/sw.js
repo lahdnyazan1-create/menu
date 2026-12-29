@@ -1,11 +1,12 @@
 // ============================================================
 //  Lamsa Ops — Service Worker (مولَّد آلياً بواسطة tools/build-pwa.mjs)
 //  لا تُعدّل هذا الملف يدوياً: أي تعديل يُستبدل عند إعادة البناء.
-//  الإصدار: 88f4eaa86876
+//  الإصدار: 3ff8b8d7d422
 // ============================================================
 
-const CACHE_VERSION = 'lamsa-ops-88f4eaa86876';
+const CACHE_VERSION = 'lamsa-ops-3ff8b8d7d422';
 const SHELL = [
+    "/js/ops/connect/event-stream.js",
     "/js/ops/connect/local-transport.js",
     "/js/ops/connect/service-store.js",
     "/js/ops/connect/tenant-context.js",
@@ -24,11 +25,14 @@ const SHELL = [
     "/js/ops/domain/forecast.js",
     "/js/ops/domain/import-schema.js",
     "/js/ops/domain/inventory.js",
+    "/js/ops/domain/kitchen-print.js",
+    "/js/ops/domain/kitchen.js",
     "/js/ops/domain/ledger.js",
     "/js/ops/domain/loyalty.js",
     "/js/ops/domain/operations.js",
     "/js/ops/domain/payments.js",
     "/js/ops/domain/periods.js",
+    "/js/ops/domain/printers.js",
     "/js/ops/domain/recipes.js",
     "/js/ops/domain/reconciliation.js",
     "/js/ops/domain/sales.js",
@@ -52,6 +56,7 @@ const SHELL = [
     "/js/ops/ui/views/loyalty.js",
     "/js/ops/ui/views/menu.js",
     "/js/ops/ui/views/pos.js",
+    "/js/ops/ui/views/printers.js",
     "/js/ops/ui/views/recipes.js",
     "/js/ops/ui/views/sales.js",
     "/js/ops/ui/views/settings.js",

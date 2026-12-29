@@ -88,6 +88,12 @@ import { resolveRolePermissions, isTenantRole, PLATFORM_ROLES } from '../js/plat
 import { TENANT_ROLES } from '../js/platform/roles.js';
 import { validateImport, IMPORT_SCHEMA, IMPORT_MAX_BYTES } from '../js/ops/domain/import-schema.js';
 import { normalizeTenantPatch, normalizeCustomerInput, normalizeSettingsPatch, normalizeBranchInput } from './domain/profile.mjs';
+import { appendKitchenTickets, reopenKitchenTicket } from '../js/ops/domain/kitchen.js';
+import { normalizeKitchenPrinter } from '../js/ops/domain/printers.js';
+import { createEventLog } from './events/event-log.mjs';
+import { createPrintQueue } from './print/queue.mjs';
+import { createPrintWorker } from './print/worker.mjs';
+import { createPrintAdapter } from './print/adapters.mjs';
 
 const MAX_BODY = 2 * 1024 * 1024;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -432,6 +438,7 @@ export function buildServerSaleDraft(state, body = {}, { allowCredit = false } =
         tableId: body.tableId ? String(body.tableId).slice(0, 80) : null,
         guestCount: body.guestCount == null ? null : Math.max(1, Math.min(100, Math.round(Number(body.guestCount) || 1))),
         allowCredit,
+        orderId: body.orderId ? String(body.orderId).slice(0, 120) : null,
         sessionId
     };
     if (draft.tableId) {
@@ -548,6 +555,7 @@ export function createLocalService({
     autoStartDelivery = true,
     autoStartOutbox = true,
     autoLicenseAgent = true,
+    autoStartPrint = true,
     // حدود المصادقة قابلة للضبط في الاختبارات فقط؛ القيم الافتراضية إنتاجية.
     loginWindowMs = LOGIN_WINDOW_MS,
     loginMaxAttempts = LOGIN_MAX_ATTEMPTS,
@@ -617,6 +625,43 @@ export function createLocalService({
     let deliveryWorker = null;
     let licenseAgent = null;
 
+    // سجل الأحداث والطباعة مرتبطان بملف SQLite الحالي؛ يُعاد بناؤهما بعد الاستعادة.
+    let eventLog = createEventLog({ db });
+    let printQueue = createPrintQueue({ db, tenantId: tenantSlug });
+    let printWorker = null;
+    try { eventLog.trim(); } catch (error) { logger.warn?.('[events] trim failed', error?.message); }
+
+    function currentKitchenState() {
+        return stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+    }
+
+    function currentPrinters() {
+        return currentKitchenState().kitchenPrinters || [];
+    }
+
+    function createKitchenWorker() {
+        const worker = createPrintWorker({
+            queue: printQueue,
+            getPrinters: currentPrinters,
+            adapter: createPrintAdapter(),
+            intervalMs: 3000,
+            onJob: ({ job, ok }) => {
+                if (!job) return;
+                try {
+                    broadcastEvent('kitchen.printer.status', {
+                        printerId: job.printerId,
+                        jobId: job.id,
+                        status: job.status,
+                        ticketId: job.ticketId
+                    }, { branchId: job.branchId, actor: 'printer-worker' });
+                } catch { /* لا يفشل الطباعة بسبب البث */ }
+            }
+        });
+        if (autoStartPrint) worker.start();
+        return worker;
+    }
+    printWorker = createKitchenWorker();
+
     function getLicenseAgent() {
         if (!licenseAgent) {
             licenseAgent = createLicenseAgent({
@@ -633,8 +678,12 @@ export function createLocalService({
     function rebindAfterRestore() {
         try { outbox.stop(); } catch { /* ignore */ }
         try { deliveryWorker?.stop(); } catch { /* ignore */ }
+        try { printWorker?.stop(); } catch { /* ignore */ }
         deliveryWorker = null;
         licenseAgent = null;
+        eventLog = createEventLog({ db });
+        printQueue = createPrintQueue({ db, tenantId: tenantSlug });
+        printWorker = createKitchenWorker();
         outbox = createOutbox({ db, logger });
         if (autoStartOutbox) {
             try { outbox.start({ handlers: outboxHandlers() }); } catch (error) { logger.warn?.('[outbox] restart failed', error?.message); }
@@ -658,11 +707,125 @@ export function createLocalService({
         return deliveryWorker;
     }
 
-    function broadcastEvent(type, data) {
-        const frame = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
-        for (const client of [...eventClients]) {
-            try { client.write(frame); } catch { eventClients.delete(client); }
+    /**
+     * كتابة الحدث في SQLite أولاً ثم بثه للمشتركين. لا يرمي خطأ إلى مسار
+     * البيع/الإجراء؛ غياب البث أو فشل الطابعة لا يلغي عملية ناجحة.
+     */
+    function broadcastEvent(type, data, { branchId = null, actor = null } = {}) {
+        let row = null;
+        try {
+            row = eventLog.append({ tenantId, type, data, branchId, actor });
+        } catch (error) {
+            logger.warn?.('[events] persist failed', error?.message);
         }
+        const frame = row
+            ? `id: ${row.id}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`
+            : `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+        for (const client of [...eventClients]) {
+            if (branchId && client.branchId && client.branchId !== branchId) continue;
+            if (client.channels === 'kitchen' && !String(type).startsWith('kitchen.')) continue;
+            try { client.res.write(frame); } catch { eventClients.delete(client); }
+        }
+        return row;
+    }
+
+    function publishTicketEvent(action, ticket, actor = null) {
+        if (!ticket) return null;
+        const type = `kitchen.ticket.${action}`;
+        try {
+            db.audit({ actor: actor || 'system', action: type, detail: `${ticket.number || ticket.id} • ${ticket.station || ''}` });
+        } catch { /* التدقيق لا يمنع البث */ }
+        return broadcastEvent(type, { ticket, branchId: ticket.branchId || null }, {
+            branchId: ticket.branchId || null, actor
+        });
+    }
+
+    function publishTickets(tickets = [], actor = null) {
+        const rows = [];
+        for (const ticket of tickets) {
+            const row = publishTicketEvent('created', ticket, actor);
+            if (row) rows.push(row);
+        }
+        return rows;
+    }
+
+    function publishTicketStatus(ticket, actor = null) {
+        if (!ticket) return null;
+        const action = ticket.status === 'cancelled' ? 'cancelled'
+            : ticket.status === 'ready' ? 'ready' : 'updated';
+        return publishTicketEvent(action, ticket, actor);
+    }
+
+    /** طابور الطباعة fail-open: لا يُفشل تذكرة أو بيعاً. */
+    function queuePrintJobs(tickets = [], actor = null) {
+        if (!Array.isArray(tickets) || !tickets.length) return [];
+        try {
+            const state = currentKitchenState();
+            const branchNames = Object.fromEntries((state.branches || []).map(branch => [branch.id, branch.name || branch.id]));
+            return printQueue.enqueueTickets(tickets, {
+                printers: state.kitchenPrinters || [],
+                tenantName: state.tenant?.name || '',
+                branchNames,
+                createdBy: actor || 'system'
+            });
+        } catch (error) {
+            logger.warn?.('[print] enqueue failed', error?.message);
+            return [];
+        }
+    }
+
+    /**
+     * قبول طلب أونلاين = إنشاء تذاكر المطبخ في معاملة ذرّية، ثم وسم الصندوق.
+     * الطلب غير المقبول لا ينتج تذكرة. التكرار لا يضاعف (dedupeKey + ops_log).
+     */
+    function createTicketsForInboxOrder(row, actor = 'system') {
+        let order = null;
+        try { order = JSON.parse(row.payload || '{}'); } catch { order = null; }
+        if (!order || !Array.isArray(order.items) || !order.items.length) return [];
+        const current = currentKitchenState();
+        const branchId = (current.branches || []).some(branch => branch.id === order.branchId)
+            ? order.branchId
+            : (current.branches?.[0]?.id || 'main');
+        const items = order.items.map(item => {
+            const product = (current.products || []).find(entry => String(entry.id) === String(item.productId || item.id));
+            const modifiers = Array.isArray(item.modifiers)
+                ? item.modifiers.map(entry => entry?.name || entry).filter(Boolean).join('، ')
+                : '';
+            return {
+                productId: item.productId || item.id || product?.id || null,
+                name: item.name || product?.name || 'صنف',
+                qty: item.qty ?? item.quantity ?? 1,
+                note: [item.note || item.notes || '', modifiers].filter(Boolean).join(' — ')
+            };
+        });
+        const reference = order.location || order.table || order.number || order.orderNumber || null;
+        const next = structuredClone(current);
+        const tickets = appendKitchenTickets(next, {
+            items,
+            branchId,
+            source: 'online',
+            orderId: row.cloud_id,
+            tableNumber: reference ? String(reference).slice(0, 40) : null,
+            tableName: reference ? String(reference).slice(0, 40) : null,
+            customerName: order.customerName || null,
+            tenantId
+        }, { by: actor, dedupeKey: `order:${row.cloud_id}` });
+        if (!tickets.length) return [];
+        const ops = diffState(current, next);
+        if (!ops.length) return [];
+        const committed = db.applyCommit({
+            idempotencyKey: `inbox:kitchen:${row.id}`,
+            actor,
+            ops,
+            atomic: true
+        });
+        if (committed.conflicts?.length) {
+            throw Object.assign(new Error('تعارض أثناء إنشاء تذاكر الطلب'), { status: 409 });
+        }
+        db.audit({ actor, action: 'order.inbox.tickets', detail: `${row.cloud_id} • ${tickets.length}` });
+        publishTickets(tickets, actor);
+        queuePrintJobs(tickets, actor);
+        return tickets;
     }
 
     function requestHostname(req) {
@@ -1000,7 +1163,7 @@ export function createLocalService({
      * تثبيت عملية مالية: idempotency + تفويض مخازن + diffState + applyCommit.
      * يعيد true إذا أرسل الرد، حتى يعود المسار مباشرة.
      */
-    function commitFinance(res, { current, next, action, token, user, body = {}, result = {}, detail = '', authorizeStores = null }) {
+    function commitFinance(res, { current, next, action, token, user, body = {}, result = {}, detail = '', authorizeStores = null, onCommitted = null }) {
         const ops = diffState(current, next);
         if (!ops.length) {
             json(res, 200, { ok: true, duplicate: true, ...result });
@@ -1047,6 +1210,8 @@ export function createLocalService({
             db.raw.prepare('UPDATE ops_log SET result = ? WHERE key = ?').run(JSON.stringify(result), key);
         } catch { /* السجل ليس جزءاً من الذرّية المالية */ }
         db.audit({ actor: user.email, action: `finance.${action}.v1`, detail: detail || action });
+        // الأحداث/الطباعة بعد التثبيت فقط. أي فشل هنا لا يلغي العملية الناجحة.
+        try { onCommitted?.({ committed, result, current, next }); } catch (error) { logger.warn?.('[events] post-commit', error?.message); }
         json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), ...result });
         return true;
     }
@@ -1337,19 +1502,90 @@ export function createLocalService({
             }
 
             if (route === 'GET /api/v1/events') {
+                const channels = url.searchParams.get('channels') || 'all';
+                if (!['all', 'kitchen'].includes(channels)) {
+                    json(res, 400, { ok: false, error: 'INVALID_CHANNEL' });
+                    return;
+                }
+                // قناة المطبخ تتحقق من الصلاحية عند الاشتراك، لا عند كل حدث.
+                if (channels === 'kitchen' && !requirePermission(res, user, 'kitchen.view')) return;
+                const branchId = url.searchParams.get('branchId') || null;
+                if (branchId) {
+                    const branchExists = db.getDoc('branches', branchId)
+                        || db.state({ since: 0 }).docs.some(doc => doc.store === 'branches' && doc.id === branchId && !doc.deleted);
+                    if (!branchExists) {
+                        json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                        return;
+                    }
+                }
+                const lastRaw = req.headers['last-event-id'] || url.searchParams.get('lastEventId');
+                let lastId = null;
+                if (lastRaw != null && String(lastRaw).trim() !== '') {
+                    const parsed = Number(lastRaw);
+                    if (!Number.isInteger(parsed) || parsed < 0) {
+                        json(res, 400, { ok: false, error: 'INVALID_LAST_EVENT_ID' });
+                        return;
+                    }
+                    lastId = parsed;
+                }
+                const bounds = eventLog.bounds();
+                const latest = bounds.latest || 0;
                 res.writeHead(200, {
                     'content-type': 'text/event-stream; charset=utf-8',
                     'cache-control': 'no-cache, no-transform',
                     connection: 'keep-alive',
                     'x-accel-buffering': 'no'
                 });
-                res.write(`retry: 3000\nevent: ready\ndata: ${JSON.stringify({ at: new Date().toISOString(), tenantId })}\n\n`);
-                eventClients.add(res);
+                res.write('retry: 3000\n');
+                const client = { res, channels, branchId, lastId: lastId ?? latest };
+                eventClients.add(client);
+                let replayed = 0;
+                let reset = false;
+                if (lastId != null && lastId < latest) {
+                    // فجوة في السجل (تقليم/انقطاع طويل): نطلب لقطة كاملة بدل بث ناقص.
+                    if (bounds.oldest && lastId + 1 < bounds.oldest) {
+                        reset = true;
+                    } else {
+                        let cursor = lastId;
+                        for (let page = 0; page < 4; page += 1) {
+                            const result = eventLog.listAfter({
+                                afterId: cursor,
+                                limit: 500,
+                                prefix: channels === 'kitchen' ? 'kitchen.' : null,
+                                branchId
+                            });
+                            if (!result.events.length) break;
+                            for (const event of result.events) {
+                                res.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event.data)}\n\n`);
+                                cursor = event.id;
+                                replayed += 1;
+                            }
+                            if (!result.hasMore) break;
+                        }
+                        const remaining = eventLog.listAfter({
+                            afterId: cursor, limit: 1,
+                            prefix: channels === 'kitchen' ? 'kitchen.' : null,
+                            branchId
+                        });
+                        if (remaining.events.length) reset = true;
+                        client.lastId = cursor;
+                    }
+                }
+                if (reset) {
+                    res.write(`id: ${latest}\nevent: reset\ndata: ${JSON.stringify({ reason: 'EVENT_GAP', latest })}\n\n`);
+                    client.lastId = latest;
+                }
+                res.write(`id: ${latest}\nevent: ready\ndata: ${JSON.stringify({
+                    at: new Date().toISOString(), tenantId, channels, branchId, replayed, reset
+                })}\n\n`);
                 const timer = setInterval(() => {
-                    try { res.write(`event: ping\ndata: ${Date.now()}\n\n`); } catch { /* ignore */ }
+                    try { res.write(`: ping ${Date.now()}\n\n`); } catch { /* ignore */ }
                 }, 15000);
                 timer.unref?.();
-                req.on('close', () => { clearInterval(timer); eventClients.delete(res); });
+                req.on('close', () => {
+                    clearInterval(timer);
+                    eventClients.delete(client);
+                });
                 return;
             }
 
@@ -1797,11 +2033,25 @@ export function createLocalService({
                         return;
                     }
                     const at = new Date().toISOString();
+                    let tickets = [];
+                    try {
+                        tickets = createTicketsForInboxOrder(row, user.email);
+                    } catch (error) {
+                        json(res, error?.status || 500, {
+                            ok: false, error: error?.code || 'KITCHEN_TICKETS_FAILED',
+                            message: error?.message || 'تعذر إنشاء تذاكر المطبخ — الطلب ما زال معلّقاً'
+                        });
+                        return;
+                    }
                     db.raw.prepare("UPDATE online_order_inbox SET status = 'acked', ack_at = ?, ack_by = ? WHERE id = ? AND status = 'pending'")
                         .run(at, user.email, row.id);
                     db.audit({ actor: user.email, action: 'order.inbox.ack', detail: row.cloud_id });
                     broadcastEvent('order.ack', { id: row.id, cloudId: row.cloud_id, status: 'acked', ackAt: at });
-                    json(res, 200, { ok: true, duplicate: false, order: { id: row.id, cloudId: row.cloud_id, status: 'acked', ackAt: at } });
+                    json(res, 200, {
+                        ok: true, duplicate: false,
+                        order: { id: row.id, cloudId: row.cloud_id, status: 'acked', ackAt: at },
+                        kitchenTicketIds: tickets.map(ticket => ticket.id)
+                    });
                     return;
                 }
                 if (req.method === 'GET') {
@@ -2233,6 +2483,12 @@ export function createLocalService({
                     return;
                 }
                 db.audit({ actor: user.email, action: 'sale.v1', detail: `${saved.number || saved.id} • ${((saved.total || 0) / 100).toFixed(2)}` });
+                // التذاكر أُثبتت مع الفاتورة. البث والطباعة بعد التثبيت فقط.
+                const saleTickets = (result.state.kitchenTickets || []).filter(ticket => (saved.kitchenTicketIds || []).includes(ticket.id));
+                if (saleTickets.length) {
+                    publishTickets(saleTickets, user.email);
+                    queuePrintJobs(saleTickets, user.email);
+                }
                 json(res, 200, {
                     ok: true,
                     duplicate: false,
@@ -3711,7 +3967,9 @@ export function createLocalService({
                     'session.cancel': ['tables.operate'],
                     'session.settle': ['tables.operate', 'sales.create'],
                     'reservation.create': ['reservations.manage'], 'reservation.status': ['reservations.manage'],
-                    'ticket.status': ['kitchen.update']
+                    'ticket.status': ['kitchen.update'],
+                    'ticket.reopen': ['kitchen.update', 'kitchen.manage'],
+                    'ticket.item.cancel': ['kitchen.update']
                 }[action];
                 if (!allowed) {
                     json(res, 400, { ok: false, error: 'UNKNOWN_TABLE_ACTION', message: 'إجراء صالة غير معروف' });
@@ -3759,8 +4017,219 @@ export function createLocalService({
                     result, detail: action,
                     authorizeStores: action === 'session.settle'
                         ? ['sales', 'tableSessions', 'diningTables', 'reservations', 'kitchenTickets']
-                        : null
+                        : null,
+                    onCommitted: ({ current: before, next: after }) => {
+                        const beforeTickets = new Map((before.kitchenTickets || []).map(ticket => [ticket.id, ticket]));
+                        const created = [];
+                        for (const ticket of after.kitchenTickets || []) {
+                            const previousTicket = beforeTickets.get(ticket.id);
+                            if (!previousTicket) {
+                                created.push(ticket);
+                                publishTicketEvent('created', ticket, user.email);
+                            } else if (JSON.stringify(previousTicket) !== JSON.stringify(ticket)) {
+                                publishTicketStatus(ticket, user.email);
+                                if (Number(ticket.printSeq) > Number(previousTicket.printSeq)) queuePrintJobs([ticket], user.email);
+                            }
+                        }
+                        if (created.length) queuePrintJobs(created, user.email);
+                    }
                 });
+                return;
+            }
+
+            // ---- تشغيل المطبخ: محطات، طابعات، وطابور طباعة ----
+            if (url.pathname === '/api/v1/kitchen/stations' && req.method === 'GET') {
+                if (!requirePermission(res, user, 'kitchen.view')) return;
+                const state = currentKitchenState();
+                json(res, 200, { ok: true, stations: state.settings?.kitchenStations || DEFAULT_KITCHEN_STATIONS });
+                return;
+            }
+
+            if (url.pathname === '/api/v1/kitchen/stations' && req.method === 'POST') {
+                if (!requirePermission(res, user, 'kitchen.manage')) return;
+                const body = await readBody(req);
+                const stations = Array.isArray(body.stations) ? body.stations : [];
+                const seen = new Set();
+                let clean = [];
+                try {
+                    clean = stations.slice(0, 30).map((station, index) => {
+                        const id = String(station?.id || '').trim().slice(0, 30).replace(/[^a-zA-Z0-9_-]/g, '');
+                        const name = String(station?.name || '').trim().slice(0, 60);
+                        if (!id || !name) throw new Error('لكل محطة معرّف واسم');
+                        if (seen.has(id)) throw new Error(`معرّف المحطة مكرر: ${id}`);
+                        seen.add(id);
+                        return { id, name, order: Math.max(0, Math.round(Number(station.order) || (index + 1) * 10)), active: station.active !== false };
+                    });
+                } catch (error) {
+                    json(res, 400, { ok: false, error: 'STATIONS_REJECTED', message: error.message });
+                    return;
+                }
+                if (!clean.length) {
+                    json(res, 400, { ok: false, error: 'STATIONS_REQUIRED', message: 'أضف محطة واحدة على الأقل' });
+                    return;
+                }
+                const settingsDoc = db.getDoc('settings', 'ops')?.data || {};
+                const next = { ...settingsDoc, kitchenStations: clean };
+                if (!authorizeOps(res, user, [{ store: 'settings', id: 'ops', type: 'set' }])) return;
+                const token = String(body.idempotencyKey || '').trim();
+                const key = /^[A-Za-z0-9:_-]{8,120}$/.test(token)
+                    ? `kitchen:stations:${token}`
+                    : `kitchen:stations:${crypto.randomUUID()}`;
+                let committed;
+                try {
+                    committed = db.applyCommit({
+                        idempotencyKey: key, actor: user.email, atomic: true,
+                        ops: [{ type: 'set', store: 'settings', id: 'ops', payload: next }]
+                    });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر حفظ المحطات' });
+                    return;
+                }
+                db.audit({ actor: user.email, action: 'kitchen.stations.update', detail: `${clean.length}` });
+                broadcastEvent('kitchen.station.updated', { stations: clean }, { actor: user.email });
+                json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), stations: clean });
+                return;
+            }
+
+            if (url.pathname === '/api/v1/kitchen/printers' && req.method === 'GET') {
+                if (!requirePermission(res, user, 'kitchen.view')) return;
+                const state = currentKitchenState();
+                const jobs = printQueue.list({ limit: 200 });
+                const lastByPrinter = new Map();
+                for (const job of jobs) if (!lastByPrinter.has(job.printerId)) lastByPrinter.set(job.printerId, job);
+                const printers = (state.kitchenPrinters || []).map(printer => ({
+                    ...printer,
+                    lastJob: lastByPrinter.get(printer.id) || null
+                }));
+                json(res, 200, { ok: true, printers, stats: printQueue.stats() });
+                return;
+            }
+
+            if (url.pathname === '/api/v1/kitchen/printers' && req.method === 'POST') {
+                const body = await readBody(req);
+                const action = String(body.action || 'save');
+                if (!['save', 'delete', 'test'].includes(action)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_PRINTER_ACTION' });
+                    return;
+                }
+                if (!requirePermission(res, user, 'kitchen.printers.manage')) return;
+                if (action === 'test' && !requirePermission(res, user, 'kitchen.print')) return;
+                const current = currentKitchenState();
+                if (action === 'delete') {
+                    const id = String(body.id || '').trim();
+                    if (!(current.kitchenPrinters || []).some(printer => printer.id === id)) {
+                        json(res, 404, { ok: false, error: 'PRINTER_NOT_FOUND' });
+                        return;
+                    }
+                    if (!authorizeOps(res, user, [{ store: 'kitchenPrinters', id, type: 'delete' }])) return;
+                    db.applyCommit({
+                        idempotencyKey: `kitchen:printer:delete:${id}:${crypto.randomUUID()}`,
+                        actor: user.email, atomic: true,
+                        ops: [{ type: 'delete', store: 'kitchenPrinters', id }]
+                    });
+                    db.audit({ actor: user.email, action: 'kitchen.printer.delete', detail: id });
+                    broadcastEvent('kitchen.printer.updated', { id, deleted: true }, { actor: user.email });
+                    json(res, 200, { ok: true, deleted: id });
+                    return;
+                }
+                if (action === 'test') {
+                    const printer = (current.kitchenPrinters || []).find(entry => entry.id === String(body.id || ''));
+                    if (!printer) {
+                        json(res, 404, { ok: false, error: 'PRINTER_NOT_FOUND' });
+                        return;
+                    }
+                    const job = printQueue.enqueueTest(printer, { createdBy: user.email });
+                    db.audit({ actor: user.email, action: 'kitchen.printer.test', detail: `${printer.id} • ${job.id}` });
+                    broadcastEvent('kitchen.printer.updated', { id: printer.id, testJobId: job.id }, { branchId: printer.branchId, actor: user.email });
+                    json(res, 200, { ok: true, job });
+                    return;
+                }
+                let printer;
+                try {
+                    const wanted = body.printer && typeof body.printer === 'object' ? body.printer : body;
+                    printer = normalizeKitchenPrinter({ ...wanted, id: wanted.id || `prn_${crypto.randomUUID().slice(0, 12)}` }, {
+                        state: current, now: new Date()
+                    });
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'PRINTER_REJECTED', message: error?.message || 'بيانات الطابعة غير صالحة' });
+                    return;
+                }
+                const token = String(body.idempotencyKey || '').trim();
+                const key = /^[A-Za-z0-9:_-]{8,120}$/.test(token)
+                    ? `kitchen:printer:${token}`
+                    : `kitchen:printer:${crypto.randomUUID()}`;
+                let committed;
+                const printOps = [{ type: 'set', store: 'kitchenPrinters', id: printer.id, payload: printer }];
+                if (printer.active && printer.isDefault) {
+                    for (const other of current.kitchenPrinters || []) {
+                        if (other.id === printer.id || other.branchId !== printer.branchId || other.station !== printer.station) continue;
+                        if (other.isDefault) printOps.push({
+                            type: 'set', store: 'kitchenPrinters', id: other.id,
+                            payload: { ...other, id: undefined, isDefault: false, updatedAt: new Date().toISOString() }
+                        });
+                    }
+                }
+                if (!authorizeOps(res, user, printOps)) return;
+                try {
+                    committed = db.applyCommit({
+                        idempotencyKey: key, actor: user.email, atomic: true,
+                        ops: printOps
+                    });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر حفظ الطابعة' });
+                    return;
+                }
+                db.audit({ actor: user.email, action: 'kitchen.printer.save', detail: `${printer.name} • ${printer.station}` });
+                broadcastEvent('kitchen.printer.updated', { printer }, { branchId: printer.branchId, actor: user.email });
+                json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), printer });
+                return;
+            }
+
+            if (url.pathname === '/api/v1/kitchen/print-jobs' && req.method === 'GET') {
+                if (!requirePermission(res, user, 'kitchen.print')) return;
+                const status = url.searchParams.get('status');
+                if (status && !['queued', 'printing', 'printed', 'failed', 'cancelled'].includes(status)) {
+                    json(res, 400, { ok: false, error: 'INVALID_STATUS' });
+                    return;
+                }
+                const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit') || 100)));
+                const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
+                json(res, 200, { ok: true, jobs: printQueue.list({ status, limit, offset }), stats: printQueue.stats() });
+                return;
+            }
+
+            if (url.pathname === '/api/v1/kitchen/print-jobs' && req.method === 'POST') {
+                const body = await readBody(req);
+                const action = String(body.action || '').trim();
+                const id = String(body.id || '').trim();
+                const allowed = {
+                    retry: 'kitchen.print', cancel: 'kitchen.printers.manage',
+                    reprint: 'kitchen.reprint', 'mark-printed': 'kitchen.print'
+                };
+                const permission = allowed[action];
+                if (!permission) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_PRINT_ACTION' });
+                    return;
+                }
+                if (!requirePermission(res, user, permission)) return;
+                if (!id) {
+                    json(res, 400, { ok: false, error: 'JOB_ID_REQUIRED' });
+                    return;
+                }
+                let job;
+                try {
+                    job = action === 'retry' ? printQueue.retry(id, { by: user.email })
+                        : action === 'cancel' ? printQueue.cancel(id, { by: user.email })
+                            : action === 'reprint' ? printQueue.reprint(id, { by: user.email })
+                                : printQueue.markBrowserPrinted(id, { by: user.email });
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'PRINT_ACTION_FAILED', message: error?.message || 'تعذر تنفيذ إجراء الطباعة' });
+                    return;
+                }
+                broadcastEvent('kitchen.printer.status', {
+                    printerId: job.printerId, jobId: job.id, status: job.status, ticketId: job.ticketId
+                }, { branchId: job.branchId, actor: user.email });
+                json(res, 200, { ok: true, job });
                 return;
             }
 
@@ -5042,6 +5511,7 @@ export function createLocalService({
     function close() {
         return new Promise(resolve => {
             try { deliveryWorker?.stop(); } catch { /* ignore */ }
+            try { printWorker?.stop(); } catch { /* ignore */ }
             try { outbox.stop(); } catch { /* ignore */ }
             server.close(() => { try { db.close(); } catch { /* ignore */ } resolve(); });
         });
@@ -5052,6 +5522,9 @@ export function createLocalService({
         deliveryWorker: getDeliveryWorker,
         outbox: () => outbox,
         licenseAgent: getLicenseAgent,
+        printQueue: () => printQueue,
+        printWorker: () => printWorker,
+        eventLog: () => eventLog,
         platformRoles: PLATFORM_ROLES, tenantRoles: TENANT_ROLES,
         allowedOrigins: allowedOriginsList,
         secure: Boolean(tls)

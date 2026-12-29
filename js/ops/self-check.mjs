@@ -147,7 +147,7 @@ check('رسوم بوابات الدفع', () => {
 });
 
 const viewsDir = new URL('./ui/views/', import.meta.url);
-const viewNames = ['dashboard', 'menu', 'pos', 'sales', 'tables', 'waiter', 'kitchen', 'inventory', 'recipes', 'accounting', 'finance', 'drivers', 'loyalty', 'branches', 'payments', 'ai', 'settings', 'staff', 'fees'];
+const viewNames = ['dashboard', 'menu', 'pos', 'sales', 'tables', 'waiter', 'kitchen', 'printers', 'inventory', 'recipes', 'accounting', 'finance', 'drivers', 'loyalty', 'branches', 'payments', 'ai', 'settings', 'staff', 'fees'];
 let rendered = 0;
 for (const name of viewNames) {
     try {

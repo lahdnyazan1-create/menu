@@ -20,6 +20,7 @@ import { computeRecipeCost, marginAnalysis } from './recipes.js';
 import { DEFAULT_LOYALTY, normalizeLoyalty, validateCoupon, applyPurchaseToCustomer, maxRedeemable, pointsForDiscount, pointsValue, tierFor } from './loyalty.js';
 import { quoteDelivery, driverCommission, assignDriver, canTransition } from './delivery.js';
 import { DEFAULT_CURRENCY } from '../core/money.js';
+import { appendKitchenTickets } from './kitchen.js';
 
 export const DEFAULT_SETTINGS = {
     currency: DEFAULT_CURRENCY,
@@ -403,6 +404,7 @@ function cloneState(state) {
             items: (ticket.items || []).map(item => ({ ...item })),
             history: (ticket.history || []).map(entry => ({ ...entry }))
         })),
+        kitchenPrinters: (state.kitchenPrinters || []).map(printer => ({ ...printer })),
         drivers: [...(state.drivers || [])],
         purchaseOrders: (state.purchaseOrders || []).map(order => {
             const copy = {
@@ -794,6 +796,35 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
         }
     }
 
+    // تذاكر المطبخ تُبنى داخل نفس الحالة/المعاملة التي بُنيت فيها الفاتورة.
+    // settlement الطاولة يمر هنا أيضاً لكنه سبق أن أرسل تذاكر الأسطر، لذلك
+    // skipKitchen يمنع تذكرة ثانية لنفس الأصناف. فشل الطباعة لاحقاً لا يمس البيع.
+    if (draft.skipKitchen !== true) {
+        const kitchenTickets = appendKitchenTickets(next, {
+            items: (sale.items || []).map(line => ({
+                productId: line.productId,
+                name: line.name,
+                qty: line.qty,
+                note: line.note || '',
+                modifiers: line.modifiers || [],
+                station: line.station || null
+            })),
+            branchId,
+            source: draft.channel === 'delivery' ? 'delivery'
+                : draft.tableSessionId ? 'table'
+                    : draft.orderId ? 'online' : 'pos',
+            orderId: draft.orderId || null,
+            saleId: sale.id,
+            tableSessionId: draft.tableSessionId || null,
+            tableId: draft.tableId || null,
+            tableNumber: draft.table || null,
+            tableName: draft.table || null,
+            waiter: draft.waiter || by,
+            customerName: sale.customerName || null,
+            tenantId: next.tenant?.slug || null
+        }, { by, now, dedupeKey: draft.orderId ? `order:${draft.orderId}` : `sale:${sale.id}` });
+        sale.kitchenTicketIds = kitchenTickets.map(ticket => ticket.id);
+    }
     next.sales.push(sale);
     audit(next, { action: 'sale', entity: 'sale', entityId: sale.id, by, detail: `${sale.number} • ${(sale.total / 100).toFixed(2)}` });
 

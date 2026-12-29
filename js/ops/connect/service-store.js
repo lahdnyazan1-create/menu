@@ -45,6 +45,7 @@ const STATE_STORES = {
     tableSessions: 'tableSessions',
     reservations: 'reservations',
     kitchenTickets: 'kitchenTickets',
+    kitchenPrinters: 'kitchenPrinters',
     domains: 'domains'
 };
 
@@ -255,6 +256,14 @@ export function createServiceStore({
         /** إعادة تحميل التغييرات الجديدة من السيرفر (بعد التعارضات أو أجهزة أخرى) */
         reload: reloadState,
 
+        /** تطبيق حدث SSE في الذاكرة دون أي إعادة إرسال أو كتابة */
+        applyRemoteChanges(changes = []) {
+            if (!Array.isArray(changes) || !changes.length) return state;
+            state = applyChanges(state, changes);
+            emit();
+            return state;
+        },
+
         flush,
         pending: () => engine.snapshot().queue.length,
         conflicts: () => engine.snapshot().conflicts,
@@ -286,6 +295,7 @@ export function createServiceStore({
                 customerPhone: draft.customerPhone || null,
                 customerName: draft.customerName || null,
                 notes: draft.notes || '',
+                orderId: draft.orderId || null,
                 table: draft.table || null,
                 tableId: draft.tableId || null,
                 guestCount: draft.guestCount || null,

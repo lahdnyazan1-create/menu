@@ -474,6 +474,7 @@ export function buildDemoState({ days = 21, seed = 20261221, now = new Date() } 
                 address: channel === 'delivery' ? `شارع ${pick(['ركب', 'الإرسال', 'المصيون', 'النهضة'])}، عمارة ${between(1, 40)}` : null,
                 tip: channel === 'delivery' && rand() < 0.3 ? between(200, 800) : 0,
                 sessionId: `seed_session_${dayKey(day)}_${branchId}`,
+                skipKitchen: true,
                 table: channel === 'dine_in' ? `طاولة ${between(1, 18)}` : null
             };
 

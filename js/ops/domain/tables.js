@@ -11,6 +11,8 @@ import { newId, sequenceRef } from '../core/id.js';
 import { commitSale } from './operations.js';
 import { assertFinancialPeriodOpen } from './periods.js';
 import { assertPaymentMethodActive } from './financial-accounts.js';
+import { appendKitchenTickets, reopenKitchenTicket, cancelKitchenTicketItem, DEFAULT_KITCHEN_STATIONS } from './kitchen.js';
+export { DEFAULT_KITCHEN_STATIONS, stationForProduct } from './kitchen.js';
 
 export const TABLE_STATUS = {
     available: 'متاحة',
@@ -45,15 +47,6 @@ export const TICKET_STATUS = {
     served: 'تم التقديم',
     cancelled: 'ملغى'
 };
-
-export const DEFAULT_KITCHEN_STATIONS = [
-    { id: 'hot', name: 'المطبخ الساخن' },
-    { id: 'cold', name: 'المطبخ البارد' },
-    { id: 'grill', name: 'المشاوي' },
-    { id: 'dessert', name: 'الحلويات' },
-    { id: 'drinks', name: 'المشروبات' },
-    { id: 'main', name: 'رئيسي' }
-];
 
 const TICKET_FLOW = {
     new: ['preparing', 'cancelled'],
@@ -431,12 +424,13 @@ export function addTableItem(state, sessionId, { productId, qty = 1, note = '', 
     return { state: next, session, line };
 }
 
-export function updateTableItem(state, sessionId, lineId, { qty = null, note = null, remove = false } = {}, { by = 'waiter' } = {}) {
+export function updateTableItem(state, sessionId, lineId, { qty = null, note = null, remove = false } = {}, { by = 'waiter', now = new Date() } = {}) {
     const next = clone(state);
     const session = sessionOf(next, sessionId);
     if (session.status !== 'open') throw new Error('لا يمكن تعديل الطلب بعد طلب الفاتورة');
     const line = (session.lines || []).find(entry => entry.lineId === lineId);
     if (!line) throw new Error('السطر غير موجود');
+    const beforeNote = String(line.note || '');
     if (remove) {
         if ((line.sentQty || 0) > 0) throw new Error('لا يمكن حذف صنف أُرسل للمطبخ — ألغِ التذكرة أولاً');
         session.lines = session.lines.filter(entry => entry.lineId !== lineId);
@@ -454,22 +448,33 @@ export function updateTableItem(state, sessionId, lineId, { qty = null, note = n
         if (note != null) line.note = String(note).slice(0, 160);
     }
     session.updatedAt = nowIso();
+    // تعديل ملاحظة صنف أُرسل = تعديل تذكرة مطبخ قائمة، لا تذكرة جديدة.
+    if (!remove && note != null && String(line.note || '') !== beforeNote && Number(line.sentQty) > 0) {
+        for (const ticket of next.kitchenTickets || []) {
+            if (ticket.tableSessionId !== session.id || !['new', 'preparing'].includes(ticket.status)) continue;
+            let touched = false;
+            for (const item of ticket.items || []) {
+                if (item.lineId !== line.lineId) continue;
+                item.note = line.note;
+                item.change = 'updated';
+                touched = true;
+            }
+            if (!touched) continue;
+            ticket.printSeq = (Number(ticket.printSeq) || 1) + 1;
+            ticket.lastAppend = {
+                seq: ticket.printSeq,
+                items: (ticket.items || []).filter(item => item.lineId === line.lineId).map(item => ({ ...item, change: 'updated' })),
+                by,
+                at: nowIso()
+            };
+            ticket.updatedAt = nowIso();
+            ticket.updatedBy = by;
+            ticket.history.push(historyEntry('ticket.item.note', by, line.name, now));
+            audit(next, { action: 'ticket.item.note', entity: 'kitchenTicket', entityId: ticket.id, by, detail: ticket.number });
+        }
+    }
     audit(next, { action: 'table.session.item.update', entity: 'tableSession', entityId: session.id, by, detail: lineId });
     return { state: next, session };
-}
-
-export function stationForProduct(state, product) {
-    if (product?.station) return String(product.station).slice(0, 30);
-    const stations = state.settings?.kitchenStations || DEFAULT_KITCHEN_STATIONS;
-    const stationIds = stations.map(station => station.id);
-    const category = (state.categories || []).find(entry => entry.id === product?.cat);
-    const text = `${product?.cat || ''} ${product?.name || ''} ${category?.name || ''}`.toLowerCase();
-    const candidate = /حلو|dessert|كيك/.test(text) ? 'dessert'
-        : /مشروب|قهوة|شاي|عصير|drink|coffee|juice/.test(text) ? 'drinks'
-        : /مشوي|grill|شاورما|كباب/.test(text) ? 'grill'
-        : /سلط|مقبل|بارد|cold|salad/.test(text) ? 'cold'
-        : 'hot';
-    return stationIds.includes(candidate) ? candidate : (stationIds[0] || 'main');
 }
 
 export function sendTableToKitchen(state, sessionId, { station = null, by = 'waiter', now = new Date() } = {}) {
@@ -477,51 +482,39 @@ export function sendTableToKitchen(state, sessionId, { station = null, by = 'wai
     const session = sessionOf(next, sessionId);
     if (session.status !== 'open') throw new Error('لا يمكن الإرسال بعد طلب الفاتورة');
     const table = tableOf(next, session.tableId);
-    const groups = new Map();
+    const items = [];
     for (const line of session.lines || []) {
         const pendingQty = Math.max(0, (Number(line.qty) || 0) - (Number(line.sentQty) || 0));
         if (!pendingQty) continue;
         const product = (next.products || []).find(entry => entry.id === line.productId);
-        const lineStation = station || stationForProduct(next, product);
         line.sentQty = (Number(line.sentQty) || 0) + pendingQty;
-        if (!groups.has(lineStation)) groups.set(lineStation, []);
-        groups.get(lineStation).push({
+        items.push({
             lineId: line.lineId,
             productId: line.productId,
             name: line.name,
             qty: pendingQty,
-            note: line.note || ''
+            note: line.note || '',
+            station: station || (product?.station || null)
         });
     }
-    if (!groups.size) throw new Error('لا أصناف جديدة لإرسالها للمطبخ');
-    next.counters.ticket = (Number(next.counters.ticket) || 0) + groups.size;
-    const tickets = [];
-    for (const [stationId, items] of groups) {
-        const ticket = {
-            id: newId('kt'),
-            number: sequenceRef('KIT', next.counters.ticket, new Date(now).getFullYear()),
-            branchId: session.branchId,
-            station: stationId,
-            sessionId: session.id,
-            tableId: table.id,
-            tableNumber: table.number,
-            tableName: table.name,
-            saleId: null,
-            source: 'table',
-            status: 'new',
-            items,
-            guestCount: session.guestCount,
-            waiter: session.waiter,
-            createdAt: nowIso(now),
-            startedAt: null,
-            readyAt: null,
-            servedAt: null,
-            updatedAt: nowIso(now),
-            history: [historyEntry('ticket.create', by, `${items.length} سطر`, now)]
-        };
-        next.kitchenTickets.push(ticket);
-        session.kitchenTicketIds.push(ticket.id);
-        tickets.push(ticket);
+    if (!items.length) throw new Error('لا أصناف جديدة لإرسالها للمطبخ');
+    const tickets = appendKitchenTickets(next, {
+        items,
+        branchId: session.branchId,
+        source: 'table',
+        tableSessionId: session.id,
+        tableId: table.id,
+        tableNumber: table.number,
+        tableName: table.name,
+        guestCount: session.guestCount,
+        waiter: session.waiter,
+        customerName: session.customerName || null,
+        appendOpen: true
+    }, { by, now });
+    if (!tickets.length) throw new Error('لا أصناف جديدة لإرسالها للمطبخ');
+    for (const ticket of tickets) {
+        ticket.sessionId = session.id;
+        if (!session.kitchenTicketIds.includes(ticket.id)) session.kitchenTicketIds.push(ticket.id);
     }
     session.updatedAt = nowIso(now);
     audit(next, { action: 'table.session.send', entity: 'tableSession', entityId: session.id, by, detail: `${tickets.length} تذكرة` });
@@ -543,7 +536,17 @@ export function updateKitchenTicket(state, ticketId, { status, by = 'kitchen', r
     if (wanted === 'preparing') ticket.startedAt = nowIso(now);
     if (wanted === 'ready') ticket.readyAt = nowIso(now);
     if (wanted === 'served') ticket.servedAt = nowIso(now);
-    if (wanted === 'cancelled') ticket.cancelReason = String(reason || '').slice(0, 200);
+    if (wanted === 'cancelled') {
+        ticket.cancelReason = String(reason || '').slice(0, 200);
+        ticket.cancelledAt = nowIso(now);
+        ticket.printSeq = (Number(ticket.printSeq) || 1) + 1;
+        ticket.lastAppend = {
+            seq: ticket.printSeq,
+            items: (ticket.items || []).map(item => ({ ...item, cancelled: true, change: 'cancelled' })),
+            by,
+            at: nowIso(now)
+        };
+    }
     ticket.history.push(historyEntry(`ticket.${wanted}`, by, reason, now));
     audit(next, { action: `ticket.${wanted}`, entity: 'kitchenTicket', entityId: ticket.id, by, detail: ticket.number });
     return { state: next, ticket };
@@ -732,7 +735,8 @@ export function settleTableSession(state, sessionId, { payments = [], by = 'cash
         tableSessionId: session.id,
         payments,
         allowCredit: false,
-        notes: notes || session.notes || ''
+        notes: notes || session.notes || '',
+        skipKitchen: true
     };
     const saleResult = commitSale(state, draft, { by, now });
     if (saleResult.sale.due > 0) throw new Error('المبلغ المدفوع أقل من إجمالي الفاتورة');
@@ -944,6 +948,8 @@ export function dispatchTableAction(state, action, input = {}, meta = {}) {
         case 'reservation.create': return createReservation(state, input, meta);
         case 'reservation.status': return transitionReservation(state, input.id, input.status, { ...input, ...meta });
         case 'ticket.status': return updateKitchenTicket(state, input.id, { ...input, ...meta });
+        case 'ticket.reopen': return reopenKitchenTicket(state, input.id, { ...input, ...meta });
+        case 'ticket.item.cancel': return cancelKitchenTicketItem(state, input.id, { ...input, ...meta });
         default: throw new Error(`إجراء صالة غير معروف: ${action}`);
     }
 }

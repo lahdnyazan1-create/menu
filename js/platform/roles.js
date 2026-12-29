@@ -56,7 +56,8 @@ export const TENANT_ROLES = {
             'staff.advances.report', 'fees.view', 'fees.manage', 'fees.report',
             'menu.manage', 'settings.view', 'settings.manage', 'domains.manage', 'audit.view',
             'tables.view', 'tables.manage', 'tables.operate', 'reservations.view', 'reservations.manage',
-            'kitchen.view', 'kitchen.update',
+            'kitchen.view', 'kitchen.update', 'kitchen.manage', 'kitchen.print',
+            'kitchen.reprint', 'kitchen.printers.manage',
             'devices.view', 'devices.manage', 'sync.view', 'sync.manage'
         ]
     },
@@ -66,7 +67,7 @@ export const TENANT_ROLES = {
             'pos.use', 'sales.view', 'sales.create', 'sales.discount',
             'customers.view', 'delivery.status', 'staff.advances.view', 'staff.advances.pay',
             'tables.view', 'tables.operate', 'reservations.view', 'reservations.manage',
-            'kitchen.view', 'finance.accounts.view', 'finance.transfers.create'
+            'kitchen.view', 'kitchen.print', 'finance.accounts.view', 'finance.transfers.create'
         ]
     },
     accountant: {
@@ -110,7 +111,7 @@ export const TENANT_ROLES = {
     },
     kitchen: {
         label: 'مطبخ',
-        permissions: ['kitchen.view', 'kitchen.update']
+        permissions: ['kitchen.view', 'kitchen.update', 'kitchen.print']
     }
 };
 
@@ -128,6 +129,10 @@ export const PERMISSIONS = {
     'reservations.manage': 'إدارة الحجوزات',
     'kitchen.view': 'عرض شاشة المطبخ',
     'kitchen.update': 'تحديث حالة تذاكر المطبخ',
+    'kitchen.manage': 'إدارة محطات المطبخ وإعادة فتح التذاكر',
+    'kitchen.print': 'عرض طابور الطباعة وتأكيد طباعة المتصفح',
+    'kitchen.reprint': 'إعادة طباعة تذكرة مطبخ',
+    'kitchen.printers.manage': 'إدارة طابعات المطبخ وربط المحطات',
     'inventory.view': 'عرض المخزون',
     'inventory.items.manage': 'إدارة الأصناف/المواد',
     'inventory.receive': 'استلام مخزون',

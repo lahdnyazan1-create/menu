@@ -79,6 +79,7 @@ export function createLocalTransport({
         mode: 'local',
         baseUrl: root,
         get deviceKey() { return deviceKey; },
+        async getToken() { return getToken ? getToken() : token; },
         setDeviceKey(next) {
             if (!next) throw new Error('مفتاح جهاز غير صالح');
             deviceKey = String(next);

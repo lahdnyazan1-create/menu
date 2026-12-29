@@ -50,7 +50,8 @@ export const STORE_ACCESS = {
     diningTables: { feature: 'tableOrdering', permission: 'tables.operate' },
     tableSessions: { feature: 'tableOrdering', permission: 'tables.operate' },
     reservations: { feature: 'tableOrdering', permission: 'reservations.manage' },
-    kitchenTickets: { feature: 'kitchenDisplay', permission: 'kitchen.view' }
+    kitchenTickets: { feature: 'kitchenDisplay', permission: 'kitchen.view' },
+    kitchenPrinters: { feature: 'kitchenDisplay', permission: 'kitchen.printers.manage' }
 };
 
 const DEFAULT_ACCESS = { feature: null, permission: 'settings.manage' };

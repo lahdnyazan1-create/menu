@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import { runMigrations } from './migrations/index.mjs';
 import { encryptBackup, decryptBackup, isEncryptedBackup } from './backup-crypto.mjs';
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 export const STATE_MAX_PAGE = 1000;
 const APPEND_ONLY_STORES = new Set(['sales', 'journals', 'stockMoves', 'payments', 'refunds', 'auditLog', 'deliveries', 'purchaseOrders']);
 const SAFE_ID = /^[a-zA-Z0-9:_\-.]{1,120}$/;

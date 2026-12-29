@@ -28,6 +28,7 @@ import {
 } from '../domain/periods.js';
 import { saveCostCenter, toggleCostCenter, saveAllocation } from '../domain/cost-centers.js';
 import { dispatchTableAction } from '../domain/tables.js';
+import { saveKitchenPrinter as savePrinterState, deleteKitchenPrinter as deletePrinterState, saveKitchenStations as saveStationsState } from '../domain/printers.js';
 
 
 export function createActions(app) {
@@ -110,12 +111,121 @@ export function createActions(app) {
             }
         },
 
+        // ---------------- طابعات المطبخ وطابور الطباعة ----------------
+        async saveKitchenPrinter(input = {}) {
+            const by = app.user?.name || app.user?.role || 'manager';
+            if (app.store.mode === 'service') {
+                try {
+                    const result = await app.transport.request('POST', '/api/v1/kitchen/printers', {
+                        action: 'save',
+                        printer: input,
+                        idempotencyKey: globalThis.crypto?.randomUUID?.() || `prn-${Date.now()}`
+                    });
+                    await app.store.reload();
+                    app.toast('حُفظت الطابعة', 'ok');
+                    return result?.printer || null;
+                } catch (error) {
+                    app.toast(error?.message || 'تعذر حفظ الطابعة', 'danger');
+                    return null;
+                }
+            }
+            try {
+                set(state => savePrinterState(state, input, { by }));
+                app.toast('حُفظت الطابعة (وضع محلي)', 'ok');
+                return input;
+            } catch (error) {
+                app.toast(error?.message || 'بيانات الطابعة غير صالحة', 'danger');
+                return null;
+            }
+        },
+
+        async deleteKitchenPrinter(id) {
+            const by = app.user?.name || app.user?.role || 'manager';
+            if (app.store.mode === 'service') {
+                try {
+                    await app.transport.request('POST', '/api/v1/kitchen/printers', { action: 'delete', id });
+                    await app.store.reload();
+                    app.toast('حُذفت الطابعة', 'ok');
+                    return true;
+                } catch (error) {
+                    app.toast(error?.message || 'تعذر حذف الطابعة', 'danger');
+                    return false;
+                }
+            }
+            try {
+                set(state => deletePrinterState(state, id, { by }));
+                app.toast('حُذفت الطابعة (وضع محلي)', 'ok');
+                return true;
+            } catch (error) {
+                app.toast(error?.message || 'تعذر حذف الطابعة', 'danger');
+                return false;
+            }
+        },
+
+        async saveKitchenStations(stations = []) {
+            const by = app.user?.name || app.user?.role || 'manager';
+            if (app.store.mode === 'service') {
+                try {
+                    await app.transport.request('POST', '/api/v1/kitchen/stations', {
+                        stations,
+                        idempotencyKey: globalThis.crypto?.randomUUID?.() || `stations-${Date.now()}`
+                    });
+                    await app.store.reload();
+                    app.toast('حُفظت محطات المطبخ', 'ok');
+                    return true;
+                } catch (error) {
+                    app.toast(error?.message || 'تعذر حفظ المحطات', 'danger');
+                    return false;
+                }
+            }
+            try {
+                set(state => saveStationsState(state, stations, { by }));
+                app.toast('حُفظت محطات المطبخ (وضع محلي)', 'ok');
+                return true;
+            } catch (error) {
+                app.toast(error?.message || 'بيانات المحطات غير صالحة', 'danger');
+                return false;
+            }
+        },
+
+        async printerJobAction(action, id) {
+            if (app.store.mode !== 'service') {
+                app.toast('طابور الطباعة الدائم يعمل في وضع خدمة المطعم فقط', 'warn');
+                return null;
+            }
+            try {
+                const result = await app.transport.request('POST', '/api/v1/kitchen/print-jobs', { action, id });
+                app.toast('تم تنفيذ إجراء الطباعة', 'ok');
+                return result?.job || null;
+            } catch (error) {
+                app.toast(error?.message || 'تعذر تنفيذ إجراء الطباعة', 'danger');
+                return null;
+            }
+        },
+
+        async testKitchenPrinter(id) {
+            if (app.store.mode !== 'service') {
+                app.toast('اختبار الطابعة يتطلب خدمة المطعم المحلية', 'warn');
+                return null;
+            }
+            try {
+                const result = await app.transport.request('POST', '/api/v1/kitchen/printers', { action: 'test', id });
+                app.toast('أُرسلت ورقة اختبار إلى الطابور', 'ok');
+                return result?.job || null;
+            } catch (error) {
+                app.toast(error?.message || 'تعذر إرسال الاختبار', 'danger');
+                return null;
+            }
+        },
+
         // ---------------- الصالة والطاولات والمطبخ ----------------
         async tableAction(action, input = {}) {
             const by = app.user?.name || app.user?.role || 'manager';
             const required = action.startsWith('zone.') || ['table.save', 'table.delete'].includes(action) ? ['tables.manage']
                 : action.startsWith('reservation.') ? ['reservations.manage']
                 : action === 'ticket.status' ? ['kitchen.update']
+                : action === 'ticket.reopen' ? ['kitchen.update', 'kitchen.manage']
+                : action === 'ticket.item.cancel' ? ['kitchen.update']
                 : action === 'session.settle' ? ['tables.operate', 'sales.create']
                 : ['tables.operate'];
             if (typeof app.canWrite === 'function' && required.some(permission => !app.canWrite(permission))) {

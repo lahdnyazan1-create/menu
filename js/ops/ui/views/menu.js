@@ -4,6 +4,7 @@
 import * as ops from '../../domain/operations.js';
 import { productPrice } from '../../domain/recipes.js';
 import { kpiCard, panel, table, badge, button, esc, num, emptyState, toolbar, searchBox } from '../components.js';
+import { DEFAULT_KITCHEN_STATIONS } from '../../domain/tables.js';
 import { bindActs } from '../dom.js';
 
 export default {
@@ -118,7 +119,7 @@ export default {
                     <label class="field"><span class="field-label">السعر (${esc(ctx.currency)})</span><input name="price" type="number" min="0" step="0.5" value="${product ? productPrice(product).toFixed(2) : ''}"></label>
                     <label class="field"><span class="field-label">رابط صورة (اختياري)</span><input name="img" dir="ltr" value="${esc(product?.img || '')}" placeholder="https://..."></label>
                     <label class="field"><span class="field-label">محطة المطبخ</span><select name="station">
-                        ${['', 'hot', 'cold', 'grill', 'dessert', 'drinks', 'main'].map(id => `<option value="${id}" ${(product?.station || '') === id ? 'selected' : ''}>${id ? ({ hot: 'المطبخ الساخن', cold: 'المطبخ البارد', grill: 'المشاوي', dessert: 'الحلويات', drinks: 'المشروبات', main: 'رئيسي' }[id]) : 'تلقائي حسب التصنيف'}</option>`).join('')}
+                        ${['', ...(current.settings?.kitchenStations || DEFAULT_KITCHEN_STATIONS).map(station => station.id)].map(id => `<option value="${esc(id)}" ${(product?.station || '') === id ? 'selected' : ''}>${id ? esc((current.settings?.kitchenStations || DEFAULT_KITCHEN_STATIONS).find(station => station.id === id)?.name || id) : 'تلقائي حسب التصنيف'}</option>`).join('')}
                     </select></label>
                     <label class="field"><span class="field-label">التوفر</span><select name="active">
                         <option value="true" ${product?.active !== false ? 'selected' : ''}>متاح للبيع</option>
