@@ -45,6 +45,29 @@ import { recipeCostView, normalizeRecipeInput } from './domain/recipes.mjs';
 import { journalList, trialBalance, validateJournalInput } from './domain/accounting.mjs';
 import { vatSummary, fiscalPeriods, periodOverlap, validatePeriod } from './domain/vat.mjs';
 import {
+    financialAccountById, financialAccountStatement, assertGlAccountActive, assertPaymentMethodActive,
+    financialAccountsOverview, financeSummary, createFinancialAccount, updateFinancialAccount,
+    toggleFinancialAccount, createTransfer, approveTransfer, cancelTransfer, recordWalletFee,
+    transferReport, FIN_ACCOUNT_KINDS
+} from '../js/ops/domain/financial-accounts.js';
+import {
+    buildReconciliation, saveReconciliation, reconciliationById, manualMatch, unmatch,
+    recordVariance, closeReconciliation, reconciliationReport, unmatchedReport, parseStatementCsv
+} from '../js/ops/domain/reconciliation.js';
+import {
+    ensureFinancialPeriods, financialPeriodsOf, financialPeriodFor, closeFinancialPeriod,
+    reopenFinancialPeriod, periodPreflight, assertFinancialPeriodOpen
+} from '../js/ops/domain/periods.js';
+import {
+    saveCostCenter, toggleCostCenter, costCenterTree, costCenterReport,
+    saveAllocation, allocationsOf, ALLOCATION_METHODS, costCentersOf
+} from '../js/ops/domain/cost-centers.js';
+import {
+    unifiedFinanceReport, cashFlowReport, commissionsReport,
+    branchComparison, liquidityReport, reportCsv, defaultReportRange
+} from '../js/ops/domain/finance-reports.js';
+
+import {
     createCategory, updateCategory, deleteCategory,
     createProduct, updateProduct, deleteProduct,
     listCategories, listProducts
@@ -752,6 +775,20 @@ export function createLocalService({
         json(res, 403, { ok: false, error: code, message, ...details });
     }
 
+    function requireOpenFinancialPeriod(res, current, date = new Date()) {
+        try {
+            assertFinancialPeriodOpen(current, new Date(`${String(date).slice(0, 10)}T12:00:00`));
+            return true;
+        } catch (error) {
+            json(res, 409, {
+                ok: false, error: error.code || 'FINANCIAL_PERIOD_CLOSED',
+                message: error.message || 'الفترة المالية مقفلة — لا يمكن الترحيل فيها',
+                period: error.period || null
+            });
+            return false;
+        }
+    }
+
     function requirePermission(res, user, permission) {
         const list = user.permissions || [];
         if (list.includes('*') || list.includes(permission)) return true;
@@ -934,6 +971,50 @@ export function createLocalService({
         db.setConfig(config);
         const state = entitlements();
         json(res, 200, { ok: true, license: state.ent.license.state, features: state.ent.enabled.length });
+    }
+
+    /**
+     * تثبيت عملية مالية: idempotency + تفويض مخازن + diffState + applyCommit.
+     * يعيد true إذا أرسل الرد، حتى يعود المسار مباشرة.
+     */
+    function commitFinance(res, { current, next, action, token, user, body = {}, result = {}, detail = '' }) {
+        const ops = diffState(current, next);
+        if (!ops.length) {
+            json(res, 200, { ok: true, duplicate: true, ...result });
+            return true;
+        }
+        // القيود هنا نظامية ناتجة عن العملية المالية وليست كتابة يدوية؛
+        // نتحقق من صلاحية المخزن المالي/الفترة نفسها، لا من accounting.journal.
+        const gateOps = ops.filter(op => !['journals', 'auditLog'].includes(String(op.store))
+            && !(op.store === 'financialAccounts' && op.payload?.system === true));
+        if (gateOps.length && !authorizeOps(res, user, gateOps)) return true;
+        const fingerprint = sha256(stableStringify({ ...body, idempotencyKey: undefined }));
+        const key = `finance:${action}:${token}:${fingerprint.slice(0, 16)}`;
+        const prior = db.raw.prepare('SELECT key, result FROM ops_log WHERE key LIKE ? LIMIT 1').get(`finance:${action}:${token}:%`);
+        if (prior) {
+            if (prior.key !== key) {
+                json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح العملية استُخدم لطلب مالي مختلف' });
+                return true;
+            }
+            let stored = null;
+            try { stored = JSON.parse(prior.result || 'null'); } catch { stored = null; }
+            json(res, 200, { ok: true, duplicate: true, result: stored });
+            return true;
+        }
+        let committed;
+        try {
+            committed = db.applyCommit({ idempotencyKey: key, actor: user.email, ops, atomic: true });
+        } catch (error) {
+            json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت العملية المالية' });
+            return true;
+        }
+        if (committed.conflicts?.length) {
+            json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّرت البيانات المالية أثناء العملية', conflicts: committed.conflicts });
+            return true;
+        }
+        db.audit({ actor: user.email, action: `finance.${action}.v1`, detail: detail || action });
+        json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), ...result });
+        return true;
     }
 
     const requestHandler = async (req, res) => {
@@ -2006,6 +2087,13 @@ export function createLocalService({
                 }
                 const fingerprint = saleRequestFingerprint(draftInput);
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                if (!requireOpenFinancialPeriod(res, current, draftInput.date || new Date())) return;
+                try {
+                    for (const payment of draftInput.payments || []) assertPaymentMethodActive(current, payment.method);
+                } catch (error) {
+                    json(res, 409, { ok: false, error: 'FINANCIAL_ACCOUNT_DISABLED', message: error.message });
+                    return;
+                }
                 const existing = (current.sales || []).find(sale => sale.saleToken === token);
                 if (existing) {
                     if (!existing.saleFingerprint || existing.saleFingerprint !== fingerprint) {
@@ -2163,6 +2251,9 @@ export function createLocalService({
                     json(res, 404, { ok: false, error: 'SALE_NOT_FOUND', message: 'الفاتورة غير موجودة' });
                     return;
                 }
+                if (!requireOpenFinancialPeriod(res, current, body.date || new Date())) return;
+                try { assertPaymentMethodActive(current, refundAccount || 'cash'); }
+                catch (error) { json(res, 409, { ok: false, error: 'FINANCIAL_ACCOUNT_DISABLED', message: error.message }); return; }
 
                 // مفتاح الاسترداد عالمي: لا يُعاد استخدامه لفاتورة أخرى ولا لطلب مختلف.
                 let tokenOwner = null;
@@ -2858,6 +2949,13 @@ export function createLocalService({
                     });
                     return;
                 }
+                try {
+                    assertFinancialPeriodOpen(current, new Date(`${normalized.date}T12:00:00`), 'الفترة المالية مقفلة — لا يمكن إضافة قيد في تاريخ مقفل');
+                    for (const line of normalized.lines) assertGlAccountActive(current, line.account);
+                } catch (error) {
+                    json(res, 409, { ok: false, error: error.code || 'FINANCIAL_PERIOD_CLOSED', message: error.message, period: error.period || null });
+                    return;
+                }
                 const supplierId = body.supplierId ? String(body.supplierId) : null;
                 const supplier = supplierId ? (current.suppliers || []).find(entry => entry.id === supplierId) : null;
                 if (supplierId && !supplier) {
@@ -2952,7 +3050,7 @@ export function createLocalService({
                     return;
                 }
                 if (url.pathname === '/api/v1/fiscal-periods') {
-                    json(res, 200, { ok: true, periods: fiscalPeriods(current) });
+                    json(res, 200, { ok: true, periods: fiscalPeriods(current), financePeriods: financialPeriodsOf(current) });
                     return;
                 }
                 json(res, 200, {
@@ -3094,6 +3192,435 @@ export function createLocalService({
                 }
                 db.audit({ actor: user.email, action: 'vat.reopen.v1', detail: periodId });
                 json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), period: reopened });
+                return;
+            }
+
+            // ---- مركز الحسابات المالية والتحويلات والمطابقة والفترات ومراكز التكلفة (Batch 03) ----
+            if (req.method === 'GET' && url.pathname === '/api/v1/finance/accounts') {
+                if (!requirePermission(res, user, 'finance.accounts.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                json(res, 200, { ok: true, kinds: FIN_ACCOUNT_KINDS, ...financialAccountsOverview(current) });
+                return;
+            }
+
+            if (req.method === 'GET' && url.pathname === '/api/v1/finance/summary') {
+                if (!requirePermission(res, user, 'finance.accounts.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                json(res, 200, {
+                    ok: true,
+                    ...financeSummary(current, {
+                        from: url.searchParams.get('from') || null,
+                        to: url.searchParams.get('to') || null,
+                        branchId: url.searchParams.get('branchId') || null
+                    })
+                });
+                return;
+            }
+
+            if (req.method === 'POST' && url.pathname === '/api/v1/finance/accounts') {
+                if (!requirePermission(res, user, 'finance.accounts.manage')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let created;
+                try {
+                    created = createFinancialAccount(current, { ...body, by: user.email });
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'FINANCE_ACCOUNT_REJECTED', message: error.message });
+                    return;
+                }
+                const journal = created.account.openingJournalId
+                    ? (created.state.journals || []).find(entry => entry.id === created.account.openingJournalId) || null
+                    : null;
+                commitFinance(res, {
+                    current, next: created.state, action: 'accounts.create', token, user, body,
+                    result: { account: created.account, journal },
+                    detail: `${created.account.code} • ${created.account.name}`
+                });
+                return;
+            }
+
+            const financeAccountPath = url.pathname.match(/^\/api\/v1\/finance\/accounts\/([A-Za-z0-9_-]+)(\/statement|\/toggle)?$/);
+            if (financeAccountPath) {
+                const accountId = financeAccountPath[1];
+                const suffix = financeAccountPath[2] || '';
+                if (req.method === 'GET' && !suffix) {
+                    if (!requirePermission(res, user, 'finance.accounts.view')) return;
+                    const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                    const account = financialAccountById(current, accountId);
+                    if (!account) { json(res, 404, { ok: false, error: 'ACCOUNT_NOT_FOUND', message: 'الحساب المالي غير موجود' }); return; }
+                    json(res, 200, { ok: true, account: { ...account, balance: financialAccountsOverview(current).accounts.find(item => item.id === account.id)?.balance || 0 } });
+                    return;
+                }
+                if (req.method === 'GET' && suffix === '/statement') {
+                    if (!requirePermission(res, user, 'finance.accounts.view')) return;
+                    const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                    const account = financialAccountById(current, accountId);
+                    if (!account) { json(res, 404, { ok: false, error: 'ACCOUNT_NOT_FOUND', message: 'الحساب المالي غير موجود' }); return; }
+                    json(res, 200, {
+                        ok: true,
+                        ...financialAccountStatement(current, account, {
+                            from: url.searchParams.get('from') || null,
+                            to: url.searchParams.get('to') || null
+                        })
+                    });
+                    return;
+                }
+                if (req.method === 'PATCH' && !suffix) {
+                    if (!requirePermission(res, user, 'finance.accounts.manage')) return;
+                    const body = await readBody(req);
+                    const token = String(body.idempotencyKey || '').trim();
+                    if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                    const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                    let updated;
+                    try { updated = updateFinancialAccount(current, accountId, { ...body, by: user.email }); }
+                    catch (error) { json(res, 422, { ok: false, error: error.code || 'FINANCE_ACCOUNT_REJECTED', message: error.message }); return; }
+                    commitFinance(res, { current, next: updated.state, action: 'accounts.update', token, user, body, result: { account: updated.account } });
+                    return;
+                }
+                if (req.method === 'POST' && suffix === '/toggle') {
+                    if (!requirePermission(res, user, 'finance.accounts.manage')) return;
+                    const body = await readBody(req);
+                    const token = String(body.idempotencyKey || '').trim();
+                    if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                    const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                    let toggled;
+                    try { toggled = toggleFinancialAccount(current, accountId, { by: user.email, active: body.active }); }
+                    catch (error) { json(res, 422, { ok: false, error: error.code || 'FINANCE_ACCOUNT_REJECTED', message: error.message }); return; }
+                    commitFinance(res, { current, next: toggled.state, action: 'accounts.toggle', token, user, body, result: { account: toggled.account } });
+                    return;
+                }
+            }
+
+            if (req.method === 'GET' && url.pathname === '/api/v1/finance/transfers') {
+                if (!requirePermission(res, user, 'finance.accounts.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                json(res, 200, {
+                    ok: true,
+                    ...transferReport(current, {
+                        from: url.searchParams.get('from') || null,
+                        to: url.searchParams.get('to') || null,
+                        branchId: url.searchParams.get('branchId') || null
+                    })
+                });
+                return;
+            }
+
+            if (req.method === 'POST' && url.pathname === '/api/v1/finance/transfers') {
+                if (!requirePermission(res, user, 'finance.transfers.create')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let created;
+                try {
+                    created = createTransfer(current, {
+                        ...body, by: user.email, token,
+                        fingerprint: sha256(stableStringify({ ...body, idempotencyKey: undefined })).slice(0, 16)
+                    });
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'TRANSFER_REJECTED', message: error.message });
+                    return;
+                }
+                if (created.duplicate) { json(res, 200, { ok: true, duplicate: true, transfer: created.transfer }); return; }
+                commitFinance(res, {
+                    current, next: created.state, action: 'transfers.create', token, user, body,
+                    result: { transfer: created.transfer, journal: created.journal },
+                    detail: `${created.transfer.number} • ${created.transfer.amount}`
+                });
+                return;
+            }
+
+            const financeTransferPath = url.pathname.match(/^\/api\/v1\/finance\/transfers\/([A-Za-z0-9_-]+)\/(approve|cancel)$/);
+            if (req.method === 'POST' && financeTransferPath) {
+                if (!requirePermission(res, user, 'finance.transfers.approve')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let changed;
+                try {
+                    changed = financeTransferPath[2] === 'approve'
+                        ? approveTransfer(current, financeTransferPath[1], { by: user.email, token })
+                        : cancelTransfer(current, financeTransferPath[1], { by: user.email, reason: body.reason, status: body.status === 'failed' ? 'failed' : 'cancelled' });
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'TRANSFER_REJECTED', message: error.message });
+                    return;
+                }
+                if (changed.duplicate) { json(res, 200, { ok: true, duplicate: true, transfer: changed.transfer }); return; }
+                commitFinance(res, {
+                    current, next: changed.state, action: `transfers.${financeTransferPath[2]}`, token, user, body,
+                    result: { transfer: changed.transfer, journal: changed.journal },
+                    detail: changed.transfer.number
+                });
+                return;
+            }
+
+            const walletPath = url.pathname.match(/^\/api\/v1\/finance\/wallets\/([A-Za-z0-9_-]+)\/(fee|deposit|withdraw)$/);
+            if (req.method === 'POST' && walletPath) {
+                const action = walletPath[2];
+                if (!requirePermission(res, user, action === 'fee' ? 'finance.transfers.approve' : 'finance.transfers.create')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const walletId = walletPath[1];
+                let changed;
+                try {
+                    if (action === 'fee') {
+                        changed = recordWalletFee(current, walletId, { amount: body.amount, date: body.date, notes: body.notes, by: user.email, token });
+                    } else {
+                        const wallet = financialAccountById(current, walletId);
+                        if (!wallet) throw new Error('المحفظة غير موجودة');
+                        const otherId = String(body.accountId || '');
+                        if (!otherId) throw new Error('اختر الحساب المقابل للعملية');
+                        const fromAccountId = action === 'deposit' ? otherId : walletId;
+                        const toAccountId = action === 'deposit' ? walletId : otherId;
+                        changed = createTransfer(current, {
+                            fromAccountId, toAccountId, amount: body.amount, fee: 0,
+                            date: body.date, reference: body.reference, reason: body.reason || (action === 'deposit' ? 'إيداع في المحفظة' : 'سحب من المحفظة'),
+                            notes: body.notes, status: 'posted', by: user.email, token, kind: 'wallet_transfer'
+                        });
+                    }
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'WALLET_REJECTED', message: error.message });
+                    return;
+                }
+                if (changed.duplicate) { json(res, 200, { ok: true, duplicate: true, transfer: changed.transfer }); return; }
+                commitFinance(res, {
+                    current, next: changed.state, action: `wallets.${action}`, token, user, body,
+                    result: { transfer: changed.transfer, journal: changed.journal },
+                    detail: `${action} • ${walletId}`
+                });
+                return;
+            }
+
+            if (req.method === 'GET' && (url.pathname === '/api/v1/finance/reconciliations' || url.pathname === '/api/v1/finance/unmatched')) {
+                if (!requirePermission(res, user, 'finance.reconciliation.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                if (url.pathname === '/api/v1/finance/unmatched') {
+                    json(res, 200, {
+                        ok: true,
+                        rows: unmatchedReport(current, {
+                            accountId: url.searchParams.get('accountId') || null,
+                            from: url.searchParams.get('from') || null,
+                            to: url.searchParams.get('to') || null
+                        })
+                    });
+                    return;
+                }
+                const rows = (current.reconciliations || []).map(record => reconciliationReport(current, record));
+                json(res, 200, { ok: true, rows, reconciliations: current.reconciliations || [] });
+                return;
+            }
+
+            if (req.method === 'POST' && (url.pathname === '/api/v1/finance/reconciliations/preview' || url.pathname === '/api/v1/finance/reconciliations')) {
+                if (!requirePermission(res, user, 'finance.reconciliation.manage')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                const preview = url.pathname.endsWith('/preview');
+                if (!preview && !/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let built;
+                try {
+                    built = buildReconciliation(current, {
+                        accountId: body.accountId, from: body.from, to: body.to,
+                        rows: body.rows || [], csv: body.csv || null,
+                        openingBalance: body.openingBalance, notes: body.notes, by: user.email
+                    });
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'RECONCILIATION_REJECTED', message: error.message });
+                    return;
+                }
+                if (preview) {
+                    json(res, 200, { ok: true, preview: true, ...built });
+                    return;
+                }
+                const next = saveReconciliation(current, built.reconciliation, { by: user.email });
+                commitFinance(res, {
+                    current, next, action: 'reconciliation.create', token, user, body,
+                    result: { reconciliation: built.reconciliation, autoMatched: built.autoMatched },
+                    detail: `${built.reconciliation.accountName} • ${built.reconciliation.from}→${built.reconciliation.to}`
+                });
+                return;
+            }
+
+            const reconPath = url.pathname.match(/^\/api\/v1\/finance\/reconciliations\/([A-Za-z0-9_-]+)$/);
+            if (req.method === 'GET' && reconPath) {
+                if (!requirePermission(res, user, 'finance.reconciliation.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const record = reconciliationById(current, reconPath[1]);
+                if (!record) { json(res, 404, { ok: false, error: 'RECONCILIATION_NOT_FOUND', message: 'سجل المطابقة غير موجود' }); return; }
+                json(res, 200, { ok: true, reconciliation: record, report: reconciliationReport(current, record) });
+                return;
+            }
+
+            const reconActionPath = url.pathname.match(/^\/api\/v1\/finance\/reconciliations\/([A-Za-z0-9_-]+)\/(match|unmatch|variance|close)$/);
+            if (req.method === 'POST' && reconActionPath) {
+                const action = reconActionPath[2];
+                const permission = action === 'close' ? 'finance.reconciliation.close' : 'finance.reconciliation.manage';
+                if (!requirePermission(res, user, permission)) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let next;
+                let result;
+                try {
+                    if (action === 'match') {
+                        next = manualMatch(current, reconActionPath[1], body.externalRowId, { internalIds: body.internalIds, by: user.email, reason: body.reason, partial: Boolean(body.partial) });
+                        result = { reconciliation: reconciliationById(next, reconActionPath[1]) };
+                    } else if (action === 'unmatch') {
+                        next = unmatch(current, reconActionPath[1], body.externalRowId, { by: user.email, reason: body.reason });
+                        result = { reconciliation: reconciliationById(next, reconActionPath[1]) };
+                    } else if (action === 'variance') {
+                        const changed = recordVariance(current, reconActionPath[1], {
+                            type: body.type, externalRowId: body.externalRowId, internalId: body.internalId,
+                            amount: body.amount, note: body.note, by: user.email, action: body.action,
+                            contraAccount: body.contraAccount, date: body.date, createJournalEntry: Boolean(body.createJournalEntry)
+                        });
+                        next = changed.state;
+                        result = { variance: changed.variance, reconciliation: changed.reconciliation };
+                    } else {
+                        next = closeReconciliation(current, reconActionPath[1], { by: user.email, notes: body.notes });
+                        result = { reconciliation: reconciliationById(next, reconActionPath[1]), report: reconciliationReport(next, reconciliationById(next, reconActionPath[1])) };
+                    }
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'RECONCILIATION_REJECTED', message: error.message });
+                    return;
+                }
+                commitFinance(res, { current, next, action: `reconciliation.${action}`, token, user, body, result, detail: reconActionPath[1] });
+                return;
+            }
+
+            if (req.method === 'GET' && url.pathname === '/api/v1/finance/periods') {
+                if (!requirePermission(res, user, 'finance.periods.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const periods = financialPeriodsOf(current).map(period => ({ ...period, preflight: periodPreflight(current, period) }));
+                json(res, 200, { ok: true, periods, current: financialPeriodFor(current, new Date()) });
+                return;
+            }
+
+            if (req.method === 'POST' && url.pathname === '/api/v1/finance/periods/ensure') {
+                if (!requirePermission(res, user, 'finance.periods.close')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const year = Number(body.year) || new Date().getFullYear();
+                const next = { ...current, financialPeriods: ensureFinancialPeriods(current, year) };
+                commitFinance(res, { current, next, action: 'periods.ensure', token, user, body, result: { periods: financialPeriodsOf(next) }, detail: String(year) });
+                return;
+            }
+
+            const periodPath = url.pathname.match(/^\/api\/v1\/finance\/periods\/([A-Za-z0-9_-]+)\/(close|reopen)$/);
+            if (req.method === 'POST' && periodPath) {
+                if (!requirePermission(res, user, periodPath[2] === 'close' ? 'finance.periods.close' : 'finance.periods.reopen')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let next;
+                try {
+                    next = periodPath[2] === 'close'
+                        ? closeFinancialPeriod(current, periodPath[1], { by: user.email, reason: body.reason, exceptionReason: body.exceptionReason, exceptionApprovedBy: body.exceptionApprovedBy || user.email })
+                        : reopenFinancialPeriod(current, periodPath[1], { by: user.email, reason: body.reason });
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'PERIOD_REJECTED', message: error.message, issues: error.issues });
+                    return;
+                }
+                const period = financialPeriodsOf(next).find(entry => entry.id === periodPath[1]);
+                commitFinance(res, { current, next, action: `periods.${periodPath[2]}`, token, user, body, result: { period }, detail: periodPath[1] });
+                return;
+            }
+
+            if (req.method === 'GET' && (url.pathname === '/api/v1/finance/cost-centers' || url.pathname === '/api/v1/finance/cost-centers/report' || url.pathname === '/api/v1/finance/cost-allocations')) {
+                if (!requirePermission(res, user, 'finance.cost-centers.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                if (url.pathname === '/api/v1/finance/cost-centers/report') {
+                    json(res, 200, {
+                        ok: true,
+                        ...costCenterReport(current, {
+                            from: url.searchParams.get('from') || null,
+                            to: url.searchParams.get('to') || null,
+                            branchId: url.searchParams.get('branchId') || null
+                        })
+                    });
+                    return;
+                }
+                if (url.pathname === '/api/v1/finance/cost-allocations') {
+                    json(res, 200, { ok: true, allocations: allocationsOf(current) });
+                    return;
+                }
+                json(res, 200, { ok: true, centers: costCentersOf(current), tree: costCenterTree(current), methods: ALLOCATION_METHODS });
+                return;
+            }
+
+            if (req.method === 'POST' && (url.pathname === '/api/v1/finance/cost-centers' || url.pathname === '/api/v1/finance/cost-allocations')) {
+                if (!requirePermission(res, user, 'finance.cost-centers.manage')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let next;
+                let result;
+                try {
+                    if (url.pathname === '/api/v1/finance/cost-centers') {
+                        next = saveCostCenter(current, { ...body, by: user.email });
+                        const center = costCentersOf(next).find(entry => entry.code === String(body.code || '').trim().toUpperCase());
+                        result = { center };
+                    } else {
+                        next = saveAllocation(current, { ...body, by: user.email });
+                        result = { allocation: allocationsOf(next).slice(-1)[0] };
+                    }
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'COST_CENTER_REJECTED', message: error.message });
+                    return;
+                }
+                commitFinance(res, { current, next, action: url.pathname.endsWith('centers') ? 'cost-centers.save' : 'cost-allocations.save', token, user, body, result, detail: body.code || body.sourceCenterId || '' });
+                return;
+            }
+
+            const costTogglePath = url.pathname.match(/^\/api\/v1\/finance\/cost-centers\/([A-Za-z0-9_-]+)\/toggle$/);
+            if (req.method === 'POST' && costTogglePath) {
+                if (!requirePermission(res, user, 'finance.cost-centers.manage')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let next;
+                try { next = toggleCostCenter(current, costTogglePath[1]); }
+                catch (error) { json(res, 422, { ok: false, error: error.code || 'COST_CENTER_REJECTED', message: error.message }); return; }
+                commitFinance(res, { current, next, action: 'cost-centers.toggle', token, user, body, result: { center: costCentersOf(next).find(entry => entry.id === costTogglePath[1]) }, detail: costTogglePath[1] });
+                return;
+            }
+
+            if (req.method === 'GET' && (url.pathname === '/api/v1/finance/reports' || url.pathname === '/api/v1/finance/reports/cash-flow' || url.pathname === '/api/v1/finance/reports/commissions' || url.pathname === '/api/v1/finance/reports/branches' || url.pathname === '/api/v1/finance/reports/liquidity')) {
+                if (!requirePermission(res, user, 'finance.reports.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const range = defaultReportRange();
+                const options = {
+                    from: url.searchParams.get('from') || range.from,
+                    to: url.searchParams.get('to') || range.to,
+                    branchId: url.searchParams.get('branchId') || null,
+                    costCenterId: url.searchParams.get('costCenterId') || null,
+                    accountId: url.searchParams.get('accountId') || null
+                };
+                if (url.pathname.endsWith('/cash-flow')) { json(res, 200, { ok: true, ...cashFlowReport(current, options) }); return; }
+                if (url.pathname.endsWith('/commissions')) { json(res, 200, { ok: true, ...commissionsReport(current, options) }); return; }
+                if (url.pathname.endsWith('/branches')) { json(res, 200, { ok: true, ...branchComparison(current, options) }); return; }
+                if (url.pathname.endsWith('/liquidity')) { json(res, 200, { ok: true, ...liquidityReport(current) }); return; }
+                const report = unifiedFinanceReport(current, options);
+                if (url.searchParams.get('format') === 'csv') {
+                    res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="finance-report.csv"' });
+                    res.end(reportCsv(report));
+                    return;
+                }
+                json(res, 200, { ok: true, ...report });
                 return;
             }
 

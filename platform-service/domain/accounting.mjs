@@ -42,7 +42,7 @@ export function validateJournalInput(state, body = {}) {
         }
         debit += d;
         credit += c;
-        return { account, debit: d, credit: c, memo: String(line?.memo || '').slice(0, 200), branchId: line?.branchId || null };
+        return { account, debit: d, credit: c, memo: String(line?.memo || '').slice(0, 200), branchId: line?.branchId || null, costCenterId: line?.costCenterId ? String(line.costCenterId).slice(0, 80) : null };
     });
     if (debit !== credit) {
         throw Object.assign(new Error('القيد غير متوازن'), { status: 422, code: 'UNBALANCED_JOURNAL', debit, credit });

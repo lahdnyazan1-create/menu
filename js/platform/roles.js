@@ -43,6 +43,11 @@ export const TENANT_ROLES = {
             'inventory.waste', 'inventory.transfer', 'inventory.items.manage',
             'purchasing.view', 'purchasing.manage', 'recipes.view', 'recipes.manage',
             'accounting.view', 'accounting.journal', 'reports.view', 'reports.export',
+            'finance.accounts.view', 'finance.accounts.manage',
+            'finance.transfers.create', 'finance.transfers.approve',
+            'finance.reconciliation.view', 'finance.reconciliation.manage', 'finance.reconciliation.close',
+            'finance.periods.view', 'finance.periods.close', 'finance.periods.reopen',
+            'finance.cost-centers.view', 'finance.cost-centers.manage', 'finance.reports.view',
             'customers.view', 'customers.manage', 'loyalty.manage',
             'delivery.view', 'delivery.assign', 'delivery.status', 'driver.settle', 'driver.pay',
             'branches.view', 'branches.manage', 'staff.view', 'staff.manage',
@@ -57,7 +62,8 @@ export const TENANT_ROLES = {
         label: 'كاشير',
         permissions: [
             'pos.use', 'sales.view', 'sales.create', 'sales.discount',
-            'customers.view', 'delivery.status', 'staff.advances.view', 'staff.advances.pay'
+            'customers.view', 'delivery.status', 'staff.advances.view', 'staff.advances.pay',
+            'finance.accounts.view', 'finance.transfers.create'
         ]
     },
     accountant: {
@@ -66,6 +72,11 @@ export const TENANT_ROLES = {
             'sales.view', 'inventory.view', 'purchasing.view', 'recipes.view',
             'accounting.view', 'accounting.journal', 'accounting.vat',
             'reports.view', 'reports.export', 'driver.settle', 'driver.pay',
+            'finance.accounts.view', 'finance.accounts.manage',
+            'finance.transfers.create', 'finance.transfers.approve',
+            'finance.reconciliation.view', 'finance.reconciliation.manage', 'finance.reconciliation.close',
+            'finance.periods.view', 'finance.periods.close', 'finance.periods.reopen',
+            'finance.cost-centers.view', 'finance.cost-centers.manage', 'finance.reports.view',
             'staff.view', 'staff.advances.view', 'staff.advances.approve',
             'staff.advances.settle', 'staff.advances.report',
             'fees.view', 'fees.manage', 'fees.report', 'settings.view'
@@ -109,6 +120,19 @@ export const PERMISSIONS = {
     'accounting.view': 'عرض المحاسبة',
     'accounting.journal': 'قيود يدوية',
     'accounting.vat': 'إقفال الضريبة',
+    'finance.accounts.view': 'عرض الحسابات المالية',
+    'finance.accounts.manage': 'إدارة الحسابات المالية',
+    'finance.transfers.create': 'إنشاء تحويل مالي',
+    'finance.transfers.approve': 'اعتماد/إلغاء التحويلات المالية',
+    'finance.reconciliation.view': 'عرض المطابقة المالية',
+    'finance.reconciliation.manage': 'إدارة المطابقة والفروقات',
+    'finance.reconciliation.close': 'إقفال المطابقة',
+    'finance.periods.view': 'عرض الفترات المالية',
+    'finance.periods.close': 'إقفال الفترات المالية',
+    'finance.periods.reopen': 'إعادة فتح الفترات المالية',
+    'finance.cost-centers.view': 'عرض مراكز التكلفة',
+    'finance.cost-centers.manage': 'إدارة مراكز التكلفة',
+    'finance.reports.view': 'عرض التقارير المالية الموحدة',
     'reports.view': 'عرض التقارير',
     'reports.export': 'تصدير التقارير',
     'customers.view': 'عرض العملاء',

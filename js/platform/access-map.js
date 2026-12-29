@@ -39,7 +39,13 @@ export const STORE_ACCESS = {
     levels: { feature: 'inventory', permission: 'inventory.count' },
     coupons: { feature: 'loyalty', permission: 'loyalty.manage' },
     zones: { feature: 'delivery', permission: 'delivery.assign' },
-    domains: { feature: 'customDomain', permission: 'domains.manage' }
+    domains: { feature: 'customDomain', permission: 'domains.manage' },
+    financialAccounts: { feature: 'accounting', permission: 'finance.accounts.manage' },
+    financialTransfers: { feature: 'accounting', permission: 'finance.transfers.create' },
+    reconciliations: { feature: 'accounting', permission: 'finance.reconciliation.manage' },
+    financialPeriods: { feature: 'accounting', permission: 'finance.periods.close' },
+    costCenters: { feature: 'accounting', permission: 'finance.cost-centers.manage' },
+    costAllocations: { feature: 'accounting', permission: 'finance.cost-centers.manage' }
 };
 
 const DEFAULT_ACCESS = { feature: null, permission: 'settings.manage' };
