@@ -322,3 +322,9 @@ customers, coupons, drivers, deliveries, sessions, domains`، إضافة إلى
 tableSessionId, idempotencyKey, dedupeKey, printSeq, lastAppend, createdBy,
 updatedBy, cancelledAt, cancelReason, reopenedAt, guestCount` — كلها إضافية
 وبدون كسر التذاكر القديمة.
+
+## تقارير الدفعة 6
+
+لا ترحيل ولا تغيير في `SCHEMA_VERSION` (يبقى 4). التقارير تقرأ من:
+`sales`, `sessions`, `branches`, `products`, `recipes` عبر `buildOperationsReport`
+دون كتابة أي جدول. XLSX/CSV يُبنيان في الذاكرة من نتيجة التقرير.

@@ -1,10 +1,10 @@
 // ============================================================
 //  Lamsa Ops — Service Worker (مولَّد آلياً بواسطة tools/build-pwa.mjs)
 //  لا تُعدّل هذا الملف يدوياً: أي تعديل يُستبدل عند إعادة البناء.
-//  الإصدار: ace4fd48323f
+//  الإصدار: 863327904cf2
 // ============================================================
 
-const CACHE_VERSION = 'lamsa-ops-ace4fd48323f';
+const CACHE_VERSION = 'lamsa-ops-863327904cf2';
 const SHELL = [
     "/js/ops/connect/event-stream.js",
     "/js/ops/connect/local-transport.js",
@@ -14,6 +14,7 @@ const SHELL = [
     "/js/ops/core/id.js",
     "/js/ops/core/money.js",
     "/js/ops/core/version.js",
+    "/js/ops/core/xlsx.js",
     "/js/ops/domain/alerts.js",
     "/js/ops/domain/coa.js",
     "/js/ops/domain/cost-centers.js",
@@ -35,6 +36,7 @@ const SHELL = [
     "/js/ops/domain/printers.js",
     "/js/ops/domain/recipes.js",
     "/js/ops/domain/reconciliation.js",
+    "/js/ops/domain/reports.js",
     "/js/ops/domain/sales.js",
     "/js/ops/domain/subscription.js",
     "/js/ops/domain/tables.js",
@@ -58,6 +60,7 @@ const SHELL = [
     "/js/ops/ui/views/pos.js",
     "/js/ops/ui/views/printers.js",
     "/js/ops/ui/views/recipes.js",
+    "/js/ops/ui/views/reports.js",
     "/js/ops/ui/views/sales.js",
     "/js/ops/ui/views/settings.js",
     "/js/ops/ui/views/staff.js",

@@ -1,6 +1,6 @@
 // ============================================================
 //  دخان المتصفح — يشغّل قشرة /ops داخل DOM حقيقي (jsdom)
-//  يتحقق من: الإقلاع، التنقل بين 19 مساراً، إضافة أصناف للسلة،
+//  يتحقق من: الإقلاع، التنقل بين 20 مساراً، إضافة أصناف للسلة،
 //  فتح مودال الدفع، وتأكيد البيع.
 //  التشغيل:  npm run smoke   (يتطلب: npm i -D jsdom)
 // ============================================================
@@ -62,7 +62,7 @@ if (app.textContent.length > 1000) pass('إقلاع القشرة', `${app.textCo
 else fail('إقلاع القشرة', 'مخرجات فارغة');
 
 const routes = ['dashboard', 'pos', 'sales', 'tables', 'waiter', 'kitchen', 'inventory', 'recipes', 'accounting', 'finance',
-    'drivers', 'loyalty', 'branches', 'ai', 'settings', 'menu', 'staff', 'fees', 'printers'];
+    'drivers', 'loyalty', 'branches', 'ai', 'settings', 'menu', 'staff', 'fees', 'printers', 'reports'];
 for (const route of routes) {
     nav(route);
     await wait(120);
