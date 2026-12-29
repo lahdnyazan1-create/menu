@@ -148,7 +148,7 @@ export default {
                 <button class="quick-action" data-act="quick-customer"><i class="fa-solid fa-user-plus"></i><b>عميل جديد</b><small>ملف ولاء ورقم هاتف</small></button>
                 <button class="quick-action" data-act="quick-collect"><i class="fa-solid fa-hand-holding-dollar"></i><b>تحصيل دين عميل</b><small>${totalCustomerDues > 0 ? `${ctx.fmt(totalCustomerDues)} على ${num(customerDueSales.length)} فاتورة` : 'لا مبالغ آجلة'}</small></button>
                 <button class="quick-action" data-act="quick-report"><i class="fa-solid fa-chart-pie"></i><b>تقرير اليوم</b><small>مبيعات، مصاريف، صافي — قابل للطباعة</small></button>
-                <button class="quick-action" data-act="quick-advance"><i class="fa-solid fa-user-clock"></i><b>سلفة موظف</b><small>تُرحّل كمصروف على حساب الرواتب/السلف</small></button>
+                <button class="quick-action" data-act="quick-advance"><i class="fa-solid fa-user-clock"></i><b>سلفة موظف</b><small>ذمة على الموظف 1120 — ليست مصروفاً تشغيلياً</small></button>
                 <button class="quick-action" data-act="quick-po"><i class="fa-solid fa-file-invoice"></i><b>أمر شراء</b><small>فتح صفحة المشتريات</small></button>
                 <button class="quick-action" data-act="quick-stock"><i class="fa-solid fa-truck-ramp-box"></i><b>استلام مخزون</b><small>توريد أو استلام مباشر</small></button>
                 ${recentSales[0] ? `<button class="quick-action" data-act="quick-repeat"><i class="fa-solid fa-rotate-right"></i><b>تكرار آخر فاتورة</b><small>${esc(recentSales[0].number || '')} • ${ctx.fmt(recentSales[0].total || 0)}</small></button>` : ''}
@@ -279,15 +279,8 @@ export default {
             'quick-expense': () => openExpenseModal(ctx),
             'quick-supplier-pay': () => openExpenseModal(ctx, { kind: 'supplier', title: 'دفعة مورد' }),
             'quick-advance': () => {
-                const accounts = ctx.state.accounts || [];
-                const advance = accounts.find(a => /سلف|راتب|رواتب|موظف/.test(String(a.name || '')) && /^5/.test(String(a.code || '')))
-                    || accounts.find(a => String(a.code || '') === '5300')
-                    || accounts.find(a => a.type === 'expense');
-                openExpenseModal(ctx, {
-                    title: 'سلفة موظف',
-                    memo: 'سلفة موظف',
-                    expenseAccount: advance?.code || null
-                });
+                ctx.app.viewState.staff = { ...(ctx.app.viewState.staff || {}), tab: 'advances', openNewAdvance: true };
+                location.hash = '#/staff';
             },
             'quick-customer': () => openCustomerModal(ctx),
             'quick-credit-sale': () => openCreditSale(ctx),

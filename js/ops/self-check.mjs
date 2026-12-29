@@ -137,7 +137,7 @@ check('رسوم بوابات الدفع', () => {
 });
 
 const viewsDir = new URL('./ui/views/', import.meta.url);
-const viewNames = ['dashboard', 'menu', 'pos', 'sales', 'inventory', 'recipes', 'accounting', 'drivers', 'loyalty', 'branches', 'payments', 'ai', 'settings'];
+const viewNames = ['dashboard', 'menu', 'pos', 'sales', 'inventory', 'recipes', 'accounting', 'drivers', 'loyalty', 'branches', 'payments', 'ai', 'settings', 'staff', 'fees'];
 let rendered = 0;
 for (const name of viewNames) {
     try {
@@ -161,7 +161,8 @@ function makeCtx(s) {
         app: {
             branchId: 'all', user: { name: 'مالك', role: 'owner' },
             store: { getState: () => s }, toast() {}, openModal() {}, closeModal() {},
-            rerender() {}, printReceipt() {}, navigate() {}, setBranch() {}, setPeriod() {}
+            rerender() {}, printReceipt() {}, navigate() {}, setBranch() {}, setPeriod() {},
+            can: () => true, canWrite: () => true, writable: true
         },
         state: s,
         settings: { ...s.settings, currency: 'ILS' },

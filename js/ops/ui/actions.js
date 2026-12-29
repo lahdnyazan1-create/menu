@@ -13,6 +13,8 @@ import { GATEWAYS } from '../domain/payments.js';
 import { getPlan, checkLimit, PLAN_IDS, PLANS } from '../domain/subscription.js';
 import { newId, normalizeHostname, isValidHostname } from '../core/id.js';
 import { pct } from '../core/money.js';
+import { createEmployeeAdvance, updateEmployeeAdvance, approveEmployeeAdvance, payEmployeeAdvance, settleEmployeeAdvance, cancelEmployeeAdvance } from '../domain/employee-advances.js';
+import { normalizeFee } from '../domain/fees.js';
 
 export function createActions(app) {
     const get = () => app.store.getState();
@@ -1241,6 +1243,150 @@ export function createActions(app) {
             }, 'تم تحديث حالة العضو');
         },
 
+        // ---------------- سلف الموظفين ----------------
+        async createStaffAdvance(payload = {}) {
+            if (app.store.mode === 'service' && app.store.createStaffAdvance) {
+                try {
+                    const result = await app.store.createStaffAdvance(payload);
+                    ok('تم إنشاء السلفة كمسودة');
+                    app.rerender();
+                    return result?.advance || result;
+                } catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const result = createEmployeeAdvance(get(), { ...payload, by: app.user?.name || 'manager' });
+                set(result.state);
+                return result.advance;
+            }, 'تم إنشاء السلفة كمسودة');
+        },
+
+        async updateStaffAdvance(advanceId, payload = {}) {
+            if (app.store.mode === 'service' && app.store.updateStaffAdvance) {
+                try {
+                    const result = await app.store.updateStaffAdvance(advanceId, payload);
+                    ok('تم تعديل السلفة');
+                    app.rerender();
+                    return result?.advance || result;
+                } catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const result = updateEmployeeAdvance(get(), advanceId, { ...payload, by: app.user?.name || 'manager' });
+                set(result.state);
+                return result.advance;
+            }, 'تم تعديل السلفة');
+        },
+
+        async approveStaffAdvance(advanceId) {
+            if (app.store.mode === 'service' && app.store.approveStaffAdvance) {
+                try {
+                    const result = await app.store.approveStaffAdvance(advanceId);
+                    ok('تم اعتماد السلفة');
+                    app.rerender();
+                    return result?.advance || result;
+                } catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const result = approveEmployeeAdvance(get(), advanceId, { by: app.user?.name || 'manager' });
+                set(result.state);
+                return result.advance;
+            }, 'تم اعتماد السلفة');
+        },
+
+        async payStaffAdvance(advanceId, { paymentAccount = '1000', date = null } = {}) {
+            if (app.store.mode === 'service' && app.store.payStaffAdvance) {
+                try {
+                    const result = await app.store.payStaffAdvance(advanceId, { paymentAccount, date });
+                    ok('تم صرف السلفة وترحيل القيد');
+                    app.rerender();
+                    return result?.advance || result;
+                } catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const result = payEmployeeAdvance(get(), advanceId, {
+                    paymentAccount, date, by: app.user?.name || 'cashier'
+                });
+                set(result.state);
+                return result.advance;
+            }, 'تم صرف السلفة وترحيل القيد');
+        },
+
+        async settleStaffAdvance(advanceId, { amount, method = 'cash', date = null, notes = '' } = {}) {
+            if (app.store.mode === 'service' && app.store.settleStaffAdvance) {
+                try {
+                    const result = await app.store.settleStaffAdvance(advanceId, { amount, method, date, notes });
+                    ok(method === 'payroll' ? 'سُجلت التسوية كطلب معلّق بانتظار كشف الرواتب' : 'تم تسجيل التسوية وترحيل القيد');
+                    app.rerender();
+                    return result?.settlement || result;
+                } catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const result = settleEmployeeAdvance(get(), advanceId, {
+                    amount, method, date, notes,
+                    approvedBy: app.user?.name || 'manager',
+                    by: app.user?.name || 'cashier'
+                });
+                set(result.state);
+                return result.settlement;
+            }, method === 'payroll' ? 'سُجلت التسوية كطلب معلّق بانتظار كشف الرواتب' : 'تم تسجيل التسوية وترحيل القيد');
+        },
+
+        async cancelStaffAdvance(advanceId, reason = '') {
+            if (app.store.mode === 'service' && app.store.cancelStaffAdvance) {
+                try {
+                    const result = await app.store.cancelStaffAdvance(advanceId, { reason });
+                    ok('تم إلغاء السلفة');
+                    app.rerender();
+                    return result?.advance || result;
+                } catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const result = cancelEmployeeAdvance(get(), advanceId, { by: app.user?.name || 'manager', reason });
+                set(result.state);
+                return result.advance;
+            }, 'تم إلغاء السلفة');
+        },
+
+        // ---------------- الرسوم والتكاليف ----------------
+        saveFee(draft = {}) {
+            return perform(() => {
+                const state = get();
+                const existing = draft.id ? (state.fees || []).find(fee => fee.id === draft.id) : null;
+                const fee = normalizeFee(draft, existing);
+                if ((state.fees || []).some(item => item.code === fee.code && item.id !== fee.id)) {
+                    throw new Error('كود الرسم مستخدم مسبقاً');
+                }
+                if (!(state.accounts || []).some(account => account.code === fee.account)) {
+                    throw new Error('حساب الرسم غير موجود في دليل الحسابات');
+                }
+                if (fee.kind === 'cost' && !(state.accounts || []).some(account => account.code === fee.offsetAccount)) {
+                    throw new Error('الحساب المقابل للتكلفة غير موجود');
+                }
+                const now = new Date().toISOString();
+                const entry = { id: newId('log'), at: now, action: existing ? 'fees.update' : 'fees.create', entity: 'fee', entityId: fee.id, by: app.user?.name || 'manager', detail: `${fee.code} • ${fee.name}` };
+                set(current => ({
+                    ...current,
+                    fees: existing
+                        ? (current.fees || []).map(item => item.id === fee.id ? { ...fee, history: [...(item.history || []), entry], updatedAt: now } : item)
+                        : [{ ...fee, history: [entry], createdAt: now }, ...(current.fees || [])],
+                    auditLog: [entry, ...(current.auditLog || [])].slice(0, 800)
+                }));
+                return fee;
+            }, draft.id ? 'تم تحديث الرسم' : 'تمت إضافة الرسم');
+        },
+
+        toggleFee(feeId) {
+            return perform(() => {
+                const fee = (get().fees || []).find(item => item.id === feeId);
+                if (!fee) throw new Error('الرسم غير موجود');
+                const entry = { id: newId('log'), at: new Date().toISOString(), action: 'fees.toggle', entity: 'fee', entityId: fee.id, by: app.user?.name || 'manager', detail: `${fee.code} • ${fee.active === false ? 'تفعيل' : 'إيقاف'}` };
+                set(state => ({
+                    ...state,
+                    fees: (state.fees || []).map(item => item.id === feeId ? { ...item, active: item.active === false, updatedAt: entry.at, history: [...(item.history || []), entry] } : item),
+                    auditLog: [entry, ...(state.auditLog || [])].slice(0, 800)
+                }));
+            }, 'تم تحديث حالة الرسم');
+        },
+
         // ---------------- الذكاء الاصطناعي ----------------
         runInsights() {
             return buildInsights(get());
@@ -1443,6 +1589,14 @@ const ACTION_PERMISSIONS = {
     changePlan: 'settings.manage',
     saveMember: 'staff.manage',
     toggleMember: 'staff.manage',
+    createStaffAdvance: 'staff.advances.create',
+    updateStaffAdvance: 'staff.advances.create',
+    approveStaffAdvance: 'staff.advances.approve',
+    payStaffAdvance: 'staff.advances.pay',
+    settleStaffAdvance: 'staff.advances.settle',
+    cancelStaffAdvance: 'staff.advances.cancel',
+    saveFee: 'fees.manage',
+    toggleFee: 'fees.manage',
     importData: 'settings.manage',
     exportData: 'reports.export',
     createBackup: 'settings.manage',

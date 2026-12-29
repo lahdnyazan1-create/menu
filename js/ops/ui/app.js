@@ -21,6 +21,8 @@ import sales from './views/sales.js';
 import inventory from './views/inventory.js';
 import recipes from './views/recipes.js';
 import accounting from './views/accounting.js';
+import staff from './views/staff.js';
+import fees from './views/fees.js';
 import drivers from './views/drivers.js';
 import loyalty from './views/loyalty.js';
 import branches from './views/branches.js';
@@ -36,6 +38,8 @@ export const VIEWS = {
     inventory: { ...inventory, group: 'المخزون والتكلفة', icon: 'boxes-stacked' },
     recipes: { ...recipes, group: 'المخزون والتكلفة', icon: 'utensils' },
     accounting: { ...accounting, group: 'المال', icon: 'scale-balanced' },
+    staff: { ...staff, group: 'المال', icon: 'users-gear' },
+    fees: { ...fees, group: 'المال', icon: 'tags' },
     loyalty: { ...loyalty, group: 'النمو', icon: 'gift' },
     ai: { ...ai, group: 'النمو', icon: 'wand-magic-sparkles' },
     branches: { ...branches, group: 'الإدارة', icon: 'code-branch' },
@@ -57,6 +61,8 @@ const VIEW_FEATURE = {
     inventory: 'inventory',
     recipes: 'recipes',
     accounting: 'accounting',
+    staff: 'accounting',
+    fees: 'pos',
     loyalty: 'loyalty',
     ai: 'aiAssistant',
     branches: 'branches'

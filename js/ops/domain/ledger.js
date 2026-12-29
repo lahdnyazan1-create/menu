@@ -323,6 +323,24 @@ export function journalForSale(sale, { accounts, vatRate = 0 } = {}) {
     if (serviceRevenue > 0) {
         lines.push({ account: ACCOUNTS.SERVICE_REVENUE, debit: 0, credit: serviceRevenue, memo: 'خدمة' });
     }
+    // الرسوم الإضافية المحصلة — لقطة الفاتورة. الخدمة/التوصيل مُرحّلان أعلاه
+    // فلا نُرحّلهما مرة ثانية (builtin).
+    for (const fee of sale.fees || []) {
+        if (!fee || fee.builtin) continue;
+        const amount = Math.round(Number(fee.amount) || 0);
+        if (amount <= 0) continue;
+        const revenue = inclusive ? Math.max(0, amount - pct(amount, rate)) : amount;
+        if (revenue > 0) {
+            lines.push({ account: fee.account || ACCOUNTS.FEE_REVENUE, debit: 0, credit: revenue, memo: `رسم ${fee.name || fee.code}` });
+        }
+    }
+    // تكاليف يتحملها المطعم: مصروف مقابل التزام/حساب مقابل — لا تُضاف للفاتورة.
+    for (const fee of sale.costFees || []) {
+        const amount = Math.round(Number(fee.amount) || 0);
+        if (amount <= 0) continue;
+        lines.push({ account: fee.account || ACCOUNTS.MISC, debit: amount, credit: 0, memo: `تكلفة ${fee.name || fee.code}` });
+        lines.push({ account: fee.offsetAccount || ACCOUNTS.PAYABLE, debit: 0, credit: amount, memo: `التزام تكلفة ${fee.name || fee.code}` });
+    }
     if (tax > 0) {
         lines.push({ account: ACCOUNTS.VAT_OUTPUT, debit: 0, credit: tax, memo: `ضريبة ${vatRate}%` });
     }

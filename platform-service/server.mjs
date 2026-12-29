@@ -32,6 +32,10 @@ import {
     collectReceivable, recordCustomerAdvance, applyCustomerCredit,
     recordSupplierPrepayment, applySupplierPrepayment, shiftSummary
 } from '../js/ops/domain/operations.js';
+import {
+    createEmployeeAdvance, updateEmployeeAdvance, approveEmployeeAdvance, payEmployeeAdvance,
+    settleEmployeeAdvance, cancelEmployeeAdvance
+} from '../js/ops/domain/employee-advances.js';
 import { createRecipe } from '../js/ops/domain/recipes.js';
 import { createJournal, journalForVatSettlement } from '../js/ops/domain/ledger.js';
 import { sequenceRef } from '../js/ops/core/id.js';
@@ -423,11 +427,19 @@ export function stateForServerSale(docs, tenantId) {
     const purchaseSequences = (state.purchaseOrders || [])
         .map(order => Number(String(order.number || '').split('-').pop()))
         .filter(Number.isFinite);
+    const advanceMax = (state.employeeAdvances || [])
+        .map(advance => Number(String(advance.number || '').split('-').pop()))
+        .filter(Number.isFinite);
+    const settlementMax = (state.employeeAdvances || [])
+        .flatMap(advance => (advance.settlements || []).map(entry => Number(String(entry.number || '').split('-').pop())))
+        .filter(Number.isFinite);
     state.counters = {
         ...(state.counters || {}),
         sales: sequences.length ? Math.max(...sequences) : 0,
         journal: journalSequences.length ? Math.max(...journalSequences) : 0,
-        purchase: purchaseSequences.length ? Math.max(...purchaseSequences) : 0
+        purchase: purchaseSequences.length ? Math.max(...purchaseSequences) : 0,
+        advance: advanceMax.length ? Math.max(...advanceMax) : 0,
+        settlement: settlementMax.length ? Math.max(...settlementMax) : 0
     };
     return state;
 }
@@ -2575,6 +2587,112 @@ export function createLocalService({
                     json(res, error?.status || 400, { ok: false, error: error?.code || 'CREDIT_REJECTED', message: error?.message || 'تعذر تنفيذ العملية' });
                     return;
                 }
+            }
+
+            // ---- سلف الموظفين: إنشاء/اعتماد/صرف/تسوية/إلغاء ----
+            const staffAdvancePath = url.pathname.match(/^\/api\/v1\/staff\/advances(?:\/([A-Za-z0-9:_\-.]{1,120})\/(edit|approve|pay|settle|cancel))?$/);
+            if (staffAdvancePath && req.method === 'POST') {
+                const advanceId = staffAdvancePath[1] || null;
+                const action = staffAdvancePath[2] || 'create';
+                const permission = {
+                    create: 'staff.advances.create', edit: 'staff.advances.create', approve: 'staff.advances.approve',
+                    pay: 'staff.advances.pay', settle: 'staff.advances.settle', cancel: 'staff.advances.cancel'
+                }[action];
+                if (!requirePermission(res, user, permission)) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const fingerprint = sha256(stableStringify({
+                    action, advanceId, employeeId: body.employeeId || null,
+                    amount: body.amount ?? null, method: body.method || null,
+                    paymentAccount: body.paymentAccount || null, date: body.date || null
+                })).slice(0, 16);
+                let result;
+                try {
+                    if (action === 'create') {
+                        result = createEmployeeAdvance(current, {
+                            employeeId: String(body.employeeId || '').trim(),
+                            amount: Number(body.amount),
+                            date: body.date || null,
+                            dueDate: body.dueDate || null,
+                            reason: String(body.reason || '').slice(0, 240),
+                            notes: String(body.notes || '').slice(0, 500),
+                            branchId: body.branchId ? String(body.branchId).slice(0, 40) : null,
+                            by: user.email, token
+                        });
+                    } else if (action === 'edit') {
+                        result = updateEmployeeAdvance(current, advanceId, {
+                            amount: body.amount == null ? null : Number(body.amount),
+                            date: body.date || null,
+                            dueDate: body.dueDate === undefined ? undefined : (body.dueDate || null),
+                            reason: body.reason == null ? null : String(body.reason).slice(0, 240),
+                            notes: body.notes == null ? null : String(body.notes).slice(0, 500),
+                            branchId: body.branchId === undefined ? undefined : (body.branchId || null),
+                            by: user.email
+                        });
+                    } else if (action === 'approve') {
+                        result = approveEmployeeAdvance(current, advanceId, { by: user.email });
+                    } else if (action === 'pay') {
+                        result = payEmployeeAdvance(current, advanceId, {
+                            paymentAccount: String(body.paymentAccount || '1000'),
+                            date: body.date || null, by: user.email, token, fingerprint
+                        });
+                    } else if (action === 'settle') {
+                        result = settleEmployeeAdvance(current, advanceId, {
+                            amount: Number(body.amount), method: String(body.method || 'cash'),
+                            date: body.date || null, notes: String(body.notes || '').slice(0, 500),
+                            approvedBy: body.approvedBy ? String(body.approvedBy).slice(0, 120) : user.email,
+                            by: user.email, token, fingerprint
+                        });
+                    } else {
+                        result = cancelEmployeeAdvance(current, advanceId, {
+                            by: user.email, reason: String(body.reason || '').slice(0, 240)
+                        });
+                    }
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'ADVANCE_REJECTED', message: error?.message || 'تعذر تنفيذ العملية' });
+                    return;
+                }
+                const advance = result.advance;
+                if (result.duplicate) {
+                    const storedDoc = db.getDoc('employeeAdvances', advance.id);
+                    json(res, 200, {
+                        ok: true, duplicate: true,
+                        advance: storedDoc ? { id: storedDoc.id, ...(storedDoc.data || {}) } : advance,
+                        journal: result.journal || null, settlement: result.settlement || null
+                    });
+                    return;
+                }
+                const currentDoc = db.getDoc('employeeAdvances', advance.id);
+                const operations = diffState(current, result.state).map(op => (
+                    op.store === 'employeeAdvances' && op.id === advance.id
+                        ? { ...op, baseVersion: currentDoc?.version }
+                        : op
+                ));
+                const committed = db.applyCommit({
+                    idempotencyKey: `staff-advance:${action}:${advance.id}:${token}`,
+                    actor: user.email, ops: operations, atomic: true
+                });
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّر سجل السلفة أثناء الحفظ — أعد المحاولة', conflicts: committed.conflicts });
+                    return;
+                }
+                const stored = db.getDoc('employeeAdvances', advance.id);
+                const saved = stored ? { id: stored.id, ...(stored.data || {}) } : null;
+                if (!saved) {
+                    json(res, 500, { ok: false, error: 'COMMIT_NOT_VERIFIED', message: 'لم تُثبت السلفة — أعد المحاولة' });
+                    return;
+                }
+                db.audit({ actor: user.email, action: `staff.advance.${action}.v1`, detail: `${advance.number} • ${(Number(advance.amount) / 100).toFixed(2)}` });
+                json(res, 200, {
+                    ok: true, duplicate: Boolean(committed.duplicate), advance: saved,
+                    journal: result.journal || null, settlement: result.settlement || null, cursor: committed.cursor
+                });
+                return;
             }
 
             // ---- دفعات مقدمة للمورد وخصمها من المستحقات ----

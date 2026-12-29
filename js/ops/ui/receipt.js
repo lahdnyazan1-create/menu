@@ -40,6 +40,7 @@ export function receiptHtml(ctx, sale, _totals, payments, branch) {
         ${sale.discountTotal ? `<div class="r-line"><span>خصم</span><span>− ${ctx.fmt(sale.discountTotal)}</span></div>` : ''}
         ${sale.serviceCharge ? `<div class="r-line"><span>خدمة</span><span>${ctx.fmt(sale.serviceCharge)}</span></div>` : ''}
         ${sale.deliveryFee ? `<div class="r-line"><span>توصيل</span><span>${ctx.fmt(sale.deliveryFee)}</span></div>` : ''}
+        ${(sale.fees || []).filter(fee => !fee.builtin).map(fee => `<div class="r-line"><span>${esc(fee.name)}</span><span>${ctx.fmt(fee.amount)}</span></div>`).join('')}
         ${sale.tip ? `<div class="r-line"><span>بقشيش</span><span>${ctx.fmt(sale.tip)}</span></div>` : ''}
         ${showVat ? `<div class="r-line"><span>ضريبة (${sale.taxRate || 0}%)</span><span>${ctx.fmt(sale.taxTotal)}</span></div>` : ''}
         <div class="r-line r-total"><span>الإجمالي</span><span>${ctx.fmt(sale.total)}</span></div>

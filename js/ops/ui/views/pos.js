@@ -25,6 +25,8 @@ function defaultCart(state) {
         orderDiscountMinor: 0,
         tip: 0,
         table: '',
+        waivedFeeCodes: [],
+        selectedFeeCodes: [],
         note: '',
         notes: '',
         deliveryZone: state.zones?.[0]?.id || '',
@@ -88,6 +90,8 @@ export default {
             session
                 ? button({ label: 'إقفال الوردية', act: 'close-shift', tone: 'ghost', icon: 'clock' })
                 : button({ label: 'فتح وردية', act: 'open-shift', tone: 'primary', icon: 'lock-open' }),
+            button({ label: 'رسوم يدوية', act: 'manual-fees', tone: 'ghost', icon: 'plus' }),
+            button({ label: 'إعفاء رسوم', act: 'waive-fees', tone: 'ghost', icon: 'percent' }),
             button({ label: 'مسح السلة', act: 'clear-cart', tone: 'ghost', icon: 'broom' })
         ].join('');
 
@@ -186,6 +190,54 @@ export default {
             repaintCart();
         }
 
+        function openManualFees() {
+            const cart = ensureCart(ctx);
+            const manual = (state().fees || []).filter(fee => fee.active !== false && fee.autoApply === false);
+            if (!manual.length) return ctx.app.toast('لا توجد رسوم يدوية معرّفة', 'info');
+            ctx.app.openModal({
+                title: 'إضافة رسوم يدوية',
+                size: 'narrow',
+                body: `<div class="stack">
+                    <div class="notice">هذه رسوم معرّفة كيدوية التطبيق — لا تُضاف إلا باختيار صريح.</div>
+                    ${manual.map(fee => `<label class="row" style="gap:8px"><input type="checkbox" name="manual" value="${fee.code}" ${(cart.selectedFeeCodes || []).includes(fee.code) ? 'checked' : ''}> <span>${esc(fee.name)}</span> <span class="cell-sub">${esc(fee.code)}</span></label>`).join('')}
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save">تطبيق</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        save: () => {
+                            cart.selectedFeeCodes = [...modalRoot.querySelectorAll('[name=manual]:checked')].map(input => input.value);
+                            ctx.app.closeModal();
+                            repaintCart();
+                        }
+                    });
+                }
+            });
+        }
+
+        function openWaiveFees() {
+            const cart = ensureCart(ctx);
+            const waivable = (state().fees || []).filter(fee => fee.active !== false && fee.waivable);
+            if (!waivable.length) return ctx.app.toast('لا توجد رسوم قابلة للإعفاء', 'info');
+            ctx.app.openModal({
+                title: 'إعفاء رسوم',
+                size: 'narrow',
+                body: `<div class="stack">
+                    <div class="notice">الإعفاء يُسجَّل على الفاتورة ولا يمكن إعفاء رسم غير قابل للإعفاء.</div>
+                    ${waivable.map(fee => `<label class="row" style="gap:8px"><input type="checkbox" name="waive" value="${fee.code}" ${(cart.waivedFeeCodes || []).includes(fee.code) ? 'checked' : ''}> <span>${esc(fee.name)}</span> <span class="cell-sub">${esc(fee.code)}</span></label>`).join('')}
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save">تطبيق</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        save: () => {
+                            cart.waivedFeeCodes = [...modalRoot.querySelectorAll('[name=waive]:checked')].map(input => input.value);
+                            ctx.app.closeModal();
+                            repaintCart();
+                        }
+                    });
+                }
+            });
+        }
+
         bindActs(root, {
             'add-product': el => addProduct(el.dataset.id),
             category: el => {
@@ -210,6 +262,8 @@ export default {
                 ensureCart(ctx).lines.splice(Number(el.dataset.idx), 1);
                 repaintCart();
             },
+            'manual-fees': () => openManualFees(),
+            'waive-fees': () => openWaiveFees(),
             'clear-cart': () => {
                 const cart = ensureCart(ctx);
                 if (!cart.lines.length) return;
@@ -369,6 +423,7 @@ function cartPanel(ctx, branchId, totals, warnings) {
             ${totals.discountTotal > 0 ? `<div class="sum-row discount"><span>الخصومات</span><span class="mono">− ${ctx.fmt(totals.discountTotal)}</span></div>` : ''}
             ${totals.serviceCharge > 0 ? `<div class="sum-row"><span>خدمة</span><span class="mono">${ctx.fmt(totals.serviceCharge)}</span></div>` : ''}
             ${totals.deliveryFee > 0 ? `<div class="sum-row"><span>توصيل</span><span class="mono">${ctx.fmt(totals.deliveryFee)}</span></div>` : ''}
+            ${(totals.fees || []).filter(fee => !fee.builtin).map(fee => `<div class="sum-row"><span>${esc(fee.name)}</span><span class="mono">${ctx.fmt(fee.amount)}</span></div>`).join('')}
             ${totals.tip > 0 ? `<div class="sum-row"><span>بقشيش</span><span class="mono">${ctx.fmt(totals.tip)}</span></div>` : ''}
             <div class="sum-row"><span>ضريبة ${ctx.settings.vatRate}% ${ctx.settings.taxMode === 'inclusive' ? '(مشمولة)' : ''}</span><span class="mono">${ctx.fmt(totals.taxTotal)}</span></div>
             <div class="sum-row total"><span>الإجمالي</span><span class="mono">${ctx.fmt(totals.total)}</span></div>

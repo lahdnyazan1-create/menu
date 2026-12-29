@@ -39,7 +39,8 @@ export const DEFAULT_COA = [
     account('1020', 'محافظ الدفع الإلكتروني', 'asset'),
     account('1030', 'نقدية السائقين (عهدة)', 'asset'),
     account('1100', 'ذمم العملاء', 'asset'),
-    account('1150', 'سلف ومقدمات', 'asset'),
+    account('1120', 'سلف وعُهد الموظفين', 'asset'),
+    account('1150', 'سلف ومقدمات الموردين', 'asset'),
     account('1200', 'المخزون', 'asset'),
     account('1250', 'مخزون قيد الطريق', 'asset'),
     account('1300', 'ضريبة القيمة المضافة — مشتريات', 'asset'),
@@ -66,6 +67,7 @@ export const DEFAULT_COA = [
     account('4010', 'إيراد التوصيل', 'revenue'),
     account('4020', 'إيراد خدمة الطاولات', 'revenue'),
     account('4030', 'إيراد القاعات والمناسبات', 'revenue'),
+    account('4040', 'رسوم خدمة وإضافات محصلة', 'revenue'),
     account('4900', 'خصومات ومردودات المبيعات', 'revenue', { normal: 'debit', contra: true }),
 
     // ---------------- المصروفات ----------------
@@ -92,6 +94,7 @@ export const ACCOUNTS = {
     DRIVER_CASH: '1030',
     RECEIVABLE: '1100',
     SUPPLIER_ADVANCES: '1150',
+    EMPLOYEE_ADVANCES: '1120',
     INVENTORY: '1200',
     VAT_INPUT: '1300',
     PAYABLE: '2000',
@@ -106,6 +109,7 @@ export const ACCOUNTS = {
     SALES: '4000',
     DELIVERY_REVENUE: '4010',
     SERVICE_REVENUE: '4020',
+    FEE_REVENUE: '4040',
     SALES_DISCOUNTS: '4900',
     COGS: '5000',
     WASTE: '5010',

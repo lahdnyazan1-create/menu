@@ -9,6 +9,7 @@
 // ============================================================
 
 import { validateImport, applyImportOps, buildExport } from '../domain/import-schema.js';
+import { mergeChartOfAccounts } from '../domain/coa.js';
 
 const STATE_STORES = {
     branches: 'branches',
@@ -20,6 +21,8 @@ const STATE_STORES = {
     stockMoves: 'stockMoves',
     suppliers: 'suppliers',
     purchaseOrders: 'purchaseOrders',
+    fees: 'fees',
+    employeeAdvances: 'employeeAdvances',
     recipes: 'recipes',
     accounts: 'accounts',
     journals: 'journals',
@@ -55,6 +58,8 @@ export function stateFromDocs(docs = []) {
         state[key].sort((a, b) => String(a.id).localeCompare(String(b.id)));
     }
     state.auditLog.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+    // إضافة الحسابات النظامية الجديدة للمستأجرين القدامى دون حذف حساباتهم المخصصة.
+    state.accounts = mergeChartOfAccounts(state.accounts);
     return state;
 }
 
@@ -687,6 +692,74 @@ export function createServiceStore({
                 ...(date ? { date } : {}), ...(memo ? { memo } : {})
             });
             await reloadState();
+            return result;
+        },
+
+        async createStaffAdvance({ employeeId, amount, date = null, dueDate = null, reason = '', notes = '', branchId = null, idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('سلف الموظفين تتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `staff-advance-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/staff/advances', {
+                idempotencyKey: token, employeeId, amount: Number(amount),
+                ...(date ? { date } : {}), ...(dueDate ? { dueDate } : {}),
+                ...(reason ? { reason } : {}), ...(notes ? { notes } : {}),
+                ...(branchId ? { branchId } : {})
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async updateStaffAdvance(advanceId, { amount = null, date = null, dueDate = undefined, reason = null, notes = null, branchId = undefined, idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('تعديل السلف يتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `staff-advance-edit-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/staff/advances/${encodeURIComponent(advanceId)}/edit`, {
+                idempotencyKey: token, amount, date, dueDate, reason, notes, branchId
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async approveStaffAdvance(advanceId, { idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('اعتماد السلف يتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `staff-advance-approve-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/staff/advances/${encodeURIComponent(advanceId)}/approve`, { idempotencyKey: token });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async payStaffAdvance(advanceId, { paymentAccount = '1000', date = null, idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('صرف السلف يتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `staff-advance-pay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/staff/advances/${encodeURIComponent(advanceId)}/pay`, {
+                idempotencyKey: token, paymentAccount, ...(date ? { date } : {})
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async settleStaffAdvance(advanceId, { amount, method = 'cash', date = null, notes = '', idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('تسوية السلف تتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `staff-advance-settle-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/staff/advances/${encodeURIComponent(advanceId)}/settle`, {
+                idempotencyKey: token, amount: Number(amount), method,
+                ...(date ? { date } : {}), ...(notes ? { notes } : {})
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async cancelStaffAdvance(advanceId, { reason = '', idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('إلغاء السلف يتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `staff-advance-cancel-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/staff/advances/${encodeURIComponent(advanceId)}/cancel`, {
+                idempotencyKey: token, ...(reason ? { reason } : {})
+            });
+            await reloadState({ full: true });
             return result;
         },
 

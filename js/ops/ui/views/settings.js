@@ -168,6 +168,7 @@ export default {
             'revoke-device': el => openRevokeDevice(ctx, el.dataset.id, el.dataset.name, () => loadDevices(ctx, root)),
             'rotate-device': () => openRotateDevice(ctx, () => loadDevices(ctx, root)),
             'copy-device-key': el => copyDeviceKey(el),
+            'goto-staff': () => { location.hash = '#/staff'; },
             'add-member': () => openMemberForm(ctx),
             'edit-member': el => openMemberForm(ctx, el.dataset.id),
             'toggle-member': el => ctx.actions.toggleMember(el.dataset.id),
@@ -427,7 +428,7 @@ function renderTab(ctx, { tab, state, sub, plan, isLocal = false }) {
 
     if (tab === 'staff') {
         return `<div class="toolbar"><span class="notice">${num(state.members.length)} عضو • الأدوار تتحكم بما يظهر في لوحة المدير</span>
-            <button class="btn sm primary" data-act="add-member" style="margin-inline-start:auto"><i class="fa-solid fa-user-plus"></i> عضو جديد</button></div>
+            <div class="row" style="margin-inline-start:auto;gap:6px"><button class="btn sm ghost" data-act="goto-staff"><i class="fa-solid fa-file-invoice-dollar"></i> الملفات المالية والسلف</button><button class="btn sm primary" data-act="add-member"><i class="fa-solid fa-user-plus"></i> عضو جديد</button></div></div>
             ${table({
                 columns: [
                     { label: 'العضو', render: m => `<div class="cell-main">${esc(m.name)}</div><span class="cell-sub">${esc(m.email || '')}</span>` },

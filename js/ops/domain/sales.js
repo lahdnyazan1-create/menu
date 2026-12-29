@@ -7,6 +7,7 @@
 import { pct, sum, allocate, roundTotal } from '../core/money.js';
 import { newId } from '../core/id.js';
 import { ACCOUNTS } from './coa.js';
+import { calculateFees } from './fees.js';
 
 export const CHANNELS = {
     dine_in: 'صالة',
@@ -93,10 +94,53 @@ export function priceCart(cart = {}, options = {}) {
     const deliveryFee = Math.max(0, Math.round(Number(cart.deliveryFee) || 0));
     const tip = Math.max(0, Math.round(Number(cart.tip) || 0));
 
+    // ---------- محرك الرسوم الموحّد ----------
+    // الخدمة والتوصيل القائمان يبقيان كما هما، لكن يُلقطان ضمن سجل الرسوم
+    // للتقارير؛ ولا يُرحّلان مرتين في القيد (builtin).
+    const feeDefinitions = (Array.isArray(options.fees) ? options.fees : []).filter(fee => {
+        if (!fee) return false;
+        // منع التحصيل المزدوج مع الخدمة/التوصيل المدمجين
+        if (fee.code === 'SERVICE' && serviceCharge > 0) return false;
+        if (fee.code === 'DELIVERY' && deliveryFee > 0) return false;
+        return true;
+    });
+    const feeResult = calculateFees(feeDefinitions, {
+        ...(options.feeContext || {}),
+        branchId: options.feeContext?.branchId ?? options.branchId ?? cart.branchId ?? null,
+        channel: options.feeContext?.channel ?? cart.channel ?? null,
+        at: options.feeContext?.at || new Date(),
+        netSubtotal,
+        subtotal,
+        itemCount: lines.length,
+        unitCount: sum(lines.map(l => Number(l.qty) || 0)),
+        waivedCodes: options.feeContext?.waivedCodes ?? cart.waivedFeeCodes ?? [],
+        selectedCodes: options.feeContext?.selectedCodes ?? cart.selectedFeeCodes ?? []
+    });
+    const builtinFees = [
+        serviceCharge > 0 ? {
+            id: 'fee_builtin_service', code: 'SERVICE', name: 'خدمة الطاولات', kind: 'collected',
+            method: 'percent', value: Number(cart.serviceChargePct) || 0, amount: serviceCharge,
+            taxable: Boolean(taxService), builtin: true, account: ACCOUNTS.SERVICE_REVENUE,
+            taxAmount: taxService ? pct(serviceCharge, taxRate) : 0
+        } : null,
+        deliveryFee > 0 ? {
+            id: 'fee_builtin_delivery', code: 'DELIVERY', name: 'توصيل', kind: 'collected',
+            method: 'fixed', value: deliveryFee, amount: deliveryFee,
+            taxable: Boolean(taxDelivery), builtin: true, account: ACCOUNTS.DELIVERY_REVENUE,
+            taxAmount: taxDelivery ? pct(deliveryFee, taxRate) : 0
+        } : null
+    ].filter(Boolean);
+    const extraCollected = feeResult.collected;
+    const extraFeeTotal = feeResult.total;
+    const extraFeeTax = pct(feeResult.taxableTotal, taxRate);
+    const collectedFees = [...builtinFees, ...extraCollected];
+    const collectedFeeTotal = collectedFees.reduce((total, fee) => total + fee.amount, 0);
+
     // ---------- الضريبة ----------
     let taxableBase = netSubtotal;
     if (taxService) taxableBase += serviceCharge;
     if (taxDelivery) taxableBase += deliveryFee;
+    taxableBase += feeResult.taxableTotal;
 
     let taxTotal = 0;
     let goodsRevenue = 0;
@@ -110,7 +154,10 @@ export function priceCart(cart = {}, options = {}) {
 
     // رسوم التوصيل تُحصّل دائماً — تدخل الوعاء الضريبي فقط عند تفعيل taxDelivery
     const untaxedDelivery = taxDelivery ? 0 : deliveryFee;
-    const beforeRounding = taxableBase + (taxMode === 'inclusive' ? 0 : taxTotal) + tip + untaxedDelivery;
+    // الرسوم الإضافية الخاضعة للضريبة دخلت taxableBase مع ضريبتها في taxTotal،
+    // فلا نضيفها مرة أخرى. غير الخاضعة فقط تُضاف مباشرة إلى الإجمالي.
+    const extraFeeCharge = Math.max(0, extraFeeTotal - feeResult.taxableTotal);
+    const beforeRounding = taxableBase + (taxMode === 'inclusive' ? 0 : taxTotal) + tip + untaxedDelivery + extraFeeCharge;
     const total = roundTotal(beforeRounding, roundTo);
     const roundingAdjustment = total - beforeRounding;
 
@@ -135,6 +182,13 @@ export function priceCart(cart = {}, options = {}) {
         serviceCharge,
         deliveryFee,
         tip,
+        fees: collectedFees.map(fee => ({ ...fee, taxAmount: fee.taxAmount != null ? fee.taxAmount : (fee.taxable ? pct(fee.amount, taxRate) : 0) })),
+        costFees: feeResult.costs,
+        waivedFees: feeResult.waived,
+        feeTotal: collectedFeeTotal,
+        extraFeeTotal,
+        extraFeeTax,
+        costFeeTotal: feeResult.costTotal,
         taxRate,
         taxMode,
         taxTotal,
@@ -220,6 +274,11 @@ export function buildSale({ totals, cart = {}, meta = {} }) {
         serviceCharge: totals.serviceCharge,
         deliveryFee: totals.deliveryFee,
         tip: totals.tip,
+        fees: (totals.fees || []).map(fee => ({ ...fee })),
+        costFees: (totals.costFees || []).map(fee => ({ ...fee })),
+        waivedFees: (totals.waivedFees || []).map(fee => ({ ...fee })),
+        feeTotal: totals.feeTotal || 0,
+        costFeeTotal: totals.costFeeTotal || 0,
         taxRate: totals.taxRate,
         taxMode: totals.taxMode,
         taxTotal: totals.taxTotal,

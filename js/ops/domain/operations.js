@@ -325,6 +325,8 @@ export function createEmptyState(tenant = {}) {
         suppliers: [],
         purchaseOrders: [],
         recipes: [],
+        fees: [],
+        employeeAdvances: [],
         accounts: mergeChartOfAccounts(DEFAULT_COA),
         journals: [],
         sales: [],
@@ -337,7 +339,7 @@ export function createEmptyState(tenant = {}) {
         sessions: [],
         domains: [],
         auditLog: [],
-        counters: { sales: 0, purchase: 0, journal: 0, delivery: 0 },
+        counters: { sales: 0, purchase: 0, journal: 0, delivery: 0, advance: 0, settlement: 0 },
         meta: { version: 1, createdAt: new Date().toISOString() }
     };
 }
@@ -358,6 +360,12 @@ function cloneState(state) {
         payments: [...(state.payments || [])],
         customers: (state.customers || []).map(c => ({ ...c })),
         suppliers: (state.suppliers || []).map(supplier => ({ ...supplier })),
+        fees: (state.fees || []).map(fee => ({ ...fee })),
+        employeeAdvances: (state.employeeAdvances || []).map(advance => ({
+            ...advance,
+            settlements: (advance.settlements || []).map(entry => ({ ...entry })),
+            history: (advance.history || []).map(entry => ({ ...entry }))
+        })),
         couponUses: { ...(state.couponUses || {}) },
         coupons: [...(state.coupons || [])],
         deliveries: [...(state.deliveries || [])],
@@ -487,7 +495,15 @@ export function priceDraft(state, draft, { branchId = null } = {}) {
         taxMode: settings.taxMode,
         roundTo: settings.roundTo,
         taxDelivery: false,
-        taxService: true
+        taxService: true,
+        fees: state.fees || [],
+        feeContext: {
+            branchId,
+            channel: draft.channel,
+            at: new Date(),
+            waivedCodes: draft.waivedFeeCodes || [],
+            selectedCodes: draft.selectedFeeCodes || []
+        }
     });
 
     return { totals, coupon, couponDiscount, loyaltyValue, redeemedPoints, warnings };

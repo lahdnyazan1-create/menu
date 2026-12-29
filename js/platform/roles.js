@@ -46,6 +46,9 @@ export const TENANT_ROLES = {
             'customers.view', 'customers.manage', 'loyalty.manage',
             'delivery.view', 'delivery.assign', 'delivery.status', 'driver.settle', 'driver.pay',
             'branches.view', 'branches.manage', 'staff.view', 'staff.manage',
+            'staff.advances.view', 'staff.advances.create', 'staff.advances.approve',
+            'staff.advances.pay', 'staff.advances.settle', 'staff.advances.cancel',
+            'staff.advances.report', 'fees.view', 'fees.manage', 'fees.report',
             'menu.manage', 'settings.view', 'settings.manage', 'domains.manage', 'audit.view',
             'devices.view', 'devices.manage', 'sync.view', 'sync.manage'
         ]
@@ -54,7 +57,7 @@ export const TENANT_ROLES = {
         label: 'كاشير',
         permissions: [
             'pos.use', 'sales.view', 'sales.create', 'sales.discount',
-            'customers.view', 'delivery.status'
+            'customers.view', 'delivery.status', 'staff.advances.view', 'staff.advances.pay'
         ]
     },
     accountant: {
@@ -63,7 +66,9 @@ export const TENANT_ROLES = {
             'sales.view', 'inventory.view', 'purchasing.view', 'recipes.view',
             'accounting.view', 'accounting.journal', 'accounting.vat',
             'reports.view', 'reports.export', 'driver.settle', 'driver.pay',
-            'settings.view'
+            'staff.view', 'staff.advances.view', 'staff.advances.approve',
+            'staff.advances.settle', 'staff.advances.report',
+            'fees.view', 'fees.manage', 'fees.report', 'settings.view'
         ]
     },
     storekeeper: {
@@ -118,6 +123,16 @@ export const PERMISSIONS = {
     'branches.manage': 'إدارة الفروع',
     'staff.view': 'عرض الفريق',
     'staff.manage': 'إدارة الفريق',
+    'staff.advances.view': 'عرض سلف الموظفين',
+    'staff.advances.create': 'إنشاء سلفة موظف',
+    'staff.advances.approve': 'اعتماد سلفة موظف',
+    'staff.advances.pay': 'صرف سلفة موظف',
+    'staff.advances.settle': 'تسوية/تحصيل سلفة موظف',
+    'staff.advances.cancel': 'إلغاء سلفة موظف',
+    'staff.advances.report': 'تقارير سلف الموظفين',
+    'fees.view': 'عرض الرسوم والتكاليف',
+    'fees.manage': 'إدارة الرسوم والتكاليف',
+    'fees.report': 'تقارير الرسوم والتكاليف',
     'roles.manage': 'إدارة الأدوار المخصصة',
     'menu.manage': 'إدارة القائمة والأصناف المعروضة',
     'settings.view': 'عرض الإعدادات',
