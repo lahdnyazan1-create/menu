@@ -370,3 +370,4 @@ Content-Type: application/json  # للطلبات المتغيرة
 - نفس المفتاح بجسم مختلف: `409 IDEMPOTENCY_CONFLICT`.
 - رفض قاعدة العمل: `422` مع `error` و`message` عربيين.
 - `session.settle` يتطلب `tables.operate` + `sales.create`، ويُنشئ فاتورة/قيداً/مخزوناً عبر نفس محرك البيع.
+- `/api/v1/sales` يرفض `TABLE_HAS_OPEN_SESSION` إذا أُرسل `tableId` لطاولة لها جلسة مفتوحة؛ التسوية من `session.settle` فقط.

@@ -110,10 +110,10 @@ signature = HMAC-SHA256(secret, message)
 
 ## 6. الحالة التشغيلية
 
-- `npm test`: **484 اختباراً / 475 ناجح / 0 فشل / 9 تخطٍ** (Java غير متاح) — بعد الدفعة 4.
+- `npm test`: **487 اختباراً / 478 ناجح / 0 فشل / 9 تخطٍ** (Java غير متاح) — بعد الدفعة 4.
 - `npm run check`: **15/15** (19 شاشة).
 - `npm run smoke`: **27/27**.
-- PWA: **81 أصلاً** — الإصدار `97ebd59f87a8` في `ops/sw.js` (يُعاد بناؤه بعد أي تعديل UI).
+- PWA: **81 أصلاً** — الإصدار `88f4eaa86876` في `ops/sw.js` (يُعاد بناؤه بعد أي تعديل UI).
 - Windows packaged smoke: نجح في CI (run `51638016961`، commit `efa5536`)؛ **مثبّت Inno لم يُشغّل فعلياً**.
 - `firestore.rules` emulator: نجح في CI (`emulator` — run `51644469208`، commit `8b2a734`)؛ لم يُشغّل محلياً لغياب Java.
 - طبقة SaaS: `platform-saas` 8/8 و`platform-console-saas` 1/1 (13 مساراً) — محلياً.
@@ -127,7 +127,7 @@ signature = HMAC-SHA256(secret, message)
 - API: `GET /api/v1/tables`, `GET /api/v1/kitchen`, `POST /api/v1/tables/actions` (idempotency إلزامي).
 - الصلاحيات: `tables.view/manage/operate`, `reservations.view/manage`, `kitchen.view/update`.
 - الأدوار الجديدة: `waiter`, `kitchen`.
-- الحدود المعلنة (KDS بلا realtime/طباعة، لا QR طاولة، لا حجز عام) في `docs/BATCH_04_TABLES_KITCHEN.md`.
+- الحدود المعلنة (KDS باستطلاع ١٠ث بلا SSE/طباعة، لا QR طاولة، لا حجز عام) في `docs/BATCH_04_TABLES_KITCHEN.md`.
 - المرجع الكامل: `docs/BATCH_04_TABLES_KITCHEN.md` و`docs/MASTER_PLATFORM_PROGRESS.md`.
 
 ## 7. الحواجز المتبقية قبل الإنتاج
@@ -171,8 +171,8 @@ signature = HMAC-SHA256(secret, message)
 
 كان الفرع عند هذه الجولة متقدماً عن `main` بثلاث دفعات (تنبيهات/إجراءات سريعة،
 تفاصيل الطلبات، سجل الولاء والطباعة والمشاركة). **اللقطة الحالية بعد الدفعة 4:**
-`npm test` **484 اختباراً / 475 ناجح / 0 فشل / 9 تخطٍ**، `npm run check` **15/15**،
-`npm run smoke` **27/27**، PWA `97ebd59f87a8`.
+`npm test` **487 اختباراً / 478 ناجح / 0 فشل / 9 تخطٍ**، `npm run check` **15/15**،
+`npm run smoke` **27/27**، PWA `88f4eaa86876`.
 
 المتبقي المعلن في `REMAINING_WORK.md`: تقارير متعددة الأبعاد، إدارة تكاليف إضافية
 عامة، محافظ إلكترونية كحسابات مستقلة، وحركات نقدية صريحة داخل الوردية.
@@ -215,6 +215,6 @@ signature = HMAC-SHA256(secret, message)
 - تسوية الطاولة = `commitSale` نفسها (فاتورة/قيد/مخزون/وردية)، مع فحص فترة مالية مفتوحة ووسيلة دفع نشطة.
 - API: `GET /api/v1/tables`, `GET /api/v1/kitchen`, `POST /api/v1/tables/actions` + idempotency.
 - صلاحيات: `tables.*`, `reservations.*`, `kitchen.*`؛ دورا `waiter` و`kitchen`.
-- البوابة: **484/475/0/9**، check 15/15، smoke 27/27، PWA 81 أصلاً `97ebd59f87a8`.
-- **حدود صريحة:** KDS بلا realtime/طباعة، الحجز يدوي، لا QR طاولة، والتقسيم للأصناف غير المرسلة فقط.
+- البوابة: **487/478/0/9**، check 15/15، smoke 27/27، PWA 81 أصلاً `88f4eaa86876`.
+- **حدود صريحة:** KDS باستطلاع ١٠ث بلا SSE/طباعة، الحجز يدوي، لا QR طاولة، والتقسيم للأصناف غير المرسلة فقط.
 - التفاصيل: `docs/BATCH_04_TABLES_KITCHEN.md` و`docs/MASTER_PLATFORM_PROGRESS.md`.

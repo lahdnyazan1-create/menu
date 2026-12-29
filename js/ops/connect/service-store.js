@@ -308,7 +308,8 @@ export function createServiceStore({
                 idempotencyKey,
                 ...(by ? { by } : {})
             });
-            await reloadState();
+            // التحديث يتم في طبقة الإجراءات بعد نجاح العملية حتى لا يفشل
+            // الطلب الناجح لمجرد تعذر إعادة تحميل الحالة بعده.
             return result?.duplicate && result?.result ? result.result : result;
         },
 

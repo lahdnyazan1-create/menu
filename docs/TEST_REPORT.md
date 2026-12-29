@@ -11,10 +11,10 @@
 
 | الأمر | النتيجة | ملاحظة |
 |---|---|---|
-| `npm test` | ✅ **475 ناجح / 0 فشل / 9 تخطٍ** (484) | التخطي = rules emulator بلا Java |
+| `npm test` | ✅ **478 ناجح / 0 فشل / 9 تخطٍ** (487) | التخطي = rules emulator بلا Java |
 | `npm run check` | ✅ **15/15** | محاسبة/مخزون/ضريبة/صالة/واجهات (19 شاشة) |
 | `npm run smoke` | ✅ **27/27** | 18 مساراً + بيع + سجل + صالة/نادل/KDS + لا أخطاء JS |
-| `npm run pwa:build` | ✅ 81 أصلاً · `97ebd59f87a8` | بعد تعديلات الدفعة 4 |
+| `npm run pwa:build` | ✅ 81 أصلاً · `88f4eaa86876` | بعد تعديلات الدفعة 4 |
 | `npm run test:rules` | ⚠️ 0 ناجح / 9 تخطٍ محلياً | Java غير مثبت محلياً |
 | PR `emulator` | ✅ pass (39s) | run `51644469208` على `8b2a734` |
 | `node --check` | ✅ | كل الملفات المعدلة/الجديدة |
@@ -42,7 +42,7 @@
 | `tests/windows-packaging.test.mjs` | 5 | AppId ثابت، عدم حذف بيانات، لا أسرار، SMOKE يكتب SQLite |
 | `tests/tenant-identity.test.mjs` | 6 | هوية التثبيت |
 | `tests/desktop-license.test.mjs` | 5 | ترخيص إلزامي للديسكتوب |
-| `tests/tables.test.mjs` | 15 | صالة/طاولات/جلسات/تذاكر/تسوية/حجوزات/نقل/دمج/تقسيم/صلاحيات |
+| `tests/tables.test.mjs` | 18 | صالة/طاولات/جلسات/تذاكر/تسوية/حجوزات/نقل/دمج/تقسيم/صلاحيات |
 | `tests/tables-api.test.mjs` | 3 | API حقيقي: idempotency، من الطاولة للفاتورة، صلاحيات النادل |
 
 ## 3. ما يغطيه `npm test`

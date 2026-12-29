@@ -11,9 +11,19 @@ const NEXT = {
     ready: { status: 'served', label: 'تم التقديم', icon: 'check' }
 };
 
+function ask(message) {
+    return typeof window !== 'undefined' && typeof window.confirm === 'function' ? window.confirm(message) : true;
+}
+
+function stationLabel(ctx, id) {
+    const stations = ctx.state.settings?.kitchenStations || DEFAULT_KITCHEN_STATIONS;
+    return stations.find(row => row.id === id)?.name || id || 'main';
+}
+
 function ticketCard(ctx, ticket) {
     const next = NEXT[ticket.status];
     const canUpdate = ctx.app.canWrite?.('kitchen.update') ?? true;
+    const cancellable = ['new', 'preparing', 'ready'].includes(ticket.status);
     return `<article class="kds-ticket ${ticket.status} ${ticket.late ? 'late' : ''}">
         <header>
             <div><b>${esc(ticket.number)}</b><span>${esc(ticket.tableNumber ? `طاولة ${ticket.tableNumber}` : ticket.tableName || '—')}</span></div>
@@ -26,8 +36,9 @@ function ticketCard(ctx, ticket) {
             </div>`).join('')}
         </div>
         <footer>
-            <span class="badge">${esc(ticket.station || 'main')}</span>
+            <span class="badge">${esc(stationLabel(ctx, ticket.station))}</span>
             ${ticket.waiter ? `<span class="small muted">${esc(ticket.waiter)}</span>` : ''}
+            ${cancellable && canUpdate ? button({ label: 'إلغاء', act: 'ticket-cancel', tone: 'ghost', size: 'sm', icon: 'ban', attrs: `data-id="${esc(ticket.id)}"` }) : ''}
             ${next ? button({ label: next.label, act: 'ticket-next', tone: ticket.status === 'ready' ? 'primary' : 'ghost', size: 'sm', icon: next.icon, disabled: !canUpdate, attrs: `data-id="${esc(ticket.id)}" data-status="${next.status}"` }) : ''}
         </footer>
     </article>`;
@@ -63,7 +74,7 @@ export default {
         ${panel({
             className: 'mt-16',
             title: 'لوحة المطبخ',
-            subtitle: 'التذكرة تنتقل جديد ← تحضير ← جاهز ← تقديم، ولا يمكن تجاوز الترتيب',
+            subtitle: 'التذكرة تنتقل جديد ← تحضير ← جاهز ← تقديم، ولا يمكن تجاوز الترتيب — تحديث تلقائي كل ١٠ ثوانٍ',
             actions: `<div style="min-width:190px">${selectField({ label: '', name: 'kdsStation', value: station, options: [{ value: 'all', label: 'كل المحطات' }, ...stations.map(row => ({ value: row.id, label: row.name }))] })}</div>`,
             body: `<div class="kds-board">
                 ${column(ctx, 'جديدة', 'new', board.byStatus.new, 'inbox')}
@@ -74,6 +85,15 @@ export default {
     },
 
     mount(ctx, root) {
+        // تحديث تلقائي دوري بدل SSE: شاشة المطبخ لا تعتمد على ضغط «تحديث».
+        if (typeof window !== 'undefined' && ctx.app.store?.reload) {
+            clearInterval(ctx.app._kdsTimer);
+            ctx.app._kdsTimer = setInterval(async () => {
+                if (ctx.app.route !== 'kitchen') { clearInterval(ctx.app._kdsTimer); ctx.app._kdsTimer = null; return; }
+                if (document.hidden) return;
+                try { await ctx.app.store.reload(); } catch (err) { console.error('[ops] KDS refresh failed', err); }
+            }, 10000);
+        }
         root.addEventListener('change', event => {
             const target = event.target.closest('[name=kdsStation]');
             if (!target) return;
@@ -85,6 +105,12 @@ export default {
             'goto-waiter': () => { location.hash = '#/waiter'; },
             'ticket-next': async el => {
                 await ctx.actions.tableAction('ticket.status', { id: el.dataset.id, status: el.dataset.status });
+            },
+            'ticket-cancel': async el => {
+                if (!ask('إلغاء تذكرة المطبخ؟')) return;
+                await ctx.actions.tableAction('ticket.status', {
+                    id: el.dataset.id, status: 'cancelled', reason: 'إلغاء من شاشة المطبخ'
+                });
             }
         });
     }

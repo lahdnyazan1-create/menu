@@ -108,6 +108,14 @@ test('service: من الطاولة إلى المطبخ إلى فاتورة حق�
         assert.equal(added.status, 200, JSON.stringify(added.body));
         assert.equal(added.body.session.lines[0].qty, 2);
 
+        const direct = await t.call('POST', '/api/v1/sales', {
+            idempotencyKey: token('pos-blocked'), branchId: 'main', tableId,
+            lines: [{ productId: product.body.product.id, qty: 1 }],
+            payments: [{ method: 'cash', amount: 2000 }]
+        });
+        assert.equal(direct.status, 400, JSON.stringify(direct.body));
+        assert.equal(direct.body.error, 'TABLE_HAS_OPEN_SESSION');
+
         const sent = await t.call('POST', '/api/v1/tables/actions', {
             action: 'session.send', idempotencyKey: token('send2'), sessionId
         });

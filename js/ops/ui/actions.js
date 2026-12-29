@@ -123,16 +123,23 @@ export function createActions(app) {
                 return null;
             }
             if (app.store.mode === 'service' && app.store.tableAction) {
+                let result;
                 try {
-                    const result = await app.store.tableAction(action, input, { by });
-                    if (app.store.reload) await app.store.reload();
-                    else app.rerender();
-                    return result;
+                    result = await app.store.tableAction(action, input, { by });
                 } catch (err) {
                     console.error('[ops] table action failed', err);
                     app.toast(err?.message || 'تعذر تنفيذ عملية الصالة على السيرفر', 'danger');
                     return null;
                 }
+                try {
+                    if (app.store.reload) await app.store.reload();
+                    else app.rerender();
+                } catch (err) {
+                    // العملية نجحت على السيرفر؛ فشل التحديث لا يجعلها فاشلة.
+                    console.error('[ops] table action reload failed', err);
+                    app.toast('تم تنفيذ العملية لكن تعذّر تحديث الشاشة', 'warn');
+                }
+                return result;
             }
             try {
                 const result = dispatchTableAction(get(), action, input, { by });

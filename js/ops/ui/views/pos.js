@@ -4,6 +4,7 @@
 import * as ops from '../../domain/operations.js';
 import { productPrice } from '../../domain/recipes.js';
 import { quoteDelivery } from '../../domain/delivery.js';
+import { tableStatusAt } from '../../domain/tables.js';
 import { badge, button, esc, num, emptyState, money } from '../components.js';
 import { bindActs } from '../dom.js';
 import { formatTime, formatDate } from '../../core/dates.js';
@@ -401,7 +402,8 @@ function cartPanel(ctx, branchId, totals, warnings) {
                 ${isDelivery
                     ? `<select name="deliveryZone">${(state.zones || []).map(z => `<option value="${z.id}" ${z.id === cart.deliveryZone ? 'selected' : ''}>${esc(z.name)}</option>`).join('')}</select>`
                     : (() => {
-                        const branchTables = (state.diningTables || []).filter(row => row.active !== false && row.branchId === branchId);
+                        const branchTables = (state.diningTables || []).filter(row => row.active !== false && row.branchId === branchId
+                            && tableStatusAt(state, row, { now: new Date() }) === 'available');
                         if (!branchTables.length) return `<input name="tableNo" value="${esc(cart.table || '')}" placeholder="طاولة 1">`;
                         return `<select name="tableId"><option value="">بدون طاولة</option>${branchTables.map(row => `<option value="${esc(row.id)}" ${row.id === cart.tableId ? 'selected' : ''}>${esc(row.number)} — ${esc(row.name)}</option>`).join('')}</select>`;
                     })()}

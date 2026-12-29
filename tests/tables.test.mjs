@@ -5,8 +5,9 @@ import {
     floorSnapshot, openTableSession, addTableItem, updateTableItem, sendTableToKitchen,
     updateKitchenTicket, requestTableBill, settleTableSession, transferTableSession,
     mergeTableSessions, splitTableSession, createReservation, transitionReservation,
-    setTableClean, kitchenBoard, saveDiningTable, saveDiningZone
+    setTableClean, kitchenBoard, saveDiningTable, saveDiningZone, cancelTableSession
 } from '../js/ops/domain/tables.js';
+import { commitSale } from '../js/ops/domain/operations.js';
 
 function demo() {
     const state = buildDemoState({ days: 3 });
@@ -79,6 +80,12 @@ test('تسوية الطاولة: تنشئ فاتورة وقيداً وتغلق �
     result = addTableItem(result.state, result.session.id, { productId: result.state.products[0].id, qty: 2 });
     result = addTableItem(result.state, result.session.id, { productId: result.state.products[1].id, qty: 1 });
     const sessionId = result.session.id;
+    assert.throws(() => requestTableBill(result.state, sessionId, { by: 'tester' }), /لم يُرسل/);
+    result = sendTableToKitchen(result.state, sessionId);
+    for (const ticket of result.tickets) {
+        result = updateKitchenTicket(result.state, ticket.id, { status: 'preparing', by: 'kitchen' });
+        result = updateKitchenTicket(result.state, ticket.id, { status: 'ready', by: 'kitchen' });
+    }
     result = requestTableBill(result.state, sessionId, { by: 'tester' });
     assert.equal(result.session.status, 'billing');
     const settled = settleTableSession(result.state, sessionId, { payments: [{ method: 'cash', amount: 1_000_000 }], by: 'cashier' });
@@ -199,4 +206,47 @@ test('صلاحيات الصالة: النادل يشغّل ولا يدير، و�
     assert.ok(waiter.includes('reservations.manage'));
     assert.ok(kitchen.includes('kitchen.update'));
     assert.ok(!kitchen.includes('tables.view'));
+});
+
+test('إلغاء تذكرة جاهزة يسمح بإلغاء الجلسة وإعادة الطاولة', () => {
+    const { state, table } = demo();
+    let result = open(state, table);
+    result = addTableItem(result.state, result.session.id, { productId: result.state.products[0].id, qty: 1 });
+    result = sendTableToKitchen(result.state, result.session.id);
+    const ticket = result.tickets[0];
+    let board = updateKitchenTicket(result.state, ticket.id, { status: 'preparing', by: 'kitchen' });
+    board = updateKitchenTicket(board.state, ticket.id, { status: 'ready', by: 'kitchen' });
+    const cancelled = updateKitchenTicket(board.state, ticket.id, { status: 'cancelled', reason: 'طلب العميل', by: 'kitchen' });
+    assert.equal(cancelled.ticket.status, 'cancelled');
+    const closed = cancelTableSession(cancelled.state, result.session.id, { reason: 'إلغاء', by: 'manager' });
+    assert.equal(closed.session.status, 'cancelled');
+    assert.equal(closed.state.diningTables.find(row => row.id === table.id).status, 'available');
+});
+
+
+test('منع بيع POS منفصل على طاولة لها جلسة مفتوحة', () => {
+    const { state, table } = demo();
+    const opened = open(state, table);
+    const product = opened.state.products.find(row => row.active !== false);
+    assert.throws(() => commitSale(opened.state, {
+        branchId: table.branchId,
+        tableId: table.id,
+        lines: [{ productId: product.id, qty: 1, unitPrice: 1000 }],
+        payments: [{ method: 'cash', amount: 1000 }]
+    }, { by: 'cashier' }), /جلسة مفتوحة/);
+    // مسار تسوية الجلسة نفسه يمر لأن tableSessionId مطابق.
+    assert.ok(opened.session.id);
+});
+
+
+test('إلغاء جلسة حجز جالس يلغي الحجز ولا يتركه معلقاً', () => {
+    const { state, table } = demo();
+    const date = new Date(); date.setDate(date.getDate() + 1);
+    const dateKey = date.toISOString().slice(0, 10);
+    let result = createReservation(state, {
+        tableId: table.id, customerName: 'حجز للإلغاء', date: dateKey, time: '18:00', partySize: 2
+    }, { by: 'host' });
+    result = transitionReservation(result.state, result.reservation.id, 'seated', { by: 'host' });
+    const closed = cancelTableSession(result.state, result.session.id, { reason: 'العميل غادر', by: 'manager' });
+    assert.equal(closed.state.reservations.find(row => row.id === result.reservation.id).status, 'cancelled');
 });

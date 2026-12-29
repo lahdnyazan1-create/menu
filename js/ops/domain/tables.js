@@ -154,6 +154,11 @@ function sessionOf(state, sessionId) {
     return session;
 }
 
+function assertAllLinesSent(session) {
+    const unsent = (session.lines || []).find(line => (Number(line.sentQty) || 0) < (Number(line.qty) || 0));
+    if (unsent) throw new Error(`الصنف «${unsent.name}» لم يُرسل للمطبخ بعد — أرسل الطلب أولاً`);
+}
+
 function openSessionFor(state, tableId) {
     return (state.tableSessions || []).find(session => session.tableId === tableId && ['open', 'billing'].includes(session.status)) || null;
 }
@@ -550,6 +555,7 @@ export function requestTableBill(state, sessionId, { by = 'waiter', now = new Da
     if (session.status === 'billing') return { state, session };
     if (session.status !== 'open') throw new Error('الجلسة ليست مفتوحة');
     if (!(session.lines || []).length) throw new Error('لا يمكن طلب فاتورة لطاولة بلا أصناف');
+    assertAllLinesSent(session);
     session.status = 'billing';
     session.billingAt = nowIso(now);
     session.updatedAt = nowIso(now);
@@ -582,6 +588,15 @@ export function transferTableSession(state, sessionId, { toTableId, by = 'waiter
     session.zoneId = target.zoneId;
     session.updatedAt = nowIso(now);
     session.history.push(historyEntry('session.transfer', by, `${from.number} → ${target.number}`, now));
+    if (session.reservationId) {
+        const reservation = (next.reservations || []).find(entry => entry.id === session.reservationId);
+        if (reservation) {
+            reservation.tableId = target.id;
+            reservation.tableNumber = target.number;
+            reservation.updatedAt = nowIso(now);
+            (reservation.history ||= []).push(historyEntry('reservation.transferred', by, `${from.number} → ${target.number}`, now));
+        }
+    }
     for (const ticket of next.kitchenTickets || []) {
         if (ticket.sessionId === session.id && !['served', 'cancelled'].includes(ticket.status)) {
             ticket.tableId = target.id;
@@ -613,6 +628,17 @@ export function mergeTableSessions(state, sourceSessionId, targetSessionId, { by
             ticket.tableName = target.tableName;
             ticket.updatedAt = nowIso(now);
             target.kitchenTicketIds.push(ticket.id);
+        }
+    }
+    if (source.reservationId && !target.reservationId) {
+        const reservation = (next.reservations || []).find(entry => entry.id === source.reservationId);
+        if (reservation) {
+            reservation.sessionId = target.id;
+            reservation.tableId = target.tableId;
+            reservation.tableNumber = target.tableNumber;
+            reservation.updatedAt = nowIso(now);
+            (reservation.history ||= []).push(historyEntry('reservation.merged', by, `→ ${target.number}`, now));
+            target.reservationId = reservation.id;
         }
     }
     source.status = 'merged';
@@ -676,6 +702,7 @@ export function settleTableSession(state, sessionId, { payments = [], by = 'cash
     if (session.status === 'settled') throw new Error('الجلسة مسوّاة مسبقاً');
     if (!['open', 'billing'].includes(session.status)) throw new Error('الجلسة غير قابلة للتسوية');
     if (!(session.lines || []).length) throw new Error('الطاولة بلا أصناف');
+    assertAllLinesSent(session);
     const activeTicket = (state.kitchenTickets || []).find(ticket => ticket.sessionId === session.id && ['new', 'preparing'].includes(ticket.status));
     if (activeTicket) throw new Error(`تذكرة ${activeTicket.number} لم تجهز بعد — ألغِ التذكرة أو انتظر تجهيزها`);
     const table = tableOf(state, session.tableId);
@@ -763,6 +790,15 @@ export function cancelTableSession(state, sessionId, { reason = '', by = 'manage
     session.closedAt = nowIso(now);
     session.updatedAt = nowIso(now);
     session.history.push(historyEntry('session.cancel', by, session.cancelReason, now));
+    if (session.reservationId) {
+        const reservation = (next.reservations || []).find(entry => entry.id === session.reservationId);
+        if (reservation && ['seated', 'confirmed', 'pending'].includes(reservation.status)) {
+            reservation.status = 'cancelled';
+            reservation.cancelReason = session.cancelReason || 'إلغاء الجلسة';
+            reservation.updatedAt = nowIso(now);
+            (reservation.history ||= []).push(historyEntry('reservation.cancelled', by, 'إلغاء جلسة الطاولة', now));
+        }
+    }
     setTableStatus(next, session.tableId, 'available');
     audit(next, { action: 'table.session.cancel', entity: 'tableSession', entityId: session.id, by, detail: session.cancelReason });
     return { state: next, session };

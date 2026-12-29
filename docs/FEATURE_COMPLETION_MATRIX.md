@@ -178,7 +178,7 @@
 | نقل/دمج/تقسيم | 3 | `transferTableSession`, `mergeTableSessions`, `splitTableSession` | التقسيم للأصناف غير المرسلة فقط |
 | تسوية طاولة → فاتورة/قيد/مخزون | 4 | `settleTableSession`, `tables-api` | تحتاج وردية مفتوحة سياسياً حسب الإعداد |
 | ربط الفاتورة بالطاولة/الوردية | 4 | `sale.tableId`, `tableSessionId`, `sessionId` | — |
-| KDS | 3 | `views/kitchen.js`, `/api/v1/kitchen` | لا SSE، لا شاشة/طابعة شبكية |
+| KDS | 3 | `views/kitchen.js`, `/api/v1/kitchen` | استطلاع ١٠ث، لا SSE، لا شاشة/طابعة شبكية |
 | محطة مطبخ لكل صنف | 3 | `station` في المنيو + fallback | لا إدارة محطات كاملة من الإعدادات |
 
 **مستوى 5 غير مطلوب الآن:** لا يمكن اعتبارها جاهزة تشغيلياً قبل جهاز/شاشة/طابعة حقيقية واختبار خدمة.

@@ -590,6 +590,13 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
         if (!table || table.branchId !== branchId || table.active === false) {
             throw new Error('الطاولة غير معروفة أو لا تتبع هذا الفرع');
         }
+        // لا نسمح ببيع POS منفصل على طاولة لها جلسة مفتوحة؛ التسوية تمر عبر
+        // tableSessionId من شاشة النادل حتى لا تتكرر الفاتورة أو يضيع الطلب.
+        const openSession = (next.tableSessions || []).find(session => session.tableId === table.id
+            && ['open', 'billing'].includes(session.status));
+        if (openSession && draft.tableSessionId !== openSession.id) {
+            throw new Error('الطاولة عليها جلسة مفتوحة — سوِّ الفاتورة من شاشة النادل');
+        }
     }
 
     const pricing = priceDraft(next, draft, { branchId });

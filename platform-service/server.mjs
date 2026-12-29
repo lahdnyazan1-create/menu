@@ -440,6 +440,9 @@ export function buildServerSaleDraft(state, body = {}, { allowCredit = false } =
             throw saleError('UNKNOWN_TABLE', 'الطاولة غير معروفة أو لا تتبع هذا الفرع');
         }
         if (!draft.table) draft.table = table.number;
+        const openSession = (state.tableSessions || []).find(session => session.tableId === table.id
+            && ['open', 'billing'].includes(session.status));
+        if (openSession) throw saleError('TABLE_HAS_OPEN_SESSION', 'الطاولة عليها جلسة مفتوحة — سوِّ الفاتورة من شاشة النادل');
     }
     if (draft.couponCode && !(state.coupons || []).some(c => c.code === draft.couponCode && c.active !== false)) {
         throw saleError('INVALID_COUPON', 'كوبون غير صالح');
