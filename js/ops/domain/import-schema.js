@@ -23,17 +23,19 @@ const MONEY_MAX = 100_000_000;
 export const MASTER_STORES = Object.freeze({
     branches: ['id', 'name', 'address', 'phone', 'active', 'code', 'manager', 'notes', 'order'],
     categories: ['id', 'name', 'order', 'active', 'color', 'icon', 'desc'],
-    products: ['id', 'name', 'cat', 'prices', 'hasSizes', 'extras', 'extraData', 'badge', 'desc', 'image', 'active', 'soldOut', 'sku', 'unit', 'order', 'hasRecipe', 'recipeUpdatedAt'],
+    products: ['id', 'name', 'cat', 'prices', 'hasSizes', 'extras', 'extraData', 'badge', 'desc', 'image', 'active', 'soldOut', 'sku', 'unit', 'order', 'hasRecipe', 'recipeUpdatedAt', 'station'],
     items: ['id', 'name', 'unit', 'unitCost', 'reorderPoint', 'parLevel', 'active', 'sku', 'notes'],
     recipes: ['productId', 'lines', 'packagingItemId', 'packagingQty', 'yieldQty', 'laborMinutes', 'laborRatePerHour', 'overheadPct', 'targetMarginPct', 'updatedAt'],
+    diningZones: ['id', 'branchId', 'name', 'color', 'order', 'active'],
+    diningTables: ['id', 'branchId', 'zoneId', 'number', 'name', 'capacity', 'shape', 'x', 'y', 'w', 'h', 'status', 'active'],
     suppliers: ['id', 'name', 'phone', 'email', 'address', 'contact', 'notes', 'active'],
     customers: ['id', 'name', 'phone', 'email', 'address', 'birthday', 'notes', 'tags', 'active'],
     coupons: ['id', 'code', 'type', 'value', 'active', 'maxUses', 'minOrder', 'expiresAt', 'stackable'],
     drivers: ['id', 'name', 'phone', 'active', 'maxConcurrent', 'status', 'notes']
 });
 
-const ID_STORES = ['branches', 'categories', 'products', 'items', 'suppliers', 'customers', 'coupons', 'drivers'];
-const LEGACY_IGNORED = ['sales', 'payments', 'refunds', 'journals', 'stockMoves', 'levels', 'purchaseOrders', 'deliveries', 'sessions', 'members', 'tenant', 'accounts', 'auditLog', 'counters', 'meta', 'settings', 'zones', 'domains'];
+const ID_STORES = ['branches', 'categories', 'products', 'items', 'suppliers', 'customers', 'coupons', 'drivers', 'diningZones', 'diningTables'];
+const LEGACY_IGNORED = ['sales', 'payments', 'refunds', 'journals', 'stockMoves', 'levels', 'purchaseOrders', 'deliveries', 'sessions', 'members', 'tenant', 'accounts', 'auditLog', 'counters', 'meta', 'settings', 'zones', 'domains', 'tableSessions', 'reservations', 'kitchenTickets'];
 const DANGEROUS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const LIMITS = {

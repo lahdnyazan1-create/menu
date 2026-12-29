@@ -116,6 +116,8 @@ export default {
                     taxMode: d.taxMode,
                     roundTo: Math.round((Number(d.roundTo) || 0) * 100),
                     serviceChargePct: Number(d.serviceChargePct) || 0,
+                    tableLongMinutes: Math.max(1, Math.round(Number(d.tableLongMinutes) || 120)),
+                    kitchenLateMinutes: Math.max(1, Math.round(Number(d.kitchenLateMinutes) || 15)),
                     inventory: { ...(ctx.settings.inventory || {}), leadTimeDays: Number(d.leadTimeDays) || 3, safetyDays: Number(d.safetyDays) || 2 },
                     shift: {
                         ...(ctx.settings.shift || {}),
@@ -619,6 +621,15 @@ function renderTab(ctx, { tab, state, sub, plan, isLocal = false }) {
                     <div class="notice mt-16">تقرير الوردية يُطبع من شاشة نقطة البيع ويشمل النقد والبطاقة والمحفظة والآجل والمصروفات.</div>`
                 });
             })()}
+            ${panel({
+                title: 'الصالة والمطبخ',
+                subtitle: 'حدود تنبيهات التشغيل — لا تغيّر قواعد البيع أو الترحيل',
+                body: `<div class="form-grid">
+                    <label class="field"><span class="field-label">تنبيه طاولة مفتوحة (دقيقة)</span><input name="tableLongMinutes" type="number" min="1" max="600" value="${ctx.settings.tableLongMinutes || 120}"></label>
+                    <label class="field"><span class="field-label">تأخر تذكرة المطبخ (دقيقة)</span><input name="kitchenLateMinutes" type="number" min="1" max="120" value="${ctx.settings.kitchenLateMinutes || 15}"></label>
+                </div>
+                <div class="notice mt-16">تُستخدم في مركز التنبيهات وإحصاءات KDS فقط.</div>`
+            })}
             ${panel({
                 title: 'المخزون والتوريد',
                 body: `<div class="form-grid">

@@ -27,6 +27,7 @@ import {
     ensureFinancialPeriods, closeFinancialPeriod, reopenFinancialPeriod, assertFinancialPeriodOpen
 } from '../domain/periods.js';
 import { saveCostCenter, toggleCostCenter, saveAllocation } from '../domain/cost-centers.js';
+import { dispatchTableAction } from '../domain/tables.js';
 
 
 export function createActions(app) {
@@ -105,6 +106,42 @@ export function createActions(app) {
                 return result;
             } catch (err) {
                 fail(err);
+                return null;
+            }
+        },
+
+        // ---------------- الصالة والطاولات والمطبخ ----------------
+        async tableAction(action, input = {}) {
+            const by = app.user?.name || app.user?.role || 'manager';
+            const required = action.startsWith('zone.') || ['table.save', 'table.delete'].includes(action) ? ['tables.manage']
+                : action.startsWith('reservation.') ? ['reservations.manage']
+                : action === 'ticket.status' ? ['kitchen.update']
+                : action === 'session.settle' ? ['tables.operate', 'sales.create']
+                : ['tables.operate'];
+            if (typeof app.canWrite === 'function' && required.some(permission => !app.canWrite(permission))) {
+                app.toast(app.writable === false ? 'الترخيص غير فعّال — العمليات متوقفة' : 'لا تملك صلاحية هذا الإجراء', 'danger');
+                return null;
+            }
+            if (app.store.mode === 'service' && app.store.tableAction) {
+                try {
+                    const result = await app.store.tableAction(action, input, { by });
+                    if (app.store.reload) await app.store.reload();
+                    else app.rerender();
+                    return result;
+                } catch (err) {
+                    console.error('[ops] table action failed', err);
+                    app.toast(err?.message || 'تعذر تنفيذ عملية الصالة على السيرفر', 'danger');
+                    return null;
+                }
+            }
+            try {
+                const result = dispatchTableAction(get(), action, input, { by });
+                set(result.state);
+                app.rerender();
+                return result;
+            } catch (err) {
+                console.error('[ops action] table', err);
+                app.toast(err?.message || String(err), 'danger');
                 return null;
             }
         },
@@ -1252,6 +1289,7 @@ export function createActions(app) {
                         desc: draft.desc,
                         img: draft.img,
                         active: draft.active !== false,
+                        station: draft.station || '',
                         hasSizes: Boolean(existing?.hasSizes),
                         extras: existing?.extras || []
                     });
@@ -1286,6 +1324,7 @@ export function createActions(app) {
                         img: String(draft.img || '').trim(),
                         popularity: Number(existing?.popularity) || 5,
                         active: draft.active !== false,
+                        station: String(draft.station ?? existing?.station ?? '').slice(0, 30),
                         createdAt: existing?.createdAt || new Date().toISOString()
                     };
                     if (index >= 0) products[index] = product;

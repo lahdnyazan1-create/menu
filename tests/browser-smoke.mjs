@@ -38,7 +38,8 @@ const { createLocalStore } = await import(path.join(root, 'js/ops/data/local-sto
 window.__LAMSA_OPS_STORE__ = createLocalStore({ initialState: buildDemoState() });
 window.__LAMSA_OPS_CONTEXT__ = {
     features: ['pos', 'sales', 'inventory', 'recipes', 'accounting', 'delivery', 'payments',
-        'loyalty', 'aiAssistant', 'branches', 'digitalMenu', 'qrCode', 'purchasing', 'wasteCount'],
+        'loyalty', 'aiAssistant', 'branches', 'digitalMenu', 'qrCode', 'purchasing', 'wasteCount',
+        'tableOrdering', 'kitchenDisplay'],
     permissions: ['*'],
     writable: true,
     name: 'دار الشام',
@@ -60,7 +61,7 @@ const nav = (hash) => {
 if (app.textContent.length > 1000) pass('إقلاع القشرة', `${app.textContent.length} حرفاً`);
 else fail('إقلاع القشرة', 'مخرجات فارغة');
 
-const routes = ['dashboard', 'pos', 'sales', 'inventory', 'recipes', 'accounting', 'finance',
+const routes = ['dashboard', 'pos', 'sales', 'tables', 'waiter', 'kitchen', 'inventory', 'recipes', 'accounting', 'finance',
     'drivers', 'loyalty', 'branches', 'ai', 'settings', 'menu', 'staff', 'fees'];
 for (const route of routes) {
     nav(route);

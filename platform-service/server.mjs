@@ -66,6 +66,10 @@ import {
     unifiedFinanceReport, cashFlowReport, commissionsReport,
     branchComparison, liquidityReport, reportCsv, defaultReportRange
 } from '../js/ops/domain/finance-reports.js';
+import {
+    dispatchTableAction, floorSnapshot, kitchenBoard, upcomingReservations,
+    DEFAULT_KITCHEN_STATIONS
+} from '../js/ops/domain/tables.js';
 
 import {
     createCategory, updateCategory, deleteCategory,
@@ -425,9 +429,18 @@ export function buildServerSaleDraft(state, body = {}, { allowCredit = false } =
         customerName: body.customerName ? String(body.customerName).slice(0, 120) : null,
         notes: body.notes ? String(body.notes).slice(0, 500) : '',
         table: body.table ? String(body.table).slice(0, 40) : null,
+        tableId: body.tableId ? String(body.tableId).slice(0, 80) : null,
+        guestCount: body.guestCount == null ? null : Math.max(1, Math.min(100, Math.round(Number(body.guestCount) || 1))),
         allowCredit,
         sessionId
     };
+    if (draft.tableId) {
+        const table = (state.diningTables || []).find(entry => entry.id === draft.tableId);
+        if (!table || table.branchId !== branchId || table.active === false) {
+            throw saleError('UNKNOWN_TABLE', 'الطاولة غير معروفة أو لا تتبع هذا الفرع');
+        }
+        if (!draft.table) draft.table = table.number;
+    }
     if (draft.couponCode && !(state.coupons || []).some(c => c.code === draft.couponCode && c.active !== false)) {
         throw saleError('INVALID_COUPON', 'كوبون غير صالح');
     }
@@ -456,13 +469,20 @@ export function stateForServerSale(docs, tenantId) {
     const settlementMax = (state.employeeAdvances || [])
         .flatMap(advance => (advance.settlements || []).map(entry => Number(String(entry.number || '').split('-').pop())))
         .filter(Number.isFinite);
+    const sequenceMax = (rows, field = 'number') => {
+        const values = (rows || []).map(row => Number(String(row?.[field] || '').split('-').pop())).filter(Number.isFinite);
+        return values.length ? Math.max(...values) : 0;
+    };
     state.counters = {
         ...(state.counters || {}),
         sales: sequences.length ? Math.max(...sequences) : 0,
         journal: journalSequences.length ? Math.max(...journalSequences) : 0,
         purchase: purchaseSequences.length ? Math.max(...purchaseSequences) : 0,
         advance: advanceMax.length ? Math.max(...advanceMax) : 0,
-        settlement: settlementMax.length ? Math.max(...settlementMax) : 0
+        settlement: settlementMax.length ? Math.max(...settlementMax) : 0,
+        session: sequenceMax(state.tableSessions),
+        reservation: sequenceMax(state.reservations),
+        ticket: sequenceMax(state.kitchenTickets)
     };
     return state;
 }
@@ -977,7 +997,7 @@ export function createLocalService({
      * تثبيت عملية مالية: idempotency + تفويض مخازن + diffState + applyCommit.
      * يعيد true إذا أرسل الرد، حتى يعود المسار مباشرة.
      */
-    function commitFinance(res, { current, next, action, token, user, body = {}, result = {}, detail = '' }) {
+    function commitFinance(res, { current, next, action, token, user, body = {}, result = {}, detail = '', authorizeStores = null }) {
         const ops = diffState(current, next);
         if (!ops.length) {
             json(res, 200, { ok: true, duplicate: true, ...result });
@@ -985,20 +1005,26 @@ export function createLocalService({
         }
         // القيود هنا نظامية ناتجة عن العملية المالية وليست كتابة يدوية؛
         // نتحقق من صلاحية المخزن المالي/الفترة نفسها، لا من accounting.journal.
-        const gateOps = ops.filter(op => !['journals', 'auditLog'].includes(String(op.store))
+        let gateOps = ops.filter(op => !['journals', 'auditLog'].includes(String(op.store))
             && !(op.store === 'financialAccounts' && op.payload?.system === true));
+        // عمليات مركّبة (مثل تسوية طاولة) تُفحص على مخازنها الجوهرية فقط؛
+        // قيود المحاسبة والمخزون نظامية وتُنتج عن البيع نفسه.
+        if (Array.isArray(authorizeStores)) gateOps = gateOps.filter(op => authorizeStores.includes(op.store));
         if (gateOps.length && !authorizeOps(res, user, gateOps)) return true;
         const fingerprint = sha256(stableStringify({ ...body, idempotencyKey: undefined }));
         const key = `finance:${action}:${token}:${fingerprint.slice(0, 16)}`;
-        const prior = db.raw.prepare('SELECT key, result FROM ops_log WHERE key LIKE ? LIMIT 1').get(`finance:${action}:${token}:%`);
-        if (prior) {
-            if (prior.key !== key) {
-                json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح العملية استُخدم لطلب مالي مختلف' });
-                return true;
-            }
+        // فرق مهم: db.applyCommit يكتب سطر _commit بالمفتاح الكامل، وسطراً
+        // لكل عملية بلاحقة. نبحث عن _commit أولاً ثم عن إعادة استخدام التوكن.
+        const committedBefore = db.raw.prepare('SELECT result FROM ops_log WHERE key = ?').get(key);
+        if (committedBefore) {
             let stored = null;
-            try { stored = JSON.parse(prior.result || 'null'); } catch { stored = null; }
+            try { stored = JSON.parse(committedBefore.result || 'null'); } catch { stored = null; }
             json(res, 200, { ok: true, duplicate: true, result: stored });
+            return true;
+        }
+        const prior = db.raw.prepare('SELECT key FROM ops_log WHERE key LIKE ? LIMIT 1').get(`finance:${action}:${token}:%`);
+        if (prior) {
+            json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح العملية استُخدم لطلب مالي مختلف' });
             return true;
         }
         let committed;
@@ -1012,6 +1038,11 @@ export function createLocalService({
             json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّرت البيانات المالية أثناء العملية', conflicts: committed.conflicts });
             return true;
         }
+        // نخزّن نتيجة العملية نفسها في سطر _commit حتى تُعيد إعادة المحاولة
+        // النتيجة الأصلية (رقم الفاتورة/الجلسة) لا سجل العمليات فقط.
+        try {
+            db.raw.prepare('UPDATE ops_log SET result = ? WHERE key = ?').run(JSON.stringify(result), key);
+        } catch { /* السجل ليس جزءاً من الذرّية المالية */ }
         db.audit({ actor: user.email, action: `finance.${action}.v1`, detail: detail || action });
         json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), ...result });
         return true;
@@ -3621,6 +3652,112 @@ export function createLocalService({
                     return;
                 }
                 json(res, 200, { ok: true, ...report });
+                return;
+            }
+
+            // ---- الصالة والطاولات والحجوزات (الدفعة 4) ----
+            if (req.method === 'GET' && url.pathname === '/api/v1/tables') {
+                if (!requirePermission(res, user, 'tables.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const branchId = url.searchParams.get('branchId') || null;
+                if (branchId && branchId !== 'all' && !(current.branches || []).some(branch => branch.id === branchId)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                const now = new Date();
+                const inBranch = row => !branchId || branchId === 'all' || row.branchId === branchId;
+                json(res, 200, {
+                    ok: true,
+                    branchId,
+                    now: now.toISOString(),
+                    zones: (current.diningZones || []).filter(inBranch),
+                    tables: (current.diningTables || []).filter(inBranch),
+                    sessions: (current.tableSessions || []).filter(inBranch),
+                    reservations: (current.reservations || []).filter(inBranch),
+                    floor: floorSnapshot(current, { branchId, now }),
+                    upcoming: upcomingReservations(current, { branchId, days: 7 })
+                });
+                return;
+            }
+
+            if (req.method === 'GET' && url.pathname === '/api/v1/kitchen') {
+                if (!requirePermission(res, user, 'kitchen.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const branchId = url.searchParams.get('branchId') || null;
+                const station = url.searchParams.get('station') || null;
+                json(res, 200, {
+                    ok: true,
+                    branchId,
+                    station,
+                    stations: current.settings?.kitchenStations || DEFAULT_KITCHEN_STATIONS,
+                    board: kitchenBoard(current, { branchId, station })
+                });
+                return;
+            }
+
+            if (req.method === 'POST' && url.pathname === '/api/v1/tables/actions') {
+                const body = await readBody(req);
+                const action = String(body.action || '').trim();
+                const allowed = {
+                    'zone.save': ['tables.manage'], 'zone.toggle': ['tables.manage'], 'zone.delete': ['tables.manage'],
+                    'table.save': ['tables.manage'], 'table.delete': ['tables.manage'], 'table.clean': ['tables.operate'],
+                    'session.open': ['tables.operate'], 'session.add-item': ['tables.operate'],
+                    'session.update-item': ['tables.operate'], 'session.send': ['tables.operate'],
+                    'session.bill': ['tables.operate'], 'session.transfer': ['tables.operate'],
+                    'session.merge': ['tables.operate'], 'session.split': ['tables.operate'],
+                    'session.cancel': ['tables.operate'],
+                    'session.settle': ['tables.operate', 'sales.create'],
+                    'reservation.create': ['reservations.manage'], 'reservation.status': ['reservations.manage'],
+                    'ticket.status': ['kitchen.update']
+                }[action];
+                if (!allowed) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_TABLE_ACTION', message: 'إجراء صالة غير معروف' });
+                    return;
+                }
+                for (const permission of allowed) {
+                    if (!requirePermission(res, user, permission)) return;
+                }
+                const token = String(body.idempotencyKey || req.headers['x-idempotency-key'] || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                // idempotency قبل التنفيذ: إعادة الطلب نفسه تُعيد النتيجة الأولى
+                // حتى لو كانت العملية الأصلية غيّرت الحالة (فتح طاولة، تسوية…).
+                const fingerprint = sha256(stableStringify({ ...body, idempotencyKey: undefined })).slice(0, 16);
+                const operationKey = `finance:tables.${action}:${token}:${fingerprint}`;
+                const committedBefore = db.raw.prepare('SELECT result FROM ops_log WHERE key = ?').get(operationKey);
+                if (committedBefore) {
+                    let stored = null;
+                    try { stored = JSON.parse(committedBefore.result || 'null'); } catch { stored = null; }
+                    json(res, 200, { ok: true, duplicate: true, result: stored });
+                    return;
+                }
+                const prior = db.raw.prepare('SELECT key FROM ops_log WHERE key LIKE ? LIMIT 1').get(`finance:tables.${action}:${token}:%`);
+                if (prior) {
+                    json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح العملية استُخدم لطلب صالة مختلف' });
+                    return;
+                }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let changed;
+                try {
+                    changed = dispatchTableAction(current, action, body, { by: user.email });
+                } catch (error) {
+                    json(res, error?.status || 422, { ok: false, error: error?.code || 'TABLE_OPERATION_REJECTED', message: error?.message || 'تعذر تنفيذ إجراء الصالة' });
+                    return;
+                }
+                const { state: next, ...result } = changed;
+                if (!next) {
+                    json(res, 500, { ok: false, error: 'EMPTY_STATE', message: 'لم تُعد العملية حالة صالحة' });
+                    return;
+                }
+                commitFinance(res, {
+                    current, next, action: `tables.${action}`, token, user, body,
+                    result, detail: action,
+                    authorizeStores: action === 'session.settle'
+                        ? ['sales', 'tableSessions', 'diningTables', 'reservations', 'kitchenTickets']
+                        : null
+                });
                 return;
             }
 

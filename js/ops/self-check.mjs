@@ -10,6 +10,7 @@ import { buildDemoState } from './data/seed.js';
 import { trialBalance, balanceSheet, incomeStatement, vatReport, accountBalance } from './domain/ledger.js';
 import { valuation } from './domain/inventory.js';
 import { quoteDelivery } from './domain/delivery.js';
+import { floorSnapshot } from './domain/tables.js';
 import { forecastDemand, dailySeries } from './domain/forecast.js';
 import { subscriptionState, checkLimit, PLANS } from './domain/subscription.js';
 import { estimateFees } from './domain/payments.js';
@@ -40,6 +41,15 @@ check('بيانات تجريبية', () => {
     expect(state.branches.length === 3, 'عدد الفروع يجب أن يكون 3');
     expect(state.stockMoves.length > 1000, 'حركات مخزون غير كافية');
     return `${state.sales.length} فاتورة • ${state.stockMoves.length} حركة • ${elapsed}ms`;
+});
+
+check('الصالة والطاولات والحجوزات', () => {
+    const floor = floorSnapshot(state, { branchId: 'all' });
+    expect(floor.tables.length >= 20, 'طاولات غير كافية');
+    expect(floor.zones.length >= 5, 'مناطق صالة غير كافية');
+    expect(floor.reservations.length >= 1, 'لا حجوزات تجريبية');
+    expect(floor.stats.total === floor.tables.length, 'إحصاء الطاولات غير متسق');
+    return `${floor.tables.length} طاولة • ${floor.zones.length} منطقة • ${floor.stats.occupied} مشغولة`;
 });
 
 check('ميزان المراجعة متوازن', () => {
@@ -137,7 +147,7 @@ check('رسوم بوابات الدفع', () => {
 });
 
 const viewsDir = new URL('./ui/views/', import.meta.url);
-const viewNames = ['dashboard', 'menu', 'pos', 'sales', 'inventory', 'recipes', 'accounting', 'finance', 'drivers', 'loyalty', 'branches', 'payments', 'ai', 'settings', 'staff', 'fees'];
+const viewNames = ['dashboard', 'menu', 'pos', 'sales', 'tables', 'waiter', 'kitchen', 'inventory', 'recipes', 'accounting', 'finance', 'drivers', 'loyalty', 'branches', 'payments', 'ai', 'settings', 'staff', 'fees'];
 let rendered = 0;
 for (const name of viewNames) {
     try {

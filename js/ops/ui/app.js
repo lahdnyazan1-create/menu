@@ -18,6 +18,9 @@ import dashboard from './views/dashboard.js';
 import menu from './views/menu.js';
 import pos from './views/pos.js';
 import sales from './views/sales.js';
+import tables from './views/tables.js';
+import waiter from './views/waiter.js';
+import kitchen from './views/kitchen.js';
 import inventory from './views/inventory.js';
 import recipes from './views/recipes.js';
 import accounting from './views/accounting.js';
@@ -35,6 +38,9 @@ export const VIEWS = {
     menu: { ...menu, group: 'التشغيل', icon: 'book-open' },
     pos: { ...pos, group: 'التشغيل', icon: 'cash-register' },
     sales: { ...sales, group: 'التشغيل', icon: 'receipt' },
+    tables: { ...tables, group: 'التشغيل', icon: 'table-cells-large' },
+    waiter: { ...waiter, group: 'التشغيل', icon: 'user-group' },
+    kitchen: { ...kitchen, group: 'التشغيل', icon: 'kitchen-set' },
     drivers: { ...drivers, group: 'التشغيل', icon: 'truck-fast' },
     inventory: { ...inventory, group: 'المخزون والتكلفة', icon: 'boxes-stacked' },
     recipes: { ...recipes, group: 'المخزون والتكلفة', icon: 'utensils' },
@@ -59,6 +65,9 @@ const VIEW_FEATURE = {
     menu: 'pos',
     pos: 'pos',
     sales: 'sales',
+    tables: 'tableOrdering',
+    waiter: 'tableOrdering',
+    kitchen: 'kitchenDisplay',
     drivers: 'delivery',
     inventory: 'inventory',
     recipes: 'recipes',

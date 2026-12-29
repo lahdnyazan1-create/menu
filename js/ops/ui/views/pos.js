@@ -25,6 +25,7 @@ function defaultCart(state) {
         orderDiscountMinor: 0,
         tip: 0,
         table: '',
+        tableId: '',
         waivedFeeCodes: [],
         selectedFeeCodes: [],
         note: '',
@@ -56,6 +57,8 @@ function cartDraft(ctx, branchId) {
     return {
         ...cart,
         branchId,
+        table: cart.table || null,
+        tableId: cart.tableId || null,
         lines: cart.lines,
         deliveryFee,
         deliveryZone: cart.channel === 'delivery' ? cart.deliveryZone : null,
@@ -342,6 +345,12 @@ export default {
             }
             if (target.name === 'tableNo') {
                 cart.table = target.value;
+                cart.tableId = '';
+            }
+            if (target.name === 'tableId') {
+                cart.tableId = target.value;
+                const row = (state().diningTables || []).find(entry => entry.id === target.value);
+                cart.table = row ? row.number : '';
             }
             if (target.name === 'orderNote') {
                 cart.note = target.value;
@@ -391,7 +400,11 @@ function cartPanel(ctx, branchId, totals, warnings) {
                 <label class="field-label" style="font-size:0.66rem">${isDelivery ? 'منطقة التوصيل' : 'رقم الطاولة'}</label>
                 ${isDelivery
                     ? `<select name="deliveryZone">${(state.zones || []).map(z => `<option value="${z.id}" ${z.id === cart.deliveryZone ? 'selected' : ''}>${esc(z.name)}</option>`).join('')}</select>`
-                    : `<input name="tableNo" value="${esc(cart.table || '')}" placeholder="طاولة 1">`}
+                    : (() => {
+                        const branchTables = (state.diningTables || []).filter(row => row.active !== false && row.branchId === branchId);
+                        if (!branchTables.length) return `<input name="tableNo" value="${esc(cart.table || '')}" placeholder="طاولة 1">`;
+                        return `<select name="tableId"><option value="">بدون طاولة</option>${branchTables.map(row => `<option value="${esc(row.id)}" ${row.id === cart.tableId ? 'selected' : ''}>${esc(row.number)} — ${esc(row.name)}</option>`).join('')}</select>`;
+                    })()}
             </div>
             <div>
                 <label class="field-label" style="font-size:0.66rem">${isDelivery ? 'المسافة (كم)' : 'ملاحظة'}</label>

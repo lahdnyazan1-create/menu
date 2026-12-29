@@ -1,6 +1,6 @@
 # Lamsa Menu — الحالة الحالية (CURRENT_STATE)
 
-> **الفرع:** `arena/99270195-menu` · **القاعدة:** `main` (PR #28 مدموج في `b29fb8a` — منشور على Firebase)
+> **الفرع:** `arena/99270195-menu` · **القاعدة:** `main` (PR #30 مفتوح — غير مدموج) · **آخر دفعة:** 4 (الصالة/الحجوزات/KDS)
 > **التاريخ:** 2026-12-21 · **الإصدار:** V3 Local-First Hybrid
 >
 > هذا المستند يصف الكود الحالي فقط. المستندات التاريخية عن «الكتابة السحابية
@@ -42,7 +42,11 @@
 | `admin/index.html` | إدارة منصة للقراءة فقط + ترحيل/استيراد معطّلان |
 | `manager/index.html` | لوحة مدير للقراءة فقط + CSV من النسخة المنشورة |
 | `js/tenant-editor.js` | `loadPublishedMenu`، محرر منيو معطّل، `saveMenuToDb` يرمي |
-| `js/ops/**` | واجهة التشغيل المحلية + إدارة الأجهزة |
+| `js/ops/**` | واجهة التشغيل المحلية + إدارة الأجهزة + الصالة/النادل/KDS |
+| `js/ops/domain/tables.js` | مناطق وطاولات وجلسات وحجوزات وتذاكر مطبخ — مع dispatcher واحد للسيرفر والواجهة |
+| `js/ops/ui/views/tables.js` | خريطة الصالة والحجوزات وإعداد الطاولات |
+| `js/ops/ui/views/waiter.js` | شاشة النادل: طلب/إرسال/نقل/دمج/تقسيم/تسوية |
+| `js/ops/ui/views/kitchen.js` | KDS: أعمدة الحالة، المحطات، التأخير |
 | `desktop/main.js` | Electron: خدمة 127.0.0.1، جلسة محلية، smoke، ترخيص إلزامي |
 | `tools/windows/Lamsa.iss` | مثبّت Inno Setup (لا يحذف بيانات المستخدم) |
 
@@ -60,6 +64,8 @@
 | صادر | `GET/POST /api/v1/outbox*` | `settings.manage` |
 | نسخ | `/api/backup`, `/api/backups*`, `/api/v1/backups*` | `settings.*`؛ متاحة عند الإلغاء |
 | أجهزة | `GET/POST/PATCH /api/devices`, `POST /api/devices/rotate` | `devices.view/manage` |
+| صالة | `GET /api/v1/tables`, `POST /api/v1/tables/actions` | `tables.*`, `reservations.*` |
+| مطبخ | `GET /api/v1/kitchen`, `ticket.status` ضمن actions | `kitchen.view/update` |
 
 > `/api/commit` في الإنتاج: `410 LEGACY_COMMIT_REMOVED`. `allowLegacyCommit`
 > لاختبارات التخزين فقط.
@@ -104,13 +110,25 @@ signature = HMAC-SHA256(secret, message)
 
 ## 6. الحالة التشغيلية
 
-- `npm test`: **397 اختباراً / 388 ناجح / 0 فشل / 9 تخطٍ** (Java غير متاح).
-- `npm run check`: **14/14**.
-- `npm run smoke`: **18/18**.
+- `npm test`: **484 اختباراً / 475 ناجح / 0 فشل / 9 تخطٍ** (Java غير متاح) — بعد الدفعة 4.
+- `npm run check`: **15/15** (19 شاشة).
+- `npm run smoke`: **27/27**.
+- PWA: **81 أصلاً** — الإصدار `97ebd59f87a8` في `ops/sw.js` (يُعاد بناؤه بعد أي تعديل UI).
 - Windows packaged smoke: نجح في CI (run `51638016961`، commit `efa5536`)؛ **مثبّت Inno لم يُشغّل فعلياً**.
 - `firestore.rules` emulator: نجح في CI (`emulator` — run `51644469208`، commit `8b2a734`)؛ لم يُشغّل محلياً لغياب Java.
 - طبقة SaaS: `platform-saas` 8/8 و`platform-console-saas` 1/1 (13 مساراً) — محلياً.
 - لا Firebase deploy، لا Billing، لا بيانات إنتاج.
+
+## 6.1 الدفعة 4 — الصالة والطاولات (2026-12-21)
+
+- المخازن الجديدة: `diningZones`, `diningTables`, `tableSessions`, `reservations`, `kitchenTickets`.
+- واجهات: `#/tables`, `#/waiter`, `#/kitchen`؛ وربط اختيار الطاولة بنقطة البيع.
+- تسوية الطاولة تمر عبر `commitSale` نفسها: فاتورة + قيد + مخزون + وردية، لا مسار بيع موازٍ.
+- API: `GET /api/v1/tables`, `GET /api/v1/kitchen`, `POST /api/v1/tables/actions` (idempotency إلزامي).
+- الصلاحيات: `tables.view/manage/operate`, `reservations.view/manage`, `kitchen.view/update`.
+- الأدوار الجديدة: `waiter`, `kitchen`.
+- الحدود المعلنة (KDS بلا realtime/طباعة، لا QR طاولة، لا حجز عام) في `docs/BATCH_04_TABLES_KITCHEN.md`.
+- المرجع الكامل: `docs/BATCH_04_TABLES_KITCHEN.md` و`docs/MASTER_PLATFORM_PROGRESS.md`.
 
 ## 7. الحواجز المتبقية قبل الإنتاج
 
@@ -151,10 +169,10 @@ signature = HMAC-SHA256(secret, message)
 
 ## 10. تحديث جولة الماستر (2026-12-21)
 
-الفرع الحالي `arena/99270195-menu` متقدم عن `main` بثلاث دفعات (تنبيهات/إجراءات
-سريعة، تفاصيل الطلبات، سجل الولاء والطباعة والمشاركة). لم يُدمج ولم يُنشر في هذه
-الجولة التزاماً بتعليمات المالك. حالة الاختبارات: **419 ناجح / 9 متخطى / 0 فشل**،
-و`npm run check` 14/14، و`npm run smoke` 21/21.
+كان الفرع عند هذه الجولة متقدماً عن `main` بثلاث دفعات (تنبيهات/إجراءات سريعة،
+تفاصيل الطلبات، سجل الولاء والطباعة والمشاركة). **اللقطة الحالية بعد الدفعة 4:**
+`npm test` **484 اختباراً / 475 ناجح / 0 فشل / 9 تخطٍ**، `npm run check` **15/15**،
+`npm run smoke` **27/27**، PWA `97ebd59f87a8`.
 
 المتبقي المعلن في `REMAINING_WORK.md`: تقارير متعددة الأبعاد، إدارة تكاليف إضافية
 عامة، محافظ إلكترونية كحسابات مستقلة، وحركات نقدية صريحة داخل الوردية.
@@ -188,3 +206,15 @@ signature = HMAC-SHA256(secret, message)
 - صلاحيات `finance.*` ومسارات `/api/v1/finance/*` مع idempotency وتدقيق.
 - البوابة: `npm test` 460 اختباراً (451 ناجح / 9 متخطى / 0 فشل)، `npm run check` 14/14، `npm run smoke` 24/24، PWA `bbb02b4a4168` (يُعاد بناؤه بعد أي تغيير أصول).
 - التفاصيل والحدود: `docs/BATCH_03_FINANCE.md`. **لم يُدمج ولم يُنشر، ولا تكامل بنكي/محفظة، والتحقق اليدوي لم يُجرَّب.**
+
+
+## 14. الدفعة 4 — الصالة والطاولات والحجوزات والمطبخ (2026-12-21)
+
+- كيانات جديدة: مناطق وطاولات وخريطة صالة، جلسات طاولة، حجوزات، تذاكر مطبخ، شاشة نادل، KDS.
+- كل الإجراءات تمر عبر موزّع واحد `dispatchTableAction` تستخدمه الواجهة والسيرفر؛ لا منطق مزدوج.
+- تسوية الطاولة = `commitSale` نفسها (فاتورة/قيد/مخزون/وردية)، مع فحص فترة مالية مفتوحة ووسيلة دفع نشطة.
+- API: `GET /api/v1/tables`, `GET /api/v1/kitchen`, `POST /api/v1/tables/actions` + idempotency.
+- صلاحيات: `tables.*`, `reservations.*`, `kitchen.*`؛ دورا `waiter` و`kitchen`.
+- البوابة: **484/475/0/9**، check 15/15، smoke 27/27، PWA 81 أصلاً `97ebd59f87a8`.
+- **حدود صريحة:** KDS بلا realtime/طباعة، الحجز يدوي، لا QR طاولة، والتقسيم للأصناف غير المرسلة فقط.
+- التفاصيل: `docs/BATCH_04_TABLES_KITCHEN.md` و`docs/MASTER_PLATFORM_PROGRESS.md`.

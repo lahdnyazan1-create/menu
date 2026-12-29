@@ -1,10 +1,10 @@
 // ============================================================
 //  Lamsa Ops — Service Worker (مولَّد آلياً بواسطة tools/build-pwa.mjs)
 //  لا تُعدّل هذا الملف يدوياً: أي تعديل يُستبدل عند إعادة البناء.
-//  الإصدار: bbb02b4a4168
+//  الإصدار: 97ebd59f87a8
 // ============================================================
 
-const CACHE_VERSION = 'lamsa-ops-bbb02b4a4168';
+const CACHE_VERSION = 'lamsa-ops-97ebd59f87a8';
 const SHELL = [
     "/js/ops/connect/local-transport.js",
     "/js/ops/connect/service-store.js",
@@ -33,6 +33,7 @@ const SHELL = [
     "/js/ops/domain/reconciliation.js",
     "/js/ops/domain/sales.js",
     "/js/ops/domain/subscription.js",
+    "/js/ops/domain/tables.js",
     "/js/ops/ui/actions.js",
     "/js/ops/ui/app.js",
     "/js/ops/ui/collect.js",
@@ -47,6 +48,7 @@ const SHELL = [
     "/js/ops/ui/views/fees.js",
     "/js/ops/ui/views/finance.js",
     "/js/ops/ui/views/inventory.js",
+    "/js/ops/ui/views/kitchen.js",
     "/js/ops/ui/views/loyalty.js",
     "/js/ops/ui/views/menu.js",
     "/js/ops/ui/views/pos.js",
@@ -54,6 +56,8 @@ const SHELL = [
     "/js/ops/ui/views/sales.js",
     "/js/ops/ui/views/settings.js",
     "/js/ops/ui/views/staff.js",
+    "/js/ops/ui/views/tables.js",
+    "/js/ops/ui/views/waiter.js",
     "/js/ops/ui/whatsapp.js",
     "/js/platform/sync.js",
     "/js/ui-utils.js",

@@ -45,7 +45,12 @@ export const STORE_ACCESS = {
     reconciliations: { feature: 'accounting', permission: 'finance.reconciliation.manage' },
     financialPeriods: { feature: 'accounting', permission: 'finance.periods.close' },
     costCenters: { feature: 'accounting', permission: 'finance.cost-centers.manage' },
-    costAllocations: { feature: 'accounting', permission: 'finance.cost-centers.manage' }
+    costAllocations: { feature: 'accounting', permission: 'finance.cost-centers.manage' },
+    diningZones: { feature: 'tableOrdering', permission: 'tables.manage' },
+    diningTables: { feature: 'tableOrdering', permission: 'tables.operate' },
+    tableSessions: { feature: 'tableOrdering', permission: 'tables.operate' },
+    reservations: { feature: 'tableOrdering', permission: 'reservations.manage' },
+    kitchenTickets: { feature: 'kitchenDisplay', permission: 'kitchen.view' }
 };
 
 const DEFAULT_ACCESS = { feature: null, permission: 'settings.manage' };

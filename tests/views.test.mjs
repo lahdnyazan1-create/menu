@@ -20,9 +20,12 @@ import * as settings from '../js/ops/ui/views/settings.js';
 import * as staff from '../js/ops/ui/views/staff.js';
 import * as fees from '../js/ops/ui/views/fees.js';
 import * as finance from '../js/ops/ui/views/finance.js';
+import * as tables from '../js/ops/ui/views/tables.js';
+import * as waiter from '../js/ops/ui/views/waiter.js';
+import * as kitchen from '../js/ops/ui/views/kitchen.js';
 
 const VIEWS = Object.fromEntries(Object.entries({
-    dashboard, menu, pos, sales, inventory, recipes, accounting, finance, drivers, loyalty, branches, ai, settings, staff, fees
+    dashboard, menu, pos, sales, tables, waiter, kitchen, inventory, recipes, accounting, finance, drivers, loyalty, branches, ai, settings, staff, fees
 }).map(([key, mod]) => [key, mod.default]));
 const state = buildDemoState();
 

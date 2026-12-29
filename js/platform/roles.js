@@ -55,6 +55,8 @@ export const TENANT_ROLES = {
             'staff.advances.pay', 'staff.advances.settle', 'staff.advances.cancel',
             'staff.advances.report', 'fees.view', 'fees.manage', 'fees.report',
             'menu.manage', 'settings.view', 'settings.manage', 'domains.manage', 'audit.view',
+            'tables.view', 'tables.manage', 'tables.operate', 'reservations.view', 'reservations.manage',
+            'kitchen.view', 'kitchen.update',
             'devices.view', 'devices.manage', 'sync.view', 'sync.manage'
         ]
     },
@@ -63,7 +65,8 @@ export const TENANT_ROLES = {
         permissions: [
             'pos.use', 'sales.view', 'sales.create', 'sales.discount',
             'customers.view', 'delivery.status', 'staff.advances.view', 'staff.advances.pay',
-            'finance.accounts.view', 'finance.transfers.create'
+            'tables.view', 'tables.operate', 'reservations.view', 'reservations.manage',
+            'kitchen.view', 'finance.accounts.view', 'finance.transfers.create'
         ]
     },
     accountant: {
@@ -97,6 +100,17 @@ export const TENANT_ROLES = {
     driver: {
         label: 'سائق',
         permissions: ['delivery.status']
+    },
+    waiter: {
+        label: 'نادل',
+        permissions: [
+            'tables.view', 'tables.operate', 'reservations.view', 'reservations.manage',
+            'kitchen.view', 'customers.view'
+        ]
+    },
+    kitchen: {
+        label: 'مطبخ',
+        permissions: ['kitchen.view', 'kitchen.update']
     }
 };
 
@@ -107,6 +121,13 @@ export const PERMISSIONS = {
     'sales.create': 'إنشاء فاتورة',
     'sales.refund': 'استرداد فاتورة',
     'sales.discount': 'منح خصم',
+    'tables.view': 'عرض الصالة والطاولات',
+    'tables.manage': 'إدارة مناطق وطاولات الصالة',
+    'tables.operate': 'فتح/نقل/دمج/تسوية الطاولات',
+    'reservations.view': 'عرض الحجوزات',
+    'reservations.manage': 'إدارة الحجوزات',
+    'kitchen.view': 'عرض شاشة المطبخ',
+    'kitchen.update': 'تحديث حالة تذاكر المطبخ',
     'inventory.view': 'عرض المخزون',
     'inventory.items.manage': 'إدارة الأصناف/المواد',
     'inventory.receive': 'استلام مخزون',

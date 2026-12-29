@@ -89,3 +89,30 @@
 - **القراءة:** `owner` و`manager` بنفس `tenantId` (من تبويب صلاحيات المدير في لوحة الأدمن).
 - **الكتابة:** `owner` فقط.
 - **التحقق:** كل الحقول يجب أن تكون booleans (`allowTemplateSelection`, `allowCoverUpload`, `allowLogoUpload`, `allowVisibilityToggle`) و`allowedColorKeys` مصفوفة من قائمة معروفة: `primary`, `secondary`, `background`, `backgroundSoft`, `surface`, `text`, `muted`.
+
+## 7) صلاحيات التشغيل الجديدة (الدفعة 4)
+
+> هذه صلاحيات تشغيل المطعم داخل `/ops`، وليست صلاحيات المنصة/الهوية أعلاه. تُحسب على السيرفر من `js/platform/roles.js` وتُفرض في `platform-service/server.mjs`.
+
+| الصلاحية | المعنى | تُفرض في |
+|---|---|---|
+| `tables.view` | عرض الصالة والطاولات | `GET /api/v1/tables` + إظهار الشاشة |
+| `tables.manage` | إنشاء/تعديل/حذف مناطق وطاولات | `zone.*`, `table.save/delete` |
+| `tables.operate` | فتح/إغلاق/نقل/دمج/تقسيم/تنظيف الطاولات | `session.*` |
+| `reservations.view` | عرض الحجوزات | واجهة الحجوزات |
+| `reservations.manage` | إنشاء/تأكيد/جلوس/إلغاء الحجز | `reservation.*` |
+| `kitchen.view` | عرض شاشة المطبخ | `GET /api/v1/kitchen` |
+| `kitchen.update` | تحديث حالة تذكرة | `ticket.status` |
+
+### 7.1 الأدوار
+
+| الدور | tables.view | tables.manage | tables.operate | reservations | kitchen |
+|---|:---:|:---:|:---:|:---:|:---:|
+| owner / manager | ✅ | ✅ | ✅ | ✅ | ✅ |
+| cashier | ✅ | — | ✅ | ✅ | عرض |
+| waiter | ✅ | — | ✅ | ✅ | عرض |
+| kitchen | — | — | — | — | ✅ |
+
+- **تسوية الطاولة** (`session.settle`) تتطلب `tables.operate` + `sales.create` على السيرفر.
+- إخفاء زر في الواجهة ليس حماية؛ كل إجراء يُعاد فحصه على السيرفر.
+- الوضع المحلي بلا خدمة يبقى محمياً بجلسة الجهاز/الترخيص، لكن سلطة العملية في الوضع الخدمي هي السيرفر.

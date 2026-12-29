@@ -346,3 +346,27 @@ Content-Type: application/json  # للطلبات المتغيرة
 رموز الحالة: 400 مدخل، 401 جلسة، 403 صلاحية/ترخيص، 404 غير موجود،
 405 طريقة، 409 تعارض/تكرار، 410 مسار مُزال، 413 حجم، 422/409 قاعدة عمل،
 502 فشل سحابي، 503 إعداد ناقص، 500 داخلي.
+
+## 15. الصالة والطاولات والمطبخ (الدفعة 4)
+
+| المسار | الطريقة | الصلاحية |
+|---|---|---|
+| `/api/v1/tables?branchId=` | GET | `tables.view` |
+| `/api/v1/kitchen?branchId=&station=` | GET | `kitchen.view` |
+| `/api/v1/tables/actions` | POST | حسب `action` |
+
+`POST` body:
+
+```json
+{ "action": "session.open", "idempotencyKey": "8-120 chars", "...": "حقول الإجراء" }
+```
+
+الإجراءات: `zone.save|toggle|delete`, `table.save|delete|clean`,
+`session.open|add-item|update-item|send|bill|transfer|merge|split|cancel|settle`,
+`reservation.create|status`, `ticket.status`.
+
+- الرد الناجح: `{ "ok": true, ...نتيجة الإجراء }` (مثلاً `session`, `sale`, `tickets`).
+- إعادة الإرسال بنفس المفتاح/الجسم: `{ "ok": true, "duplicate": true, "result": {...} }`.
+- نفس المفتاح بجسم مختلف: `409 IDEMPOTENCY_CONFLICT`.
+- رفض قاعدة العمل: `422` مع `error` و`message` عربيين.
+- `session.settle` يتطلب `tables.operate` + `sales.create`، ويُنشئ فاتورة/قيداً/مخزوناً عبر نفس محرك البيع.

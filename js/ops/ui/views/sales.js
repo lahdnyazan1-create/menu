@@ -296,7 +296,8 @@ function openSaleDetail(ctx, sale) {
             </div>
             <dl class="kv">
                 <div><dt>العميل</dt><dd>${esc(sale.customerName || 'عميل نقدي')}${sale.customerPhone ? ` • ${esc(sale.customerPhone)}` : ''}</dd></div>
-                <div><dt>القناة</dt><dd>${esc(CHANNEL_LABELS[sale.channel] || sale.channel || '—')}${sale.table ? ` • طاولة ${esc(sale.table)}` : ''}</dd></div>
+                <div><dt>القناة</dt><dd>${esc(CHANNEL_LABELS[sale.channel] || sale.channel || '—')}${sale.table ? ` • طاولة ${esc(sale.table)}` : ''}${sale.guestCount ? ` • ${num(sale.guestCount)} ضيوف` : ''}</dd></div>
+                ${sale.tableSessionId ? `<div><dt>جلسة الصالة</dt><dd class="mono">${esc(sale.tableSessionId)}</dd></div>` : ''}
                 <div><dt>الإجمالي / المدفوع / المتبقي</dt><dd>${ctx.fmt(sale.total)} • ${ctx.fmt(sale.paid || 0)} • ${ctx.fmt(sale.due || 0)}</dd></div>
                 ${sale.deliveryId ? `<div><dt>رقم التوصيل</dt><dd class="mono">${esc(sale.deliveryId)}</dd></div>` : ''}
             </dl>

@@ -40,6 +40,11 @@ const STATE_STORES = {
     drivers: 'drivers',
     deliveries: 'deliveries',
     sessions: 'sessions',
+    diningZones: 'diningZones',
+    diningTables: 'diningTables',
+    tableSessions: 'tableSessions',
+    reservations: 'reservations',
+    kitchenTickets: 'kitchenTickets',
     domains: 'domains'
 };
 
@@ -282,11 +287,29 @@ export function createServiceStore({
                 customerName: draft.customerName || null,
                 notes: draft.notes || '',
                 table: draft.table || null,
+                tableId: draft.tableId || null,
+                guestCount: draft.guestCount || null,
                 allowCredit: draft.allowCredit === true
             };
             const result = await transport.request('POST', '/api/v1/sales', payload);
             await reloadState();
             return result;
+        },
+
+        /** عملية صالة/حجز/مطبخ على السيرفر — نفس الموزّع المستخدم محلياً */
+        async tableAction(action, input = {}, { by = null } = {}) {
+            if (!transport?.request) throw new Error('عمليات الصالة تتطلب خدمة مطعم محلية');
+            const idempotencyKey = input.idempotencyKey
+                || globalThis.crypto?.randomUUID?.()
+                || `table-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/tables/actions', {
+                ...input,
+                action,
+                idempotencyKey,
+                ...(by ? { by } : {})
+            });
+            await reloadState();
+            return result?.duplicate && result?.result ? result.result : result;
         },
 
         /** حفظ حقول المنشأة (اسم، هاتف، ضريبة، شعار…) على الخادم */

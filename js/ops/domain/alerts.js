@@ -10,6 +10,11 @@ import { supplierBalance, settingsOf } from './operations.js';
 const DAY = 86400000;
 const order = { danger: 0, warning: 1, info: 2 };
 
+function numSetting(value, fallback) {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 ? Math.round(number) : fallback;
+}
+
 function ageDays(value, now) {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return 0;
@@ -163,6 +168,41 @@ export function operationalAlerts(state, {
                 count: missing.length
             });
         }
+    }
+
+    // 7) طاولات مفتوحة لفترة طويلة
+    const longTables = (source.tableSessions || [])
+        .filter(session => ['open', 'billing'].includes(session.status) && scoped(session))
+        .map(session => ({ session, minutes: Math.max(0, Math.floor((now - new Date(session.openedAt)) / 60000)) }))
+        .filter(entry => entry.minutes >= numSetting(settings.tableLongMinutes, 120));
+    if (longTables.length) {
+        alerts.push({
+            id: 'tables-long',
+            severity: 'warning',
+            icon: 'chair',
+            title: `${longTables.length} طاولة مفتوحة أكثر من ${numSetting(settings.tableLongMinutes, 120)} دقيقة`,
+            detail: longTables.slice(0, 3).map(entry => `${entry.session.tableNumber}: ${entry.minutes} د`).join(' • '),
+            route: 'tables',
+            viewState: { tab: 'floor' },
+            count: longTables.length
+        });
+    }
+
+    // 8) تذاكر مطبخ متأخرة
+    const lateTickets = (source.kitchenTickets || [])
+        .filter(ticket => ['new', 'preparing'].includes(ticket.status) && scoped(ticket))
+        .map(ticket => ({ ticket, minutes: Math.max(0, Math.floor((now - new Date(ticket.createdAt)) / 60000)) }))
+        .filter(entry => entry.minutes >= numSetting(settings.kitchenLateMinutes, 15));
+    if (lateTickets.length) {
+        alerts.push({
+            id: 'kitchen-late',
+            severity: 'danger',
+            icon: 'kitchen-set',
+            title: `${lateTickets.length} تذكرة مطبخ متأخرة`,
+            detail: lateTickets.slice(0, 3).map(entry => `${entry.ticket.tableNumber || entry.ticket.number}: ${entry.minutes} د`).join(' • '),
+            route: 'kitchen',
+            count: lateTickets.length
+        });
     }
 
     return alerts

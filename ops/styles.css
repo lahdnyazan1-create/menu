@@ -722,3 +722,60 @@ html[data-theme="dark"] .panel { border-color: var(--line); }
     background: var(--surface-2); border: 1px solid var(--line); border-radius: 9px;
     padding: 6px 8px; font-size: .72rem; font-weight: 700; color: var(--ink);
 }
+
+/* ---------- الصالة والطاولات ---------- */
+.floor-zone { margin-bottom: 18px; }
+.floor-zone-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.floor-zone-head b { display: flex; align-items: center; gap: 7px; font-size: .86rem; }
+.zone-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.floor-canvas { position: relative; border: 1px dashed var(--line); border-radius: 14px; background: var(--surface-2); overflow: auto; }
+.dining-table { position: absolute; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; padding: 10px; border-radius: 14px; border: 2px solid var(--line); background: var(--surface); color: var(--text); cursor: pointer; text-align: start; transition: transform .12s ease, box-shadow .12s ease; }
+.dining-table:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
+.dining-table.ok { border-color: color-mix(in srgb, var(--ok) 55%, var(--line)); }
+.dining-table.warn { border-color: color-mix(in srgb, var(--warn) 65%, var(--line)); background: color-mix(in srgb, var(--warn) 7%, var(--surface)); }
+.dining-table.accent { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+.dining-table.info { border-color: color-mix(in srgb, var(--info) 60%, var(--line)); }
+.dining-table.danger { border-color: color-mix(in srgb, var(--danger) 55%, var(--line)); opacity: .85; }
+.dining-table .dt-number { font-size: 1.25rem; font-weight: 900; line-height: 1; }
+.dining-table .dt-name { font-size: .68rem; color: var(--muted); font-weight: 700; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dining-table .dt-meta { font-size: .64rem; color: var(--muted); font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dining-table .dt-guests { position: absolute; top: 7px; inset-inline-end: 8px; font-size: .63rem; color: var(--muted); display: flex; gap: 3px; align-items: center; }
+.dining-table .dt-flag { position: absolute; bottom: 5px; inset-inline-end: 6px; font-size: .56rem; font-weight: 800; color: var(--accent-strong); }
+.dining-table .dt-flag.danger { color: var(--danger); }
+.dining-table.round { border-radius: 50%; }
+
+/* ---------- شاشة النادل ---------- */
+.waiter-floor { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+.waiter-table { border: 1px solid var(--line); background: var(--surface); border-radius: 12px; padding: 9px; display: flex; flex-direction: column; gap: 2px; text-align: start; cursor: pointer; color: var(--text); }
+.waiter-table b { font-size: 1rem; line-height: 1; }
+.waiter-table span { font-size: .61rem; color: var(--muted); font-weight: 700; }
+.waiter-table em { font-size: .62rem; color: var(--accent-strong); font-style: normal; font-weight: 800; }
+.waiter-table.ok { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.waiter-table.warn { border-color: color-mix(in srgb, var(--warn) 65%, var(--line)); background: color-mix(in srgb, var(--warn) 8%, var(--surface)); }
+.waiter-table.accent { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--surface)); }
+.waiter-table.selected { outline: 2px solid var(--accent); outline-offset: 1px; }
+.waiter-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(240px, .75fr); gap: 12px; align-items: start; }
+@media (max-width: 900px) { .waiter-grid { grid-template-columns: 1fr; } }
+
+/* ---------- شاشة المطبخ ---------- */
+.kds-board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: start; }
+@media (max-width: 900px) { .kds-board { grid-template-columns: 1fr; } }
+.kds-column { border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); padding: 10px; }
+.kds-column > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.kds-column > header h3 { font-size: .82rem; }
+.kds-column.new > header h3 { color: var(--info); }
+.kds-column.preparing > header h3 { color: var(--warn); }
+.kds-column.ready > header h3 { color: var(--ok); }
+.kds-list { display: flex; flex-direction: column; gap: 8px; }
+.kds-ticket { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 9px; display: flex; flex-direction: column; gap: 7px; }
+.kds-ticket.late { border-color: var(--danger); box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 35%, transparent); }
+.kds-ticket > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
+.kds-ticket > header b { display: block; font-size: .85rem; }
+.kds-ticket > header span { font-size: .64rem; color: var(--muted); font-weight: 700; }
+.kds-age { font-size: .7rem; font-weight: 800; color: var(--muted); }
+.kds-age.danger { color: var(--danger); }
+.kds-items { display: flex; flex-direction: column; gap: 4px; }
+.kds-item { display: flex; gap: 6px; align-items: baseline; font-size: .75rem; }
+.kds-item b { color: var(--accent-strong); }
+.kds-item em { color: var(--danger); font-style: normal; font-size: .64rem; }
+.kds-ticket > footer { display: flex; align-items: center; gap: 6px; justify-content: space-between; flex-wrap: wrap; }

@@ -33,6 +33,8 @@ export const DEFAULT_SETTINGS = {
     receipt: { header: '', footer: 'شكراً لزيارتكم', showVat: true },
     invoice: { title: 'فاتورة', header: '', footer: 'شكراً لزيارتكم', copies: 1, showLogo: true, showQr: false, autoPrint: false, showVat: true },
     shift: { requireOpen: true, autoOpen: false, openingFloat: 20000 },
+    tableLongMinutes: 120,
+    kitchenLateMinutes: 15,
     negativeStockAllowed: false
 };
 
@@ -343,9 +345,14 @@ export function createEmptyState(tenant = {}) {
         drivers: [],
         deliveries: [],
         sessions: [],
+        diningZones: [],
+        diningTables: [],
+        tableSessions: [],
+        reservations: [],
+        kitchenTickets: [],
         domains: [],
         auditLog: [],
-        counters: { sales: 0, purchase: 0, journal: 0, delivery: 0, advance: 0, settlement: 0, transfer: 0 },
+        counters: { sales: 0, purchase: 0, journal: 0, delivery: 0, advance: 0, settlement: 0, transfer: 0, session: 0, reservation: 0, ticket: 0 },
         meta: { version: 1, createdAt: new Date().toISOString() }
     };
 }
@@ -382,6 +389,20 @@ function cloneState(state) {
         coupons: [...(state.coupons || [])],
         deliveries: [...(state.deliveries || [])],
         sessions: (state.sessions || []).map(session => ({ ...session })),
+        diningZones: (state.diningZones || []).map(zone => ({ ...zone })),
+        diningTables: (state.diningTables || []).map(table => ({ ...table })),
+        tableSessions: (state.tableSessions || []).map(session => ({
+            ...session,
+            lines: (session.lines || []).map(line => ({ ...line })),
+            kitchenTicketIds: [...(session.kitchenTicketIds || [])],
+            history: (session.history || []).map(entry => ({ ...entry }))
+        })),
+        reservations: (state.reservations || []).map(reservation => ({ ...reservation, history: (reservation.history || []).map(entry => ({ ...entry })) })),
+        kitchenTickets: (state.kitchenTickets || []).map(ticket => ({
+            ...ticket,
+            items: (ticket.items || []).map(item => ({ ...item })),
+            history: (ticket.history || []).map(entry => ({ ...entry }))
+        })),
         drivers: [...(state.drivers || [])],
         purchaseOrders: (state.purchaseOrders || []).map(order => {
             const copy = {
@@ -564,6 +585,12 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
     const settings = settingsOf(next);
     const branchId = draft.branchId || next.branches[0]?.id || 'main';
     if (!(draft.lines || []).length) throw new Error('السلة فارغة');
+    if (draft.tableId) {
+        const table = (next.diningTables || []).find(entry => entry.id === draft.tableId);
+        if (!table || table.branchId !== branchId || table.active === false) {
+            throw new Error('الطاولة غير معروفة أو لا تتبع هذا الفرع');
+        }
+    }
 
     const pricing = priceDraft(next, draft, { branchId });
     const { totals } = pricing;
@@ -618,6 +645,10 @@ export function commitSale(state, draft, { by = 'cashier', now = new Date() } = 
             sessionId: draft.sessionId || null,
             channel: draft.channel || 'dine_in',
             table: draft.table || null,
+            tableId: draft.tableId || null,
+            guestCount: draft.guestCount || null,
+            reservationId: draft.reservationId || null,
+            tableSessionId: draft.tableSessionId || null,
             customerId: customer?.id || null,
             customerName: customer?.name || draft.customerName || null,
             customerPhone: customer?.phone || null,

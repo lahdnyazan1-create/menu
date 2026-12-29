@@ -117,6 +117,9 @@ export default {
                     </select></label>
                     <label class="field"><span class="field-label">السعر (${esc(ctx.currency)})</span><input name="price" type="number" min="0" step="0.5" value="${product ? productPrice(product).toFixed(2) : ''}"></label>
                     <label class="field"><span class="field-label">رابط صورة (اختياري)</span><input name="img" dir="ltr" value="${esc(product?.img || '')}" placeholder="https://..."></label>
+                    <label class="field"><span class="field-label">محطة المطبخ</span><select name="station">
+                        ${['', 'hot', 'cold', 'grill', 'dessert', 'drinks', 'main'].map(id => `<option value="${id}" ${(product?.station || '') === id ? 'selected' : ''}>${id ? ({ hot: 'المطبخ الساخن', cold: 'المطبخ البارد', grill: 'المشاوي', dessert: 'الحلويات', drinks: 'المشروبات', main: 'رئيسي' }[id]) : 'تلقائي حسب التصنيف'}</option>`).join('')}
+                    </select></label>
                     <label class="field"><span class="field-label">التوفر</span><select name="active">
                         <option value="true" ${product?.active !== false ? 'selected' : ''}>متاح للبيع</option>
                         <option value="false" ${product?.active === false ? 'selected' : ''}>غير متاح</option>
@@ -136,6 +139,7 @@ export default {
                                 price: read('price'),
                                 img: read('img'),
                                 desc: read('desc'),
+                                station: read('station'),
                                 active: read('active') === 'true'
                             });
                             if (saved !== null) {

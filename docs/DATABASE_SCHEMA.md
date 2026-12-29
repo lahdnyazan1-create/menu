@@ -252,3 +252,18 @@ customers, coupons, drivers, deliveries, sessions, domains`، إضافة إلى
 - `PRAGMA integrity_check` و`foreign_key_check` ينجحان بعد الترحيل.
 - تقرير Backfill يطابق الأعداد والمجاميع قبل/بعد.
 - اختبار استعادة على تركيب نظيف ينجح.
+
+## مخازن الصالة (Batch 4)
+
+لا تغيير في مخطط SQLite أو `SCHEMA_VERSION`؛ المخازن مستندية في `docs` عبر `ops_log`.
+
+| store | الاستخدام | العلاقات |
+|---|---|---|
+| `diningZones` | مناطق الصالة لكل فرع | `branchId → branches.id` |
+| `diningTables` | طاولات بإحداثيات وسعة | `zoneId → diningZones.id`, `branchId` |
+| `tableSessions` | جلسة طاولة بأسطر وتذاكر وسياق بيع | `tableId`, `branchId`, `saleId → sales.id` |
+| `reservations` | حجز زمني وربط بجلسة | `tableId`, `sessionId` |
+| `kitchenTickets` | تذاكر محطات المطبخ | `sessionId`, `saleId` |
+
+- لا مفاتيح أجنبية على مستوى SQLite لهذه المخازن؛ التحقق في `js/ops/domain/tables.js` قبل الكتابة.
+- الفهارس الحالية لا تشملها؛ الاستعلامات تمر بالحالة الكاملة مثل بقية مخازن Ops.
