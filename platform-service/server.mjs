@@ -4336,6 +4336,19 @@ export function createLocalService({
                     json(res, 400, { ok: false, error: 'UNBALANCED_JOURNAL', message: badJournal });
                     return;
                 }
+                // حتى المسار القديم لا يتجاوز حماية الفترة المقفلة أو حساباً معطّلاً.
+                const legacyCurrent = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                try {
+                    for (const op of ops) {
+                        if (op.store !== 'journals' || op.type === 'delete') continue;
+                        const date = op.payload?.date || new Date();
+                        assertFinancialPeriodOpen(legacyCurrent, new Date(`${String(date).slice(0, 10)}T12:00:00`));
+                        for (const line of op.payload?.lines || []) assertGlAccountActive(legacyCurrent, line.account);
+                    }
+                } catch (error) {
+                    json(res, 409, { ok: false, error: error.code || 'FINANCIAL_PERIOD_CLOSED', message: error.message, period: error.period || null });
+                    return;
+                }
                 // كل الحدود (أصناف/فروع/طلبات شهرية/تخزين) قبل الكتابة
                 if (!assertCommitLimits(res, ops)) return;
                 let result;
