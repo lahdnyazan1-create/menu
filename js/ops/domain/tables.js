@@ -451,7 +451,7 @@ export function updateTableItem(state, sessionId, lineId, { qty = null, note = n
     // تعديل ملاحظة صنف أُرسل = تعديل تذكرة مطبخ قائمة، لا تذكرة جديدة.
     if (!remove && note != null && String(line.note || '') !== beforeNote && Number(line.sentQty) > 0) {
         for (const ticket of next.kitchenTickets || []) {
-            if (ticket.tableSessionId !== session.id || !['new', 'preparing'].includes(ticket.status)) continue;
+            if (ticket.tableSessionId !== session.id || !['new', 'preparing', 'ready'].includes(ticket.status)) continue;
             let touched = false;
             for (const item of ticket.items || []) {
                 if (item.lineId !== line.lineId) continue;
@@ -912,7 +912,8 @@ export function kitchenBoard(state, { branchId = null, station = null, now = new
             new: tickets.filter(ticket => ticket.status === 'new').length,
             preparing: tickets.filter(ticket => ticket.status === 'preparing').length,
             ready: tickets.filter(ticket => ticket.status === 'ready').length,
-            late: tickets.filter(ticket => ticket.late).length
+            late: tickets.filter(ticket => ticket.late).length,
+            avgAge: tickets.length ? Math.round(tickets.reduce((sum, ticket) => sum + ticket.ageMinutes, 0) / tickets.length) : 0
         }
     };
 }

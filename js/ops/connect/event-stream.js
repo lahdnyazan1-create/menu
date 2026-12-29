@@ -118,7 +118,12 @@ export function createEventStream({
                     buffer = buffer.slice(index + 2);
                     const event = parseFrame(frame);
                     if (event) {
+                        const previousId = lastEventId;
                         if (event.id && /^\d+$/.test(event.id)) lastEventId = Number(event.id);
+                        const duplicate = event.id && /^\d+$/.test(event.id)
+                            && Number(event.id) <= previousId
+                            && !['ready', 'reset'].includes(event.event);
+                        if (duplicate) { index = buffer.indexOf('\n\n'); continue; }
                         if (event.event === 'ready') setStatus('live');
                         if (event.event === 'ping') { /* نبضة */ }
                         else if (event.event === 'reset') {

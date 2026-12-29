@@ -286,7 +286,7 @@ customers, coupons, drivers, deliveries, sessions, domains`، إضافة إلى
 | `at` | TEXT | ISO |
 
 - فهارس: `(type,id)`, `(branch_id,id)`.
-- الاحتفاظ: 7 أيام و/أو 50,000 حدث، يُقلم عند الإقلاع فقط.
+- الاحتفاظ: 7 أيام و/أو 50,000 حدث، يُقلم عند الإقلاع وكل 500 حدث.
 - **ليس مصدر الحقيقة**: إعادة البناء تأتي من `docs` عند `reset`.
 
 ### `kitchen_print_jobs`
@@ -309,6 +309,8 @@ customers, coupons, drivers, deliveries, sessions, domains`، إضافة إلى
 
 - فهارس: `(status,next_attempt_at,created_at)`, `(ticket_id,created_at)`, `(printer_id,created_at)`.
 - لا تقليم تلقائي: سجل تشغيلي.
+- عند إقلاع الخدمة تُعاد مهام `printing` إلى `queued` مع
+  `last_error='RECOVERED_AFTER_RESTART'` (عامل واحد فقط).
 
 ### مستندات جديدة
 

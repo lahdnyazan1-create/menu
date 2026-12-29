@@ -188,13 +188,13 @@ export function createActions(app) {
             }
         },
 
-        async printerJobAction(action, id) {
+        async printerJobAction(action, id, { branchId = null } = {}) {
             if (app.store.mode !== 'service') {
                 app.toast('طابور الطباعة الدائم يعمل في وضع خدمة المطعم فقط', 'warn');
                 return null;
             }
             try {
-                const result = await app.transport.request('POST', '/api/v1/kitchen/print-jobs', { action, id });
+                const result = await app.transport.request('POST', '/api/v1/kitchen/print-jobs', { action, id, branchId });
                 app.toast('تم تنفيذ إجراء الطباعة', 'ok');
                 return result?.job || null;
             } catch (error) {
@@ -203,13 +203,13 @@ export function createActions(app) {
             }
         },
 
-        async testKitchenPrinter(id) {
+        async testKitchenPrinter(id, { branchId = null } = {}) {
             if (app.store.mode !== 'service') {
                 app.toast('اختبار الطابعة يتطلب خدمة المطعم المحلية', 'warn');
                 return null;
             }
             try {
-                const result = await app.transport.request('POST', '/api/v1/kitchen/printers', { action: 'test', id });
+                const result = await app.transport.request('POST', '/api/v1/kitchen/printers', { action: 'test', id, branchId });
                 app.toast('أُرسلت ورقة اختبار إلى الطابور', 'ok');
                 return result?.job || null;
             } catch (error) {

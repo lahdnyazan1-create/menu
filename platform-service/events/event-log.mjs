@@ -22,15 +22,6 @@ export function createEventLog({
         INSERT INTO event_log(tenant_id, branch_id, type, data, actor, at)
         VALUES(?, ?, ?, ?, ?, ?)
     `);
-    const selectAfter = raw.prepare(`
-        SELECT id, tenant_id, branch_id, type, data, actor, at
-        FROM event_log WHERE id > ? ORDER BY id ASC LIMIT ?
-    `);
-    const selectAfterType = raw.prepare(`
-        SELECT id, tenant_id, branch_id, type, data, actor, at
-        FROM event_log WHERE id > ? AND type = ? ORDER BY id ASC LIMIT ?
-    `);
-
     function append({ tenantId, type, data = null, branchId = null, actor = null, at = new Date().toISOString() }) {
         const result = insert.run(
             String(tenantId || ''),
@@ -40,7 +31,12 @@ export function createEventLog({
             actor ? String(actor) : null,
             at
         );
-        return { id: Number(result.lastInsertRowid), tenantId, branchId, type, data, actor, at };
+        const id = Number(result.lastInsertRowid);
+        // تقليم دوري خفيف دون انتظار إعادة التشغيل.
+        if (id % 500 === 0) {
+            try { trim(); } catch { /* لا يفشل الحدث بسبب التقليم */ }
+        }
+        return { id, tenantId, branchId, type, data, actor, at };
     }
 
     function rowToEvent(row) {
@@ -60,21 +56,29 @@ export function createEventLog({
 
     function listAfter({ afterId = 0, limit = 500, types = null, prefix = null, branchId = null } = {}) {
         const capped = Math.max(1, Math.min(EVENT_REPLAY_LIMIT, Number(limit) || 500));
-        let rows;
-        if (Array.isArray(types) && types.length === 1) {
-            rows = selectAfterType.all(Number(afterId) || 0, capped + 1, String(types[0]));
-        } else {
-            rows = selectAfter.all(Number(afterId) || 0, capped + 1);
+        const where = ['id > ?'];
+        const args = [Number(afterId) || 0];
+        if (Array.isArray(types) && types.length) {
+            where.push(`type IN (${types.map(() => '?').join(', ')})`);
+            args.push(...types.map(String));
         }
-        let events = rows.map(rowToEvent);
-        if (Array.isArray(types) && types.length > 1) {
-            const allowed = new Set(types);
-            events = events.filter(event => allowed.has(event.type));
+        if (prefix) {
+            const escaped = String(prefix).replace(/[\\%_]/g, match => `\\${match}`);
+            where.push("type LIKE ? ESCAPE '\\'");
+            args.push(`${escaped}%`);
         }
-        if (prefix) events = events.filter(event => String(event.type).startsWith(String(prefix)));
-        if (branchId) events = events.filter(event => !event.branchId || event.branchId === branchId);
-        const hasMore = rows.length > capped;
-        return { events: events.slice(0, capped), hasMore };
+        if (branchId) {
+            // أحداث المستأجر العامة (بدون فرع) تظهر لكل الفروع؛ أحداث فرع آخر لا.
+            where.push('(branch_id IS NULL OR branch_id = ?)');
+            args.push(String(branchId));
+        }
+        const rows = raw.prepare(`
+            SELECT id, tenant_id, branch_id, type, data, actor, at
+            FROM event_log WHERE ${where.join(' AND ')}
+            ORDER BY id ASC LIMIT ?
+        `).all(...args, capped + 1);
+        const events = rows.slice(0, capped).map(rowToEvent);
+        return { events, hasMore: rows.length > capped };
     }
 
     /** تقليم آمن: لا يمس docs/tickets/print jobs. */

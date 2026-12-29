@@ -121,7 +121,7 @@ function openBrowserPrint(ctx, job) {
                 'do-print': async () => {
                     if (typeof ctx.app.printReceipt === 'function') ctx.app.printReceipt(html);
                     else if (typeof window.print === 'function') window.print();
-                    await ctx.actions.printerJobAction('mark-printed', job.id);
+                    await ctx.actions.printerJobAction('mark-printed', job.id, { branchId: ctx.branchId === 'all' ? null : ctx.branchId });
                     ctx.app.closeModal();
                     refreshJobs(ctx);
                 }
@@ -134,7 +134,8 @@ async function refreshJobs(ctx) {
     if (ctx.app.store.mode !== 'service' || !ctx.app.transport) return;
     try {
         const status = ctx.vs.jobStatus || '';
-        const result = await ctx.app.transport.request('GET', `/api/v1/kitchen/print-jobs?limit=150${status ? `&status=${status}` : ''}`);
+        const branchQuery = ctx.branchId && ctx.branchId !== 'all' ? `&branchId=${encodeURIComponent(ctx.branchId)}` : '';
+        const result = await ctx.app.transport.request('GET', `/api/v1/kitchen/print-jobs?limit=150${status ? `&status=${status}` : ''}${branchQuery}`);
         const signature = JSON.stringify({ jobs: result?.jobs || [], stats: result?.stats || null });
         if (ctx.app._printJobsSig === signature && !ctx.app._printJobsError) return;
         ctx.app._printJobsSig = signature;
@@ -179,7 +180,7 @@ function renderJobs(ctx) {
         return `<div class="notice">طابور الطباعة الدائم يعمل عند تشغيل لوحة التشغيل عبر خدمة المطعم المحلية (SQLite). في الوضع المحلي تبقى الطباعة عبر زر طباعة المتصفح، ولا يوجد ضمان بعد إعادة التحميل.</div>`;
     }
     if (ctx.app._printJobsError) return `<div class="notice danger">${esc(ctx.app._printJobsError)}</div>`;
-    const jobs = ctx.app._printJobs || [];
+    const jobs = (ctx.app._printJobs || []).filter(job => ctx.branchId === 'all' || job.branchId === ctx.branchId);
     if (!jobs.length) return emptyState('print', 'الطابور فارغ', 'ستظهر مهام التذاكر فور إنشائها.');
     const canReprint = ctx.app.canWrite?.('kitchen.reprint');
     const canPrint = ctx.app.canWrite?.('kitchen.print');
@@ -243,6 +244,12 @@ export default {
     },
 
     mount(ctx, root) {
+        if (ctx.app._printBranch !== ctx.branchId) {
+            ctx.app._printBranch = ctx.branchId;
+            ctx.app._printStats = null;
+            ctx.app._printJobs = [];
+            ctx.app._printJobsSig = null;
+        }
         refreshJobs(ctx);
         clearInterval(ctx.app._printTimer);
         ctx.app._printTimer = setInterval(() => {
@@ -261,17 +268,17 @@ export default {
                 if (!ask('حذف الطابعة؟ ستبقى مهامها السابقة في السجل.')) return;
                 if (await ctx.actions.deleteKitchenPrinter(el.dataset.id)) refreshJobs(ctx);
             },
-            'test-printer': async el => { await ctx.actions.testKitchenPrinter(el.dataset.id); refreshJobs(ctx); },
+            'test-printer': async el => { await ctx.actions.testKitchenPrinter(el.dataset.id, { branchId: ctx.branchId === 'all' ? null : ctx.branchId }); refreshJobs(ctx); },
             'manage-stations': () => openStationsModal(ctx),
-            'retry-job': async el => { await ctx.actions.printerJobAction('retry', el.dataset.id); refreshJobs(ctx); },
+            'retry-job': async el => { await ctx.actions.printerJobAction('retry', el.dataset.id, { branchId: ctx.branchId === 'all' ? null : ctx.branchId }); refreshJobs(ctx); },
             'cancel-job': async el => {
                 if (!ask('إلغاء مهمة الطباعة؟')) return;
-                await ctx.actions.printerJobAction('cancel', el.dataset.id);
+                await ctx.actions.printerJobAction('cancel', el.dataset.id, { branchId: ctx.branchId === 'all' ? null : ctx.branchId });
                 refreshJobs(ctx);
             },
             'reprint-job': async el => {
                 if (!ask('إعادة الطباعة قد تُخرج ورقة مكررة. متابعة؟')) return;
-                await ctx.actions.printerJobAction('reprint', el.dataset.id);
+                await ctx.actions.printerJobAction('reprint', el.dataset.id, { branchId: ctx.branchId === 'all' ? null : ctx.branchId });
                 refreshJobs(ctx);
             },
             'browser-print': el => {

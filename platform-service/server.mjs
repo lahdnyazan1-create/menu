@@ -640,6 +640,7 @@ export function createLocalService({
     }
 
     function createKitchenWorker() {
+        try { printQueue.recoverStale(); } catch (error) { logger.warn?.('[print] recover failed', error?.message); }
         const worker = createPrintWorker({
             queue: printQueue,
             getPrinters: currentPrinters,
@@ -4094,14 +4095,17 @@ export function createLocalService({
             if (url.pathname === '/api/v1/kitchen/printers' && req.method === 'GET') {
                 if (!requirePermission(res, user, 'kitchen.view')) return;
                 const state = currentKitchenState();
-                const jobs = printQueue.list({ limit: 200 });
+                const branchId = String(url.searchParams.get('branchId') || '').trim() || null;
+                const jobs = printQueue.list({ branchId, limit: 200 });
                 const lastByPrinter = new Map();
                 for (const job of jobs) if (!lastByPrinter.has(job.printerId)) lastByPrinter.set(job.printerId, job);
-                const printers = (state.kitchenPrinters || []).map(printer => ({
-                    ...printer,
-                    lastJob: lastByPrinter.get(printer.id) || null
-                }));
-                json(res, 200, { ok: true, printers, stats: printQueue.stats() });
+                const printers = (state.kitchenPrinters || [])
+                    .filter(printer => !branchId || printer.branchId === branchId)
+                    .map(printer => ({
+                        ...printer,
+                        lastJob: lastByPrinter.get(printer.id) || null
+                    }));
+                json(res, 200, { ok: true, printers, stats: printQueue.stats({ branchId }) });
                 return;
             }
 
@@ -4115,9 +4119,10 @@ export function createLocalService({
                 if (!requirePermission(res, user, 'kitchen.printers.manage')) return;
                 if (action === 'test' && !requirePermission(res, user, 'kitchen.print')) return;
                 const current = currentKitchenState();
+                const requestedBranch = String(body.branchId || '').trim() || null;
                 if (action === 'delete') {
                     const id = String(body.id || '').trim();
-                    if (!(current.kitchenPrinters || []).some(printer => printer.id === id)) {
+                    if (!(current.kitchenPrinters || []).some(printer => printer.id === id && (!requestedBranch || printer.branchId === requestedBranch))) {
                         json(res, 404, { ok: false, error: 'PRINTER_NOT_FOUND' });
                         return;
                     }
@@ -4133,7 +4138,7 @@ export function createLocalService({
                     return;
                 }
                 if (action === 'test') {
-                    const printer = (current.kitchenPrinters || []).find(entry => entry.id === String(body.id || ''));
+                    const printer = (current.kitchenPrinters || []).find(entry => entry.id === String(body.id || '') && (!requestedBranch || entry.branchId === requestedBranch));
                     if (!printer) {
                         json(res, 404, { ok: false, error: 'PRINTER_NOT_FOUND' });
                         return;
@@ -4194,7 +4199,8 @@ export function createLocalService({
                 }
                 const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit') || 100)));
                 const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
-                json(res, 200, { ok: true, jobs: printQueue.list({ status, limit, offset }), stats: printQueue.stats() });
+                const branchId = String(url.searchParams.get('branchId') || '').trim() || null;
+                json(res, 200, { ok: true, jobs: printQueue.list({ status, branchId, limit, offset }), stats: printQueue.stats({ branchId }) });
                 return;
             }
 
@@ -4215,6 +4221,14 @@ export function createLocalService({
                 if (!id) {
                     json(res, 400, { ok: false, error: 'JOB_ID_REQUIRED' });
                     return;
+                }
+                const branchId = String(body.branchId || '').trim() || null;
+                if (branchId) {
+                    const existing = printQueue.get(id);
+                    if (!existing || (existing.branchId && existing.branchId !== branchId)) {
+                        json(res, 404, { ok: false, error: 'JOB_NOT_FOUND' });
+                        return;
+                    }
                 }
                 let job;
                 try {

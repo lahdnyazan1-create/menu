@@ -87,6 +87,9 @@ test('خدمة: بيع POS يثبت تذكرة وطابور طباعة، وإع�
         const jobs = await t.call('GET', '/api/v1/kitchen/print-jobs');
         assert.equal(jobs.body.jobs.length, 1);
         assert.equal(jobs.body.jobs[0].status, 'queued');
+        const claimed = t.service.printQueue().claimNext();
+        assert.equal(claimed.status, 'printing');
+        assert.equal(t.service.printQueue().recoverStale(), 1, 'المهمة العالقة تعود للطابور بعد إعادة التشغيل');
         const run = await t.service.printWorker().runOnce();
         assert.equal(run.processed[0].ok, true);
         const printed = await t.call('GET', '/api/v1/kitchen/print-jobs');
@@ -95,6 +98,15 @@ test('خدمة: بيع POS يثبت تذكرة وطابور طباعة، وإع�
         assert.match(text, /تذكرة مطبخ/);
         assert.match(text, /شاورما/);
         assert.ok(t.service.eventLog().listAfter({ afterId: 0, prefix: 'kitchen.ticket.' }).events.length >= 1);
+        t.service.eventLog().append({
+            tenantId: t.service.db().tenantId, type: 'kitchen.ticket.updated',
+            branchId: 'other-branch', data: { ticket: { id: 'other' } }
+        });
+        const scopedEvents = t.service.eventLog().listAfter({ afterId: 0, prefix: 'kitchen.ticket.', branchId });
+        assert.ok(scopedEvents.events.length >= 1);
+        assert.ok(scopedEvents.events.every(event => event.branchId === branchId), 'لا تتسرب أحداث فرع آخر');
+        assert.equal(t.service.printQueue().list({ branchId: 'other-branch' }).length, 0);
+        assert.equal(t.service.printQueue().list({ branchId }).length, 1);
     } finally {
         await t.stop();
         rmSync(dataDir, { recursive: true, force: true });

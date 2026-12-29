@@ -1,7 +1,7 @@
 // ============================================================
 //  شاشة المطبخ (KDS) — تذاكر حسب الحالة والمحطة، بأزمنة انتظار
 // ============================================================
-import { kitchenBoard, DEFAULT_KITCHEN_STATIONS } from '../../domain/tables.js';
+import { kitchenBoard } from '../../domain/tables.js';
 import { sourceLabel, kitchenStations } from '../../domain/kitchen.js';
 import { createEventStream } from '../../connect/event-stream.js';
 import { kpiCard, panel, button, badge, esc, num, emptyState, selectField } from '../components.js';
@@ -18,7 +18,10 @@ function ask(message) {
 }
 
 function stationLabel(ctx, id) {
-    const stations = ctx.state.settings?.kitchenStations || DEFAULT_KITCHEN_STATIONS;
+    const stations = kitchenStations(ctx.state, {
+        branchId: ctx.branchId === 'all' ? null : ctx.branchId,
+        includeInactive: true
+    });
     return stations.find(row => row.id === id)?.name || id || 'main';
 }
 
@@ -88,7 +91,7 @@ export default {
         ].join('');
         return `
         <div class="grid grid-4">
-            ${kpiCard({ label: 'تذاكر مفتوحة', value: num(board.stats.open), icon: 'kitchen-set', tone: board.stats.open ? 'accent' : 'ok', hint: `جديدة ${num(board.stats.new)} • تحضير ${num(board.stats.preparing)}` })}
+            ${kpiCard({ label: 'تذاكر مفتوحة', value: num(board.stats.open), icon: 'kitchen-set', tone: board.stats.open ? 'accent' : 'ok', hint: `جديدة ${num(board.stats.new)} • تحضير ${num(board.stats.preparing)} • متوسط ${num(board.stats.avgAge || 0)} د` })}
             ${kpiCard({ label: 'جاهزة للتقديم', value: num(board.stats.ready), icon: 'bell-concierge', tone: board.stats.ready ? 'ok' : 'default', hint: 'بانتظار النادل' })}
             ${kpiCard({ label: 'متأخرة', value: num(board.stats.late), icon: 'clock', tone: board.stats.late ? 'danger' : 'ok', hint: `الحد ${num(ctx.settings.kitchenLateMinutes || 15)} دقيقة` })}
             ${kpiCard({ label: 'المحطة', value: station === 'all' ? 'الكل' : esc(stations.find(row => row.id === station)?.name || station), icon: 'filter', hint: `${num(stations.length)} محطات معرّفة` })}
@@ -116,10 +119,13 @@ export default {
         const app = ctx.app;
         const serviceMode = app.store?.mode === 'service' && app.transport;
         const streamBranch = ctx.branchId && ctx.branchId !== 'all' ? ctx.branchId : null;
-        if (app._kdsStream && app._kdsStreamBranch !== streamBranch) {
+        const branchChanged = app._kdsStreamBranch !== undefined && app._kdsStreamBranch !== streamBranch;
+        if (app._kdsStream && branchChanged) {
             try { app._kdsStream.close(); } catch { /* ignore */ }
             app._kdsStream = null;
         }
+        // لا نستأنف بمعرّف حدث من فرع آخر؛ أحداث الفرع الجديد الأقدم كانت ستُفقد.
+        if (branchChanged) { app._kdsLastEventId = 0; app._kdsPrintStats = null; }
         if (serviceMode && !app._kdsStream) {
             app._kdsStreamStatus = 'connecting';
             app._kdsStreamBranch = streamBranch;
@@ -145,6 +151,7 @@ export default {
                         }
                     } else if (event.event === 'kitchen.printer.status') {
                         app._kdsPrinterStatus = event.data || null;
+                        loadPrintStats();
                     } else if (event.event === 'kitchen.station.updated' || event.event === 'kitchen.printer.updated') {
                         app.store.reload?.().catch?.(() => {});
                     }
@@ -173,14 +180,15 @@ export default {
                 try { await app.store.reload(); } catch { /* SSE هو المسار الأساسي */ }
             }, 60000);
         }
-        const loadPrintStats = async () => {
+        async function loadPrintStats() {
             if (!serviceMode || !app.can?.('kitchen.view')) return;
             try {
-                const result = await app.transport.request('GET', '/api/v1/kitchen/printers');
+                const branchQuery = streamBranch ? `?branchId=${encodeURIComponent(streamBranch)}` : '';
+                const result = await app.transport.request('GET', `/api/v1/kitchen/printers${branchQuery}`);
                 app._kdsPrintStats = result?.stats || null;
                 if (app.route === 'kitchen') app.rerender();
             } catch { /* الطباعة ليست شرطاً للعرض */ }
-        };
+        }
         loadPrintStats();
         root.addEventListener('change', event => {
             const target = event.target.closest('[name=kdsStation]');

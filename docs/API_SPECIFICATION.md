@@ -379,10 +379,13 @@ Content-Type: application/json  # للطلبات المتغيرة
 | `/api/v1/events?channels=kitchen&branchId=` | GET | `kitchen.view` | SSE؛ `Last-Event-ID` في الترويسة، `id:` لكل حدث |
 | `/api/v1/kitchen/stations` | GET | `kitchen.view` | المحطات الفعلية |
 | `/api/v1/kitchen/stations` | POST | `kitchen.manage` | `{ stations: [{id,name,order,active}], idempotencyKey }` |
-| `/api/v1/kitchen/printers` | GET | `kitchen.view` | طابعات + `lastJob` + `stats` |
+| `/api/v1/kitchen/printers` | GET | `kitchen.view` | طابعات + `lastJob` + `stats`؛ `?branchId=` |
 | `/api/v1/kitchen/printers` | POST | `kitchen.printers.manage` | `{ action: save|delete|test, ... }` |
-| `/api/v1/kitchen/print-jobs` | GET | `kitchen.print` | `status`, `limit≤500`, `offset` |
+| `/api/v1/kitchen/print-jobs` | GET | `kitchen.print` | `status`, `branchId`, `limit≤500`, `offset` |
 | `/api/v1/kitchen/print-jobs` | POST | حسب الإجراء | `retry` (`kitchen.print`), `cancel` (`kitchen.printers.manage`), `reprint` (`kitchen.reprint`), `mark-printed` (`kitchen.print`) |
+
+إجراءات المهام تقبل `branchId` اختيارياً وترفض المهمة إن كانت لفرع آخر.
+مهام `printing` العالقة تُعاد إلى `queued` عند إعادة تشغيل الخدمة.
 
 إضافات `POST /api/v1/tables/actions`:
 
