@@ -25,7 +25,8 @@ export function createJournal({ date, memo = '', lines = [], refType = 'manual',
             account: String(l.account || ''),
             debit: Math.max(0, Math.round(Number(l.debit) || 0)),
             credit: Math.max(0, Math.round(Number(l.credit) || 0)),
-            memo: l.memo ? String(l.memo).slice(0, 160) : ''
+            memo: l.memo ? String(l.memo).slice(0, 160) : '',
+            ...(l.costCenterId ? { costCenterId: String(l.costCenterId).slice(0, 80) } : {})
         }))
         .filter(l => l.account && (l.debit > 0 || l.credit > 0));
 

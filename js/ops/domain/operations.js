@@ -327,6 +327,12 @@ export function createEmptyState(tenant = {}) {
         recipes: [],
         fees: [],
         employeeAdvances: [],
+        financialAccounts: [],
+        financialTransfers: [],
+        reconciliations: [],
+        financialPeriods: [],
+        costCenters: [],
+        costAllocations: [],
         accounts: mergeChartOfAccounts(DEFAULT_COA),
         journals: [],
         sales: [],
@@ -339,7 +345,7 @@ export function createEmptyState(tenant = {}) {
         sessions: [],
         domains: [],
         auditLog: [],
-        counters: { sales: 0, purchase: 0, journal: 0, delivery: 0, advance: 0, settlement: 0 },
+        counters: { sales: 0, purchase: 0, journal: 0, delivery: 0, advance: 0, settlement: 0, transfer: 0 },
         meta: { version: 1, createdAt: new Date().toISOString() }
     };
 }
@@ -366,6 +372,12 @@ function cloneState(state) {
             settlements: (advance.settlements || []).map(entry => ({ ...entry })),
             history: (advance.history || []).map(entry => ({ ...entry }))
         })),
+        financialAccounts: (state.financialAccounts || []).map(account => ({ ...account, history: (account.history || []).map(entry => ({ ...entry })) })),
+        financialTransfers: (state.financialTransfers || []).map(transfer => ({ ...transfer, history: (transfer.history || []).map(entry => ({ ...entry })) })),
+        reconciliations: (state.reconciliations || []).map(record => ({ ...record, rows: (record.rows || []).map(row => ({ ...row })), internals: (record.internals || []).map(row => ({ ...row })), variances: (record.variances || []).map(row => ({ ...row })) })),
+        financialPeriods: (state.financialPeriods || []).map(period => ({ ...period, history: (period.history || []).map(entry => ({ ...entry })) })),
+        costCenters: (state.costCenters || []).map(center => ({ ...center })),
+        costAllocations: (state.costAllocations || []).map(allocation => ({ ...allocation, targets: (allocation.targets || []).map(target => ({ ...target })) })),
         couponUses: { ...(state.couponUses || {}) },
         coupons: [...(state.coupons || [])],
         deliveries: [...(state.deliveries || [])],
