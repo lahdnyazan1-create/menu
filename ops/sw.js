@@ -1,10 +1,10 @@
 // ============================================================
 //  Lamsa Ops — Service Worker (مولَّد آلياً بواسطة tools/build-pwa.mjs)
 //  لا تُعدّل هذا الملف يدوياً: أي تعديل يُستبدل عند إعادة البناء.
-//  الإصدار: eba678a9ce65
+//  الإصدار: 545479815c8e
 // ============================================================
 
-const CACHE_VERSION = 'lamsa-ops-eba678a9ce65';
+const CACHE_VERSION = 'lamsa-ops-545479815c8e';
 const SHELL = [
     "/js/ops/connect/local-transport.js",
     "/js/ops/connect/service-store.js",
@@ -15,9 +15,12 @@ const SHELL = [
     "/js/ops/core/version.js",
     "/js/ops/domain/alerts.js",
     "/js/ops/domain/coa.js",
+    "/js/ops/domain/cost-centers.js",
     "/js/ops/domain/delivery.js",
     "/js/ops/domain/employee-advances.js",
     "/js/ops/domain/fees.js",
+    "/js/ops/domain/finance-reports.js",
+    "/js/ops/domain/financial-accounts.js",
     "/js/ops/domain/forecast.js",
     "/js/ops/domain/import-schema.js",
     "/js/ops/domain/inventory.js",
@@ -25,7 +28,9 @@ const SHELL = [
     "/js/ops/domain/loyalty.js",
     "/js/ops/domain/operations.js",
     "/js/ops/domain/payments.js",
+    "/js/ops/domain/periods.js",
     "/js/ops/domain/recipes.js",
+    "/js/ops/domain/reconciliation.js",
     "/js/ops/domain/sales.js",
     "/js/ops/domain/subscription.js",
     "/js/ops/ui/actions.js",
@@ -40,6 +45,7 @@ const SHELL = [
     "/js/ops/ui/views/dashboard.js",
     "/js/ops/ui/views/drivers.js",
     "/js/ops/ui/views/fees.js",
+    "/js/ops/ui/views/finance.js",
     "/js/ops/ui/views/inventory.js",
     "/js/ops/ui/views/loyalty.js",
     "/js/ops/ui/views/menu.js",
