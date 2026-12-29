@@ -15,6 +15,19 @@ import { newId, normalizeHostname, isValidHostname } from '../core/id.js';
 import { pct } from '../core/money.js';
 import { createEmployeeAdvance, updateEmployeeAdvance, approveEmployeeAdvance, payEmployeeAdvance, settleEmployeeAdvance, cancelEmployeeAdvance } from '../domain/employee-advances.js';
 import { normalizeFee } from '../domain/fees.js';
+import {
+    createFinancialAccount, updateFinancialAccount, toggleFinancialAccount, createTransfer,
+    approveTransfer, cancelTransfer, recordWalletFee, assertGlAccountActive, assertPaymentMethodActive
+} from '../domain/financial-accounts.js';
+import {
+    buildReconciliation, saveReconciliation, manualMatch, unmatch, recordVariance,
+    closeReconciliation
+} from '../domain/reconciliation.js';
+import {
+    ensureFinancialPeriods, closeFinancialPeriod, reopenFinancialPeriod, assertFinancialPeriodOpen
+} from '../domain/periods.js';
+import { saveCostCenter, toggleCostCenter, saveAllocation } from '../domain/cost-centers.js';
+
 
 export function createActions(app) {
     const get = () => app.store.getState();
@@ -53,6 +66,8 @@ export function createActions(app) {
         // ---------------- البيع ----------------
         async commitSale(draft) {
             try {
+                assertFinancialPeriodOpen(get(), new Date(`${String(draft?.date || new Date().toISOString().slice(0, 10)).slice(0, 10)}T12:00:00`));
+                for (const payment of draft?.payments || []) assertPaymentMethodActive(get(), payment.method);
                 // خدمة محلية: السيرفر هو من يسعّر ويكتب. لا سقوط لحفظ محلي
                 // بعد فشل الطلب حتى لا تُنشأ فاتورة مزدوجة.
                 if (app.store.mode === 'service' && app.store.commitSale) {
@@ -188,6 +203,8 @@ export function createActions(app) {
             }
             return perform(
                 () => {
+                    assertFinancialPeriodOpen(get());
+                    assertPaymentMethodActive(get(), refundAccount || 'cash');
                     const result = ops.refundSaleCompletely(get(), saleId, {
                         amount, reason, refundAccount, by: app.user?.name || 'manager'
                     });
@@ -526,6 +543,8 @@ export function createActions(app) {
             return perform(
                 () => {
                     const state = get();
+                    assertFinancialPeriodOpen(state, new Date(`${String(date || new Date().toISOString().slice(0, 10)).slice(0, 10)}T12:00:00`));
+                    for (const line of lines || []) assertGlAccountActive(state, line.account);
                     const journal = createJournal({ date, memo, lines, refType: supplierId ? 'supplier' : refType, refId: supplierId, createdBy: app.user?.name });
                     journal.id = `JV-M-${newId('')}`.slice(0, 18).toUpperCase();
                     if (branchId) journal.branchId = branchId;
@@ -643,6 +662,211 @@ export function createActions(app) {
                 fail(err);
                 return null;
             }
+        },
+
+        // ---------------- المالية الموحدة (Batch 03) ----------------
+        async saveFinanceAccount(payload = {}) {
+            if (app.store.mode === 'service' && app.store.saveFinanceAccount) {
+                try { const result = await app.store.saveFinanceAccount(payload); ok(payload.id ? 'تم تحديث الحساب المالي' : 'تم إنشاء الحساب المالي'); app.rerender(); return result?.account || result; }
+                catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const result = payload.id ? updateFinancialAccount(get(), payload.id, { ...payload, by: app.user?.name || 'manager' }) : createFinancialAccount(get(), { ...payload, by: app.user?.name || 'manager' });
+                set(result.state);
+                return result.account;
+            }, payload.id ? 'تم تحديث الحساب المالي' : 'تم إنشاء الحساب المالي');
+        },
+
+        async toggleFinanceAccount(accountId, active = null) {
+            if (app.store.mode === 'service' && app.store.toggleFinanceAccount) {
+                try { const result = await app.store.toggleFinanceAccount(accountId, active); app.rerender(); return result; }
+                catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const result = toggleFinancialAccount(get(), accountId, { by: app.user?.name || 'manager', active });
+                set(result.state);
+                return result.account;
+            }, 'تم تغيير حالة الحساب المالي');
+        },
+
+        async createFinanceTransfer(payload = {}) {
+            if (app.store.mode === 'service' && app.store.createFinanceTransfer) {
+                try { const result = await app.store.createFinanceTransfer(payload); ok(`تم تسجيل التحويل ${result?.transfer?.number || ''}`.trim()); app.rerender(); return result?.transfer || result; }
+                catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const result = createTransfer(get(), { ...payload, by: app.user?.name || 'cashier' });
+                set(result.state);
+                return result.transfer;
+            }, 'تم تسجيل التحويل المالي');
+        },
+
+        async approveFinanceTransfer(transferId) {
+            if (app.store.mode === 'service' && app.store.approveFinanceTransfer) {
+                try { const result = await app.store.approveFinanceTransfer(transferId); ok('تم اعتماد التحويل'); app.rerender(); return result?.transfer || result; }
+                catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const result = approveTransfer(get(), transferId, { by: app.user?.name || 'manager' });
+                set(result.state);
+                return result.transfer;
+            }, 'تم اعتماد التحويل');
+        },
+
+        async cancelFinanceTransfer(transferId, reason = '', status = 'cancelled') {
+            if (app.store.mode === 'service' && app.store.cancelFinanceTransfer) {
+                try { const result = await app.store.cancelFinanceTransfer(transferId, { reason, status }); ok('تم عكس التحويل'); app.rerender(); return result?.transfer || result; }
+                catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const result = cancelTransfer(get(), transferId, { by: app.user?.name || 'manager', reason, status });
+                set(result.state);
+                return result.transfer;
+            }, 'تم عكس التحويل');
+        },
+
+        async walletFee(accountId, payload = {}) {
+            if (app.store.mode === 'service' && app.store.walletFee) {
+                try { const result = await app.store.walletFee(accountId, payload); ok('تم تسجيل عمولة المحفظة'); app.rerender(); return result; }
+                catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const result = recordWalletFee(get(), accountId, { ...payload, by: app.user?.name || 'cashier' });
+                set(result.state);
+                return result.transfer;
+            }, 'تم تسجيل عمولة المحفظة');
+        },
+
+        async walletMove(accountId, action, payload = {}) {
+            if (app.store.mode === 'service' && app.store.walletMove) {
+                try { const result = await app.store.walletMove(accountId, action, payload); ok('تم تسجيل حركة المحفظة'); app.rerender(); return result; }
+                catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const fromAccountId = action === 'deposit' ? payload.accountId : accountId;
+                const toAccountId = action === 'deposit' ? accountId : payload.accountId;
+                const result = createTransfer(get(), {
+                    ...payload, fromAccountId, toAccountId,
+                    reason: payload.reason || (action === 'deposit' ? 'إيداع في المحفظة' : 'سحب من المحفظة'),
+                    kind: 'wallet_transfer', by: app.user?.name || 'cashier'
+                });
+                set(result.state);
+                return result.transfer;
+            }, 'تم تسجيل حركة المحفظة');
+        },
+
+        async previewReconciliation(payload = {}) {
+            if (app.store.mode === 'service' && app.store.previewReconciliation) {
+                try { return await app.store.previewReconciliation(payload); }
+                catch (err) { fail(err); return null; }
+            }
+            try {
+                const built = buildReconciliation(get(), { ...payload, by: app.user?.name || 'accountant' });
+                return { ok: true, ...built };
+            } catch (err) { fail(err); return null; }
+        },
+
+        async saveReconciliation(payload = {}) {
+            if (app.store.mode === 'service' && app.store.saveReconciliation) {
+                try { const result = await app.store.saveReconciliation(payload); ok('تم حفظ سجل المطابقة'); app.rerender(); return result; }
+                catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const built = buildReconciliation(get(), { ...payload, by: app.user?.name || 'accountant' });
+                set(saveReconciliation(get(), built.reconciliation, { by: app.user?.name || 'accountant' }));
+                return built.reconciliation;
+            }, 'تم حفظ سجل المطابقة');
+        },
+
+        async reconciliationAction(reconciliationId, action, payload = {}) {
+            if (app.store.mode === 'service' && app.store.reconciliationAction) {
+                try { const result = await app.store.reconciliationAction(reconciliationId, action, payload); ok('تم تنفيذ إجراء المطابقة'); app.rerender(); return result; }
+                catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const state = get();
+                if (action === 'match') return set(manualMatch(state, reconciliationId, payload.externalRowId, { ...payload, by: app.user?.name || 'accountant' }));
+                if (action === 'unmatch') return set(unmatch(state, reconciliationId, payload.externalRowId, { ...payload, by: app.user?.name || 'accountant' }));
+                if (action === 'variance') {
+                    const result = recordVariance(state, reconciliationId, { ...payload, by: app.user?.name || 'accountant' });
+                    set(result.state);
+                    return result;
+                }
+                if (action === 'close') return set(closeReconciliation(state, reconciliationId, { ...payload, by: app.user?.name || 'accountant' }));
+                throw new Error('إجراء مطابقة غير معروف');
+            }, 'تم تنفيذ إجراء المطابقة');
+        },
+
+        async ensureFinancePeriods(year) {
+            if (app.store.mode === 'service' && app.store.ensureFinancePeriods) {
+                try { const result = await app.store.ensureFinancePeriods(year); ok('تم تجهيز فترات السنة'); app.rerender(); return result; }
+                catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const next = { ...get(), financialPeriods: ensureFinancialPeriods(get(), year) };
+                set(next);
+                return next.financialPeriods;
+            }, 'تم تجهيز فترات السنة');
+        },
+
+        async closeFinancePeriod(periodId, payload = {}) {
+            if (app.store.mode === 'service' && app.store.closeFinancePeriod) {
+                try { const result = await app.store.closeFinancePeriod(periodId, payload); ok('تم إقفال الفترة المالية'); app.rerender(); return result; }
+                catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const next = closeFinancialPeriod(get(), periodId, { ...payload, by: app.user?.name || 'manager', exceptionApprovedBy: payload.exceptionApprovedBy || app.user?.name || 'manager' });
+                set(next);
+                return next.financialPeriods.find(period => period.id === periodId);
+            }, 'تم إقفال الفترة المالية');
+        },
+
+        async reopenFinancePeriod(periodId, reason) {
+            if (app.store.mode === 'service' && app.store.reopenFinancePeriod) {
+                try { const result = await app.store.reopenFinancePeriod(periodId, { reason }); ok('تمت إعادة فتح الفترة'); app.rerender(); return result; }
+                catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const next = reopenFinancialPeriod(get(), periodId, { by: app.user?.name || 'manager', reason });
+                set(next);
+                return next.financialPeriods.find(period => period.id === periodId);
+            }, 'تمت إعادة فتح الفترة');
+        },
+
+        async saveCostCenter(payload = {}) {
+            if (app.store.mode === 'service' && app.store.saveCostCenter) {
+                try { const result = await app.store.saveCostCenter(payload); ok('تم حفظ مركز التكلفة'); app.rerender(); return result?.center || result; }
+                catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const next = saveCostCenter(get(), payload);
+                set(next);
+                return next.costCenters.find(center => center.code === String(payload.code || '').trim().toUpperCase());
+            }, 'تم حفظ مركز التكلفة');
+        },
+
+        async toggleCostCenter(centerId) {
+            if (app.store.mode === 'service' && app.store.toggleCostCenter) {
+                try { const result = await app.store.toggleCostCenter(centerId); app.rerender(); return result; }
+                catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const next = toggleCostCenter(get(), centerId);
+                set(next);
+                return next.costCenters.find(center => center.id === centerId);
+            }, 'تم تغيير حالة مركز التكلفة');
+        },
+
+        async saveCostAllocation(payload = {}) {
+            if (app.store.mode === 'service' && app.store.saveCostAllocation) {
+                try { const result = await app.store.saveCostAllocation(payload); ok('تم حفظ توزيع التكلفة'); app.rerender(); return result; }
+                catch (err) { fail(err); return null; }
+            }
+            return perform(() => {
+                const next = saveAllocation(get(), { ...payload, by: app.user?.name || 'manager' });
+                set(next);
+                return next.costAllocations.slice(-1)[0];
+            }, 'تم حفظ توزيع التكلفة');
         },
 
         // ---------------- الورديات ----------------
@@ -1561,6 +1785,21 @@ const ACTION_PERMISSIONS = {
     saveRecipe: 'recipes.manage',
     applyPrice: 'menu.manage',
     addJournal: 'accounting.journal',
+    saveFinanceAccount: 'finance.accounts.manage',
+    toggleFinanceAccount: 'finance.accounts.manage',
+    createFinanceTransfer: 'finance.transfers.create',
+    approveFinanceTransfer: 'finance.transfers.approve',
+    cancelFinanceTransfer: 'finance.transfers.approve',
+    walletFee: 'finance.transfers.approve',
+    walletMove: 'finance.transfers.create',
+    saveReconciliation: 'finance.reconciliation.manage',
+    reconciliationAction: 'finance.reconciliation.manage',
+    ensureFinancePeriods: 'finance.periods.close',
+    closeFinancePeriod: 'finance.periods.close',
+    reopenFinancePeriod: 'finance.periods.reopen',
+    saveCostCenter: 'finance.cost-centers.manage',
+    toggleCostCenter: 'finance.cost-centers.manage',
+    saveCostAllocation: 'finance.cost-centers.manage',
     paySupplier: 'accounting.journal',
     recordSupplierPrepayment: 'accounting.journal',
     applySupplierPrepayment: 'accounting.journal',

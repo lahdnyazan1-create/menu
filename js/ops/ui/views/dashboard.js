@@ -454,9 +454,13 @@ function openExpenseModal(ctx, { kind: initialKind = 'expense', title = null, me
                     <option value="1010">بنك</option>
                     <option value="1020">محفظة إلكترونية</option>
                 </select></label>
-                <label class="field"><span class="field-label">الفرع / مركز التكلفة</span><select name="branchId">
+                <label class="field"><span class="field-label">الفرع</span><select name="branchId">
                     ${branches.map(b => `<option value="${esc(b.id)}" ${b.id === defaultBranch ? 'selected' : ''}>${esc(b.name)}</option>`).join('') || '<option value="">عام</option>'}
                 </select></label>
+                ${(state.costCenters || []).some(center => center.active !== false) ? `<label class="field"><span class="field-label">مركز التكلفة (اختياري)</span><select name="costCenterId">
+                    <option value="">بدون — يظهر في «غير موزع»</option>
+                    ${(state.costCenters || []).filter(center => center.active !== false).map(center => `<option value="${esc(center.id)}">${esc(center.code)} — ${esc(center.name)}</option>`).join('')}
+                </select></label>` : ''}
                 <label class="field"><span class="field-label">ضريبة مدخلات ${vatRate}%</span><select name="vatIncluded">
                     <option value="1">نعم — المبلغ شامل الضريبة</option>
                     <option value="0">لا — بلا ضريبة</option>
@@ -515,7 +519,7 @@ function openExpenseModal(ctx, { kind: initialKind = 'expense', title = null, me
                             { account: data.paymentAccount, debit: 0, credit: cents }
                         ]
                         : [
-                            { account: data.expenseAccount, debit: net, credit: 0 },
+                            { account: data.expenseAccount, debit: net, credit: 0, ...(data.costCenterId ? { costCenterId: data.costCenterId } : {}) },
                             ...(vatCents ? [{ account: '1300', debit: vatCents, credit: 0 }] : []),
                             { account: data.paymentAccount, debit: 0, credit: cents }
                         ];

@@ -60,7 +60,7 @@ const nav = (hash) => {
 if (app.textContent.length > 1000) pass('إقلاع القشرة', `${app.textContent.length} حرفاً`);
 else fail('إقلاع القشرة', 'مخرجات فارغة');
 
-const routes = ['dashboard', 'pos', 'sales', 'inventory', 'recipes', 'accounting',
+const routes = ['dashboard', 'pos', 'sales', 'inventory', 'recipes', 'accounting', 'finance',
     'drivers', 'loyalty', 'branches', 'ai', 'settings', 'menu', 'staff', 'fees'];
 for (const route of routes) {
     nav(route);
