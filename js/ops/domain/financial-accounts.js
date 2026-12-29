@@ -130,7 +130,12 @@ export function financialAccountLedger(state = {}, account = {}, { from = null, 
 
 export function financialAccountStatement(state = {}, account = {}, { from = null, to = null } = {}) {
     const opening = from ? financialAccountBalance(state, account, { to: dayKey(addDays(new Date(`${String(from).slice(0, 10)}T12:00:00`), -1)) }) : 0;
-    const rows = financialAccountLedger(state, account, { from, to });
+    const ledger = financialAccountLedger(state, account, { from, to });
+    let running = opening;
+    const rows = ledger.map(row => {
+        running += row.debit - row.credit;
+        return { ...row, balance: running };
+    });
     const totalIn = rows.reduce((total, row) => total + row.debit, 0);
     const totalOut = rows.reduce((total, row) => total + row.credit, 0);
     return {
