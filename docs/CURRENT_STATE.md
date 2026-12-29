@@ -1,6 +1,6 @@
 # Lamsa Menu — الحالة الحالية (CURRENT_STATE)
 
-> **الفرع:** `arena/99270195-menu` · **القاعدة:** `main` (PR #30 مفتوح — غير مدموج) · **آخر دفعة:** 4 (الصالة/الحجوزات/KDS)
+> **الفرع:** `arena/99270195-menu` · **القاعدة:** `main` (PR #30 مفتوح — غير مدموج) · **آخر دفعة:** 5 (المطبخ الموحّد/SSE/الطباعة)
 > **التاريخ:** 2026-12-21 · **الإصدار:** V3 Local-First Hybrid
 >
 > هذا المستند يصف الكود الحالي فقط. المستندات التاريخية عن «الكتابة السحابية
@@ -28,7 +28,7 @@
 | `platform-service/sync/order-delivery-worker.mjs` | سحب الطلبات، تحقق توقيع v2، تثبيت، ACK صارم |
 | `platform-service/sync/publishing-agent.mjs` | Snapshot منقّى + SHA-256 + HMAC + history/rollback |
 | `platform-service/sync/signatures.mjs` | مرآة توقيع v2 للتطبيق المحزّم (لا يستورد `functions/`) |
-| `platform-service/migrations/001..004` | فهارس، inbox، outbox، بصمة idempotency |
+| `platform-service/migrations/001..005` | فهارس، inbox، outbox، بصمة idempotency، سجل أحداث وطابور طباعة |
 | `functions/public-orders.js` | استقبال الطلب، إعادة تسعير، `pending_delivery`، `createdAtIso` |
 | `functions/publishing.js` | نشر موقّع إلى `menu_versions/published` |
 | `functions/order-delivery.js` | `list` مرقّم + `ack` |
@@ -43,10 +43,16 @@
 | `manager/index.html` | لوحة مدير للقراءة فقط + CSV من النسخة المنشورة |
 | `js/tenant-editor.js` | `loadPublishedMenu`، محرر منيو معطّل، `saveMenuToDb` يرمي |
 | `js/ops/**` | واجهة التشغيل المحلية + إدارة الأجهزة + الصالة/النادل/KDS |
-| `js/ops/domain/tables.js` | مناطق وطاولات وجلسات وحجوزات وتذاكر مطبخ — مع dispatcher واحد للسيرفر والواجهة |
+| `js/ops/domain/tables.js` | مناطق وطاولات وجلسات وحجوزات — dispatcher واحد للسيرفر والواجهة |
+| `js/ops/domain/kitchen.js` | محرك تذاكر المطبخ الموحّد لكل المصادر + المحطات + الفروقات |
+| `js/ops/domain/kitchen-print.js` | قالب تذكرة المطبخ العربي (نص/HTML) |
+| `js/ops/domain/printers.js` | إعداد الطابعات ومحطاتها |
+| `js/ops/connect/event-stream.js` | عميل SSE مع إعادة اتصال واستئناف |
+| `platform-service/print/*` | طابور طباعة SQLite + عامل + محوّل شبكة/ملف |
 | `js/ops/ui/views/tables.js` | خريطة الصالة والحجوزات وإعداد الطاولات |
 | `js/ops/ui/views/waiter.js` | شاشة النادل: طلب/إرسال/نقل/دمج/تقسيم/تسوية |
-| `js/ops/ui/views/kitchen.js` | KDS: أعمدة الحالة، المحطات، التأخير |
+| `js/ops/ui/views/kitchen.js` | KDS لحظي عبر SSE: كل المصادر، المحطات، التأخير، إلغاء صنف، إعادة فتح |
+| `js/ops/ui/views/printers.js` | إدارة المحطات/الطابعات/الطابور/الأخطاء/إعادة الطباعة |
 | `desktop/main.js` | Electron: خدمة 127.0.0.1، جلسة محلية، smoke، ترخيص إلزامي |
 | `tools/windows/Lamsa.iss` | مثبّت Inno Setup (لا يحذف بيانات المستخدم) |
 
@@ -56,7 +62,8 @@
 |---|---|---|
 | صحة/جلسة | `GET /health`, `POST /api/auth/login`, `POST /api/local/session` | جهاز/جلسة حسب المسار |
 | قراءة | `GET /api/state`, `/api/v1/categories`, `/api/v1/products` | جلسة + صلاحية عرض |
-| بيع | `POST /api/v1/sales` | `sales.create` + ميزة + ترخيص |
+| بيع | `POST /api/v1/sales` | `sales.create` + ميزة + ترخيص — يثبت تذكرة مطبخ مع الفاتورة |
+| مطبخ/طباعة | `/api/v1/kitchen/printers|print-jobs|stations`, `/api/v1/events` | `kitchen.*` + ترخيص |
 | كتالوج | `POST/PATCH /api/v1/categories|products` | صلاحية + ميزة + ترخيص |
 | نشر | `POST /api/v1/publishing/publish` | `settings.manage` + توقيع HMAC |
 | طلبات | `GET /api/v1/orders/inbox`, `POST .../sync` | `sales.view/create` |

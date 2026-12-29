@@ -371,3 +371,30 @@ Content-Type: application/json  # للطلبات المتغيرة
 - رفض قاعدة العمل: `422` مع `error` و`message` عربيين.
 - `session.settle` يتطلب `tables.operate` + `sales.create`، ويُنشئ فاتورة/قيداً/مخزوناً عبر نفس محرك البيع.
 - `/api/v1/sales` يرفض `TABLE_HAS_OPEN_SESSION` إذا أُرسل `tableId` لطاولة لها جلسة مفتوحة؛ التسوية من `session.settle` فقط.
+
+## 16. المطبخ الموحّد والبث والطباعة (الدفعة 5)
+
+| المسار | الطريقة | الصلاحية | ملاحظات |
+|---|---|---|---|
+| `/api/v1/events?channels=kitchen&branchId=` | GET | `kitchen.view` | SSE؛ `Last-Event-ID` في الترويسة، `id:` لكل حدث |
+| `/api/v1/kitchen/stations` | GET | `kitchen.view` | المحطات الفعلية |
+| `/api/v1/kitchen/stations` | POST | `kitchen.manage` | `{ stations: [{id,name,order,active}], idempotencyKey }` |
+| `/api/v1/kitchen/printers` | GET | `kitchen.view` | طابعات + `lastJob` + `stats` |
+| `/api/v1/kitchen/printers` | POST | `kitchen.printers.manage` | `{ action: save|delete|test, ... }` |
+| `/api/v1/kitchen/print-jobs` | GET | `kitchen.print` | `status`, `limit≤500`, `offset` |
+| `/api/v1/kitchen/print-jobs` | POST | حسب الإجراء | `retry` (`kitchen.print`), `cancel` (`kitchen.printers.manage`), `reprint` (`kitchen.reprint`), `mark-printed` (`kitchen.print`) |
+
+إضافات `POST /api/v1/tables/actions`:
+
+- `ticket.item.cancel` → `kitchen.update`: `{ id, lineId?|index?, reason? }`
+- `ticket.reopen` → `kitchen.update + kitchen.manage`: `{ id, reason? }`
+
+تذاكر المطبخ تُنشأ أيضاً من:
+
+- `POST /api/v1/sales` داخل نفس معاملة `db.applyCommit` (POS/توصيل).
+- `POST /api/v1/orders/inbox/:id/ack` قبل وسم الطلب `acked` (أونلاين).
+- `session.send` للطاولات (فروقات فقط، مع دمج في التذكرة المفتوحة).
+
+أنواع أحداث SSE: `kitchen.ticket.created|updated|cancelled|ready`,
+`kitchen.station.updated`, `kitchen.printer.updated`, `kitchen.printer.status`.
+`event: reset` يعني فجوة في السجل ويجب إعادة تحميل الحالة.

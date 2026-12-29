@@ -116,3 +116,25 @@
 - **تسوية الطاولة** (`session.settle`) تتطلب `tables.operate` + `sales.create` على السيرفر.
 - إخفاء زر في الواجهة ليس حماية؛ كل إجراء يُعاد فحصه على السيرفر.
 - الوضع المحلي بلا خدمة يبقى محمياً بجلسة الجهاز/الترخيص، لكن سلطة العملية في الوضع الخدمي هي السيرفر.
+
+## 8) صلاحيات المطبخ والطباعة (الدفعة 5)
+
+| الصلاحية | المعنى | تُفرض في |
+|---|---|---|
+| `kitchen.manage` | إدارة محطات المطبخ وإعادة فتح التذاكر | `POST /api/v1/kitchen/stations`, `ticket.reopen` |
+| `kitchen.print` | عرض طابور الطباعة وتأكيد طباعة المتصفح | `GET/POST /api/v1/kitchen/print-jobs` (`retry`, `mark-printed`) |
+| `kitchen.reprint` | إعادة طباعة مهمة | `POST /api/v1/kitchen/print-jobs` (`reprint`) |
+| `kitchen.printers.manage` | إدارة الطابعات وربط المحطات | `POST /api/v1/kitchen/printers` (`save/delete/test`), `cancel` |
+
+| الدور | kitchen.view | kitchen.update | kitchen.manage | kitchen.print | kitchen.reprint | kitchen.printers.manage |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| owner | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| manager | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| cashier | ✅ | — | — | ✅ | — | — |
+| waiter | ✅ | — | — | — | — | — |
+| kitchen | ✅ | ✅ | — | ✅ | — | — |
+
+- `GET /api/v1/kitchen/printers` متاح بـ`kitchen.view` حتى يستطيع KDS عرض
+  حالة الطابور دون منح صلاحية الإدارة.
+- البث `channels=kitchen` يتطلب `kitchen.view` عند الاشتراك؛ التصفية حسب
+  الفرع إضافية وليست بديلاً عن عزل المستأجر في ملف SQLite.
