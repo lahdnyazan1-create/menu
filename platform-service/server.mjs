@@ -29,8 +29,13 @@ import {
     commitSale, refundSaleCompletely, openShift, closeShift,
     receiveDirect, recordWaste, stockCount, transferStock, addInventoryItem,
     createPurchaseOrder, sendPurchaseOrder, receivePurchaseOrder, supplierBalance,
-    collectReceivable, shiftSummary
+    collectReceivable, recordCustomerAdvance, applyCustomerCredit,
+    recordSupplierPrepayment, applySupplierPrepayment, shiftSummary
 } from '../js/ops/domain/operations.js';
+import {
+    createEmployeeAdvance, updateEmployeeAdvance, approveEmployeeAdvance, payEmployeeAdvance,
+    settleEmployeeAdvance, cancelEmployeeAdvance
+} from '../js/ops/domain/employee-advances.js';
 import { createRecipe } from '../js/ops/domain/recipes.js';
 import { createJournal, journalForVatSettlement } from '../js/ops/domain/ledger.js';
 import { sequenceRef } from '../js/ops/core/id.js';
@@ -39,6 +44,33 @@ import { purchaseOrders, normalizePurchaseLines, normalizeReceiptLines } from '.
 import { recipeCostView, normalizeRecipeInput } from './domain/recipes.mjs';
 import { journalList, trialBalance, validateJournalInput } from './domain/accounting.mjs';
 import { vatSummary, fiscalPeriods, periodOverlap, validatePeriod } from './domain/vat.mjs';
+import {
+    financialAccountById, financialAccountStatement, assertGlAccountActive, assertPaymentMethodActive,
+    financialAccountsOverview, financeSummary, createFinancialAccount, updateFinancialAccount,
+    toggleFinancialAccount, createTransfer, approveTransfer, cancelTransfer, recordWalletFee,
+    transferReport, FIN_ACCOUNT_KINDS
+} from '../js/ops/domain/financial-accounts.js';
+import {
+    buildReconciliation, saveReconciliation, reconciliationById, manualMatch, unmatch,
+    recordVariance, closeReconciliation, reconciliationReport, unmatchedReport, parseStatementCsv
+} from '../js/ops/domain/reconciliation.js';
+import {
+    ensureFinancialPeriods, financialPeriodsOf, financialPeriodFor, closeFinancialPeriod,
+    reopenFinancialPeriod, periodPreflight, assertFinancialPeriodOpen
+} from '../js/ops/domain/periods.js';
+import {
+    saveCostCenter, toggleCostCenter, costCenterTree, costCenterReport,
+    saveAllocation, allocationsOf, ALLOCATION_METHODS, costCentersOf
+} from '../js/ops/domain/cost-centers.js';
+import {
+    unifiedFinanceReport, cashFlowReport, commissionsReport,
+    branchComparison, liquidityReport, reportCsv, defaultReportRange
+} from '../js/ops/domain/finance-reports.js';
+import {
+    dispatchTableAction, floorSnapshot, kitchenBoard, upcomingReservations,
+    DEFAULT_KITCHEN_STATIONS
+} from '../js/ops/domain/tables.js';
+
 import {
     createCategory, updateCategory, deleteCategory,
     createProduct, updateProduct, deleteProduct,
@@ -56,6 +88,12 @@ import { resolveRolePermissions, isTenantRole, PLATFORM_ROLES } from '../js/plat
 import { TENANT_ROLES } from '../js/platform/roles.js';
 import { validateImport, IMPORT_SCHEMA, IMPORT_MAX_BYTES } from '../js/ops/domain/import-schema.js';
 import { normalizeTenantPatch, normalizeCustomerInput, normalizeSettingsPatch, normalizeBranchInput } from './domain/profile.mjs';
+import { appendKitchenTickets, reopenKitchenTicket } from '../js/ops/domain/kitchen.js';
+import { normalizeKitchenPrinter } from '../js/ops/domain/printers.js';
+import { createEventLog } from './events/event-log.mjs';
+import { createPrintQueue } from './print/queue.mjs';
+import { createPrintWorker } from './print/worker.mjs';
+import { createPrintAdapter } from './print/adapters.mjs';
 
 const MAX_BODY = 2 * 1024 * 1024;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -397,9 +435,22 @@ export function buildServerSaleDraft(state, body = {}, { allowCredit = false } =
         customerName: body.customerName ? String(body.customerName).slice(0, 120) : null,
         notes: body.notes ? String(body.notes).slice(0, 500) : '',
         table: body.table ? String(body.table).slice(0, 40) : null,
+        tableId: body.tableId ? String(body.tableId).slice(0, 80) : null,
+        guestCount: body.guestCount == null ? null : Math.max(1, Math.min(100, Math.round(Number(body.guestCount) || 1))),
         allowCredit,
+        orderId: body.orderId ? String(body.orderId).slice(0, 120) : null,
         sessionId
     };
+    if (draft.tableId) {
+        const table = (state.diningTables || []).find(entry => entry.id === draft.tableId);
+        if (!table || table.branchId !== branchId || table.active === false) {
+            throw saleError('UNKNOWN_TABLE', 'الطاولة غير معروفة أو لا تتبع هذا الفرع');
+        }
+        if (!draft.table) draft.table = table.number;
+        const openSession = (state.tableSessions || []).find(session => session.tableId === table.id
+            && ['open', 'billing'].includes(session.status));
+        if (openSession) throw saleError('TABLE_HAS_OPEN_SESSION', 'الطاولة عليها جلسة مفتوحة — سوِّ الفاتورة من شاشة النادل');
+    }
     if (draft.couponCode && !(state.coupons || []).some(c => c.code === draft.couponCode && c.active !== false)) {
         throw saleError('INVALID_COUPON', 'كوبون غير صالح');
     }
@@ -422,11 +473,26 @@ export function stateForServerSale(docs, tenantId) {
     const purchaseSequences = (state.purchaseOrders || [])
         .map(order => Number(String(order.number || '').split('-').pop()))
         .filter(Number.isFinite);
+    const advanceMax = (state.employeeAdvances || [])
+        .map(advance => Number(String(advance.number || '').split('-').pop()))
+        .filter(Number.isFinite);
+    const settlementMax = (state.employeeAdvances || [])
+        .flatMap(advance => (advance.settlements || []).map(entry => Number(String(entry.number || '').split('-').pop())))
+        .filter(Number.isFinite);
+    const sequenceMax = (rows, field = 'number') => {
+        const values = (rows || []).map(row => Number(String(row?.[field] || '').split('-').pop())).filter(Number.isFinite);
+        return values.length ? Math.max(...values) : 0;
+    };
     state.counters = {
         ...(state.counters || {}),
         sales: sequences.length ? Math.max(...sequences) : 0,
         journal: journalSequences.length ? Math.max(...journalSequences) : 0,
-        purchase: purchaseSequences.length ? Math.max(...purchaseSequences) : 0
+        purchase: purchaseSequences.length ? Math.max(...purchaseSequences) : 0,
+        advance: advanceMax.length ? Math.max(...advanceMax) : 0,
+        settlement: settlementMax.length ? Math.max(...settlementMax) : 0,
+        session: sequenceMax(state.tableSessions),
+        reservation: sequenceMax(state.reservations),
+        ticket: sequenceMax(state.kitchenTickets)
     };
     return state;
 }
@@ -489,6 +555,7 @@ export function createLocalService({
     autoStartDelivery = true,
     autoStartOutbox = true,
     autoLicenseAgent = true,
+    autoStartPrint = true,
     // حدود المصادقة قابلة للضبط في الاختبارات فقط؛ القيم الافتراضية إنتاجية.
     loginWindowMs = LOGIN_WINDOW_MS,
     loginMaxAttempts = LOGIN_MAX_ATTEMPTS,
@@ -558,6 +625,44 @@ export function createLocalService({
     let deliveryWorker = null;
     let licenseAgent = null;
 
+    // سجل الأحداث والطباعة مرتبطان بملف SQLite الحالي؛ يُعاد بناؤهما بعد الاستعادة.
+    let eventLog = createEventLog({ db });
+    let printQueue = createPrintQueue({ db, tenantId: tenantSlug });
+    let printWorker = null;
+    try { eventLog.trim(); } catch (error) { logger.warn?.('[events] trim failed', error?.message); }
+
+    function currentKitchenState() {
+        return stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+    }
+
+    function currentPrinters() {
+        return currentKitchenState().kitchenPrinters || [];
+    }
+
+    function createKitchenWorker() {
+        try { printQueue.recoverStale(); } catch (error) { logger.warn?.('[print] recover failed', error?.message); }
+        const worker = createPrintWorker({
+            queue: printQueue,
+            getPrinters: currentPrinters,
+            adapter: createPrintAdapter(),
+            intervalMs: 3000,
+            onJob: ({ job, ok }) => {
+                if (!job) return;
+                try {
+                    broadcastEvent('kitchen.printer.status', {
+                        printerId: job.printerId,
+                        jobId: job.id,
+                        status: job.status,
+                        ticketId: job.ticketId
+                    }, { branchId: job.branchId, actor: 'printer-worker' });
+                } catch { /* لا يفشل الطباعة بسبب البث */ }
+            }
+        });
+        if (autoStartPrint) worker.start();
+        return worker;
+    }
+    printWorker = createKitchenWorker();
+
     function getLicenseAgent() {
         if (!licenseAgent) {
             licenseAgent = createLicenseAgent({
@@ -574,8 +679,12 @@ export function createLocalService({
     function rebindAfterRestore() {
         try { outbox.stop(); } catch { /* ignore */ }
         try { deliveryWorker?.stop(); } catch { /* ignore */ }
+        try { printWorker?.stop(); } catch { /* ignore */ }
         deliveryWorker = null;
         licenseAgent = null;
+        eventLog = createEventLog({ db });
+        printQueue = createPrintQueue({ db, tenantId: tenantSlug });
+        printWorker = createKitchenWorker();
         outbox = createOutbox({ db, logger });
         if (autoStartOutbox) {
             try { outbox.start({ handlers: outboxHandlers() }); } catch (error) { logger.warn?.('[outbox] restart failed', error?.message); }
@@ -599,11 +708,125 @@ export function createLocalService({
         return deliveryWorker;
     }
 
-    function broadcastEvent(type, data) {
-        const frame = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
-        for (const client of [...eventClients]) {
-            try { client.write(frame); } catch { eventClients.delete(client); }
+    /**
+     * كتابة الحدث في SQLite أولاً ثم بثه للمشتركين. لا يرمي خطأ إلى مسار
+     * البيع/الإجراء؛ غياب البث أو فشل الطابعة لا يلغي عملية ناجحة.
+     */
+    function broadcastEvent(type, data, { branchId = null, actor = null } = {}) {
+        let row = null;
+        try {
+            row = eventLog.append({ tenantId, type, data, branchId, actor });
+        } catch (error) {
+            logger.warn?.('[events] persist failed', error?.message);
         }
+        const frame = row
+            ? `id: ${row.id}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`
+            : `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+        for (const client of [...eventClients]) {
+            if (branchId && client.branchId && client.branchId !== branchId) continue;
+            if (client.channels === 'kitchen' && !String(type).startsWith('kitchen.')) continue;
+            try { client.res.write(frame); } catch { eventClients.delete(client); }
+        }
+        return row;
+    }
+
+    function publishTicketEvent(action, ticket, actor = null) {
+        if (!ticket) return null;
+        const type = `kitchen.ticket.${action}`;
+        try {
+            db.audit({ actor: actor || 'system', action: type, detail: `${ticket.number || ticket.id} • ${ticket.station || ''}` });
+        } catch { /* التدقيق لا يمنع البث */ }
+        return broadcastEvent(type, { ticket, branchId: ticket.branchId || null }, {
+            branchId: ticket.branchId || null, actor
+        });
+    }
+
+    function publishTickets(tickets = [], actor = null) {
+        const rows = [];
+        for (const ticket of tickets) {
+            const row = publishTicketEvent('created', ticket, actor);
+            if (row) rows.push(row);
+        }
+        return rows;
+    }
+
+    function publishTicketStatus(ticket, actor = null) {
+        if (!ticket) return null;
+        const action = ticket.status === 'cancelled' ? 'cancelled'
+            : ticket.status === 'ready' ? 'ready' : 'updated';
+        return publishTicketEvent(action, ticket, actor);
+    }
+
+    /** طابور الطباعة fail-open: لا يُفشل تذكرة أو بيعاً. */
+    function queuePrintJobs(tickets = [], actor = null) {
+        if (!Array.isArray(tickets) || !tickets.length) return [];
+        try {
+            const state = currentKitchenState();
+            const branchNames = Object.fromEntries((state.branches || []).map(branch => [branch.id, branch.name || branch.id]));
+            return printQueue.enqueueTickets(tickets, {
+                printers: state.kitchenPrinters || [],
+                tenantName: state.tenant?.name || '',
+                branchNames,
+                createdBy: actor || 'system'
+            });
+        } catch (error) {
+            logger.warn?.('[print] enqueue failed', error?.message);
+            return [];
+        }
+    }
+
+    /**
+     * قبول طلب أونلاين = إنشاء تذاكر المطبخ في معاملة ذرّية، ثم وسم الصندوق.
+     * الطلب غير المقبول لا ينتج تذكرة. التكرار لا يضاعف (dedupeKey + ops_log).
+     */
+    function createTicketsForInboxOrder(row, actor = 'system') {
+        let order = null;
+        try { order = JSON.parse(row.payload || '{}'); } catch { order = null; }
+        if (!order || !Array.isArray(order.items) || !order.items.length) return [];
+        const current = currentKitchenState();
+        const branchId = (current.branches || []).some(branch => branch.id === order.branchId)
+            ? order.branchId
+            : (current.branches?.[0]?.id || 'main');
+        const items = order.items.map(item => {
+            const product = (current.products || []).find(entry => String(entry.id) === String(item.productId || item.id));
+            const modifiers = Array.isArray(item.modifiers)
+                ? item.modifiers.map(entry => entry?.name || entry).filter(Boolean).join('، ')
+                : '';
+            return {
+                productId: item.productId || item.id || product?.id || null,
+                name: item.name || product?.name || 'صنف',
+                qty: item.qty ?? item.quantity ?? 1,
+                note: [item.note || item.notes || '', modifiers].filter(Boolean).join(' — ')
+            };
+        });
+        const reference = order.location || order.table || order.number || order.orderNumber || null;
+        const next = structuredClone(current);
+        const tickets = appendKitchenTickets(next, {
+            items,
+            branchId,
+            source: 'online',
+            orderId: row.cloud_id,
+            tableNumber: reference ? String(reference).slice(0, 40) : null,
+            tableName: reference ? String(reference).slice(0, 40) : null,
+            customerName: order.customerName || null,
+            tenantId
+        }, { by: actor, dedupeKey: `order:${row.cloud_id}` });
+        if (!tickets.length) return [];
+        const ops = diffState(current, next);
+        if (!ops.length) return [];
+        const committed = db.applyCommit({
+            idempotencyKey: `inbox:kitchen:${row.id}`,
+            actor,
+            ops,
+            atomic: true
+        });
+        if (committed.conflicts?.length) {
+            throw Object.assign(new Error('تعارض أثناء إنشاء تذاكر الطلب'), { status: 409 });
+        }
+        db.audit({ actor, action: 'order.inbox.tickets', detail: `${row.cloud_id} • ${tickets.length}` });
+        publishTickets(tickets, actor);
+        queuePrintJobs(tickets, actor);
+        return tickets;
     }
 
     function requestHostname(req) {
@@ -737,6 +960,20 @@ export function createLocalService({
 
     function forbidden(res, code, message, details = {}) {
         json(res, 403, { ok: false, error: code, message, ...details });
+    }
+
+    function requireOpenFinancialPeriod(res, current, date = new Date()) {
+        try {
+            assertFinancialPeriodOpen(current, new Date(`${String(date).slice(0, 10)}T12:00:00`));
+            return true;
+        } catch (error) {
+            json(res, 409, {
+                ok: false, error: error.code || 'FINANCIAL_PERIOD_CLOSED',
+                message: error.message || 'الفترة المالية مقفلة — لا يمكن الترحيل فيها',
+                period: error.period || null
+            });
+            return false;
+        }
     }
 
     function requirePermission(res, user, permission) {
@@ -921,6 +1158,63 @@ export function createLocalService({
         db.setConfig(config);
         const state = entitlements();
         json(res, 200, { ok: true, license: state.ent.license.state, features: state.ent.enabled.length });
+    }
+
+    /**
+     * تثبيت عملية مالية: idempotency + تفويض مخازن + diffState + applyCommit.
+     * يعيد true إذا أرسل الرد، حتى يعود المسار مباشرة.
+     */
+    function commitFinance(res, { current, next, action, token, user, body = {}, result = {}, detail = '', authorizeStores = null, onCommitted = null }) {
+        const ops = diffState(current, next);
+        if (!ops.length) {
+            json(res, 200, { ok: true, duplicate: true, ...result });
+            return true;
+        }
+        // القيود هنا نظامية ناتجة عن العملية المالية وليست كتابة يدوية؛
+        // نتحقق من صلاحية المخزن المالي/الفترة نفسها، لا من accounting.journal.
+        let gateOps = ops.filter(op => !['journals', 'auditLog'].includes(String(op.store))
+            && !(op.store === 'financialAccounts' && op.payload?.system === true));
+        // عمليات مركّبة (مثل تسوية طاولة) تُفحص على مخازنها الجوهرية فقط؛
+        // قيود المحاسبة والمخزون نظامية وتُنتج عن البيع نفسه.
+        if (Array.isArray(authorizeStores)) gateOps = gateOps.filter(op => authorizeStores.includes(op.store));
+        if (gateOps.length && !authorizeOps(res, user, gateOps)) return true;
+        const fingerprint = sha256(stableStringify({ ...body, idempotencyKey: undefined }));
+        const key = `finance:${action}:${token}:${fingerprint.slice(0, 16)}`;
+        // فرق مهم: db.applyCommit يكتب سطر _commit بالمفتاح الكامل، وسطراً
+        // لكل عملية بلاحقة. نبحث عن _commit أولاً ثم عن إعادة استخدام التوكن.
+        const committedBefore = db.raw.prepare('SELECT result FROM ops_log WHERE key = ?').get(key);
+        if (committedBefore) {
+            let stored = null;
+            try { stored = JSON.parse(committedBefore.result || 'null'); } catch { stored = null; }
+            json(res, 200, { ok: true, duplicate: true, result: stored });
+            return true;
+        }
+        const prior = db.raw.prepare('SELECT key FROM ops_log WHERE key LIKE ? LIMIT 1').get(`finance:${action}:${token}:%`);
+        if (prior) {
+            json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح العملية استُخدم لطلب مالي مختلف' });
+            return true;
+        }
+        let committed;
+        try {
+            committed = db.applyCommit({ idempotencyKey: key, actor: user.email, ops, atomic: true });
+        } catch (error) {
+            json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت العملية المالية' });
+            return true;
+        }
+        if (committed.conflicts?.length) {
+            json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّرت البيانات المالية أثناء العملية', conflicts: committed.conflicts });
+            return true;
+        }
+        // نخزّن نتيجة العملية نفسها في سطر _commit حتى تُعيد إعادة المحاولة
+        // النتيجة الأصلية (رقم الفاتورة/الجلسة) لا سجل العمليات فقط.
+        try {
+            db.raw.prepare('UPDATE ops_log SET result = ? WHERE key = ?').run(JSON.stringify(result), key);
+        } catch { /* السجل ليس جزءاً من الذرّية المالية */ }
+        db.audit({ actor: user.email, action: `finance.${action}.v1`, detail: detail || action });
+        // الأحداث/الطباعة بعد التثبيت فقط. أي فشل هنا لا يلغي العملية الناجحة.
+        try { onCommitted?.({ committed, result, current, next }); } catch (error) { logger.warn?.('[events] post-commit', error?.message); }
+        json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), ...result });
+        return true;
     }
 
     const requestHandler = async (req, res) => {
@@ -1209,19 +1503,90 @@ export function createLocalService({
             }
 
             if (route === 'GET /api/v1/events') {
+                const channels = url.searchParams.get('channels') || 'all';
+                if (!['all', 'kitchen'].includes(channels)) {
+                    json(res, 400, { ok: false, error: 'INVALID_CHANNEL' });
+                    return;
+                }
+                // قناة المطبخ تتحقق من الصلاحية عند الاشتراك، لا عند كل حدث.
+                if (channels === 'kitchen' && !requirePermission(res, user, 'kitchen.view')) return;
+                const branchId = url.searchParams.get('branchId') || null;
+                if (branchId) {
+                    const branchExists = db.getDoc('branches', branchId)
+                        || db.state({ since: 0 }).docs.some(doc => doc.store === 'branches' && doc.id === branchId && !doc.deleted);
+                    if (!branchExists) {
+                        json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                        return;
+                    }
+                }
+                const lastRaw = req.headers['last-event-id'] || url.searchParams.get('lastEventId');
+                let lastId = null;
+                if (lastRaw != null && String(lastRaw).trim() !== '') {
+                    const parsed = Number(lastRaw);
+                    if (!Number.isInteger(parsed) || parsed < 0) {
+                        json(res, 400, { ok: false, error: 'INVALID_LAST_EVENT_ID' });
+                        return;
+                    }
+                    lastId = parsed;
+                }
+                const bounds = eventLog.bounds();
+                const latest = bounds.latest || 0;
                 res.writeHead(200, {
                     'content-type': 'text/event-stream; charset=utf-8',
                     'cache-control': 'no-cache, no-transform',
                     connection: 'keep-alive',
                     'x-accel-buffering': 'no'
                 });
-                res.write(`retry: 3000\nevent: ready\ndata: ${JSON.stringify({ at: new Date().toISOString(), tenantId })}\n\n`);
-                eventClients.add(res);
+                res.write('retry: 3000\n');
+                const client = { res, channels, branchId, lastId: lastId ?? latest };
+                eventClients.add(client);
+                let replayed = 0;
+                let reset = false;
+                if (lastId != null && lastId < latest) {
+                    // فجوة في السجل (تقليم/انقطاع طويل): نطلب لقطة كاملة بدل بث ناقص.
+                    if (bounds.oldest && lastId + 1 < bounds.oldest) {
+                        reset = true;
+                    } else {
+                        let cursor = lastId;
+                        for (let page = 0; page < 4; page += 1) {
+                            const result = eventLog.listAfter({
+                                afterId: cursor,
+                                limit: 500,
+                                prefix: channels === 'kitchen' ? 'kitchen.' : null,
+                                branchId
+                            });
+                            if (!result.events.length) break;
+                            for (const event of result.events) {
+                                res.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event.data)}\n\n`);
+                                cursor = event.id;
+                                replayed += 1;
+                            }
+                            if (!result.hasMore) break;
+                        }
+                        const remaining = eventLog.listAfter({
+                            afterId: cursor, limit: 1,
+                            prefix: channels === 'kitchen' ? 'kitchen.' : null,
+                            branchId
+                        });
+                        if (remaining.events.length) reset = true;
+                        client.lastId = cursor;
+                    }
+                }
+                if (reset) {
+                    res.write(`id: ${latest}\nevent: reset\ndata: ${JSON.stringify({ reason: 'EVENT_GAP', latest })}\n\n`);
+                    client.lastId = latest;
+                }
+                res.write(`id: ${latest}\nevent: ready\ndata: ${JSON.stringify({
+                    at: new Date().toISOString(), tenantId, channels, branchId, replayed, reset
+                })}\n\n`);
                 const timer = setInterval(() => {
-                    try { res.write(`event: ping\ndata: ${Date.now()}\n\n`); } catch { /* ignore */ }
+                    try { res.write(`: ping ${Date.now()}\n\n`); } catch { /* ignore */ }
                 }, 15000);
                 timer.unref?.();
-                req.on('close', () => { clearInterval(timer); eventClients.delete(res); });
+                req.on('close', () => {
+                    clearInterval(timer);
+                    eventClients.delete(client);
+                });
                 return;
             }
 
@@ -1669,11 +2034,25 @@ export function createLocalService({
                         return;
                     }
                     const at = new Date().toISOString();
+                    let tickets = [];
+                    try {
+                        tickets = createTicketsForInboxOrder(row, user.email);
+                    } catch (error) {
+                        json(res, error?.status || 500, {
+                            ok: false, error: error?.code || 'KITCHEN_TICKETS_FAILED',
+                            message: error?.message || 'تعذر إنشاء تذاكر المطبخ — الطلب ما زال معلّقاً'
+                        });
+                        return;
+                    }
                     db.raw.prepare("UPDATE online_order_inbox SET status = 'acked', ack_at = ?, ack_by = ? WHERE id = ? AND status = 'pending'")
                         .run(at, user.email, row.id);
                     db.audit({ actor: user.email, action: 'order.inbox.ack', detail: row.cloud_id });
                     broadcastEvent('order.ack', { id: row.id, cloudId: row.cloud_id, status: 'acked', ackAt: at });
-                    json(res, 200, { ok: true, duplicate: false, order: { id: row.id, cloudId: row.cloud_id, status: 'acked', ackAt: at } });
+                    json(res, 200, {
+                        ok: true, duplicate: false,
+                        order: { id: row.id, cloudId: row.cloud_id, status: 'acked', ackAt: at },
+                        kitchenTicketIds: tickets.map(ticket => ticket.id)
+                    });
                     return;
                 }
                 if (req.method === 'GET') {
@@ -1993,6 +2372,13 @@ export function createLocalService({
                 }
                 const fingerprint = saleRequestFingerprint(draftInput);
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                if (!requireOpenFinancialPeriod(res, current, draftInput.date || new Date())) return;
+                try {
+                    for (const payment of draftInput.payments || []) assertPaymentMethodActive(current, payment.method);
+                } catch (error) {
+                    json(res, 409, { ok: false, error: 'FINANCIAL_ACCOUNT_DISABLED', message: error.message });
+                    return;
+                }
                 const existing = (current.sales || []).find(sale => sale.saleToken === token);
                 if (existing) {
                     if (!existing.saleFingerprint || existing.saleFingerprint !== fingerprint) {
@@ -2098,6 +2484,12 @@ export function createLocalService({
                     return;
                 }
                 db.audit({ actor: user.email, action: 'sale.v1', detail: `${saved.number || saved.id} • ${((saved.total || 0) / 100).toFixed(2)}` });
+                // التذاكر أُثبتت مع الفاتورة. البث والطباعة بعد التثبيت فقط.
+                const saleTickets = (result.state.kitchenTickets || []).filter(ticket => (saved.kitchenTicketIds || []).includes(ticket.id));
+                if (saleTickets.length) {
+                    publishTickets(saleTickets, user.email);
+                    queuePrintJobs(saleTickets, user.email);
+                }
                 json(res, 200, {
                     ok: true,
                     duplicate: false,
@@ -2150,6 +2542,9 @@ export function createLocalService({
                     json(res, 404, { ok: false, error: 'SALE_NOT_FOUND', message: 'الفاتورة غير موجودة' });
                     return;
                 }
+                if (!requireOpenFinancialPeriod(res, current, body.date || new Date())) return;
+                try { assertPaymentMethodActive(current, refundAccount || 'cash'); }
+                catch (error) { json(res, 409, { ok: false, error: 'FINANCIAL_ACCOUNT_DISABLED', message: error.message }); return; }
 
                 // مفتاح الاسترداد عالمي: لا يُعاد استخدامه لفاتورة أخرى ولا لطلب مختلف.
                 let tokenOwner = null;
@@ -2432,6 +2827,339 @@ export function createLocalService({
                 return;
             }
 
+            // ---- رصيد دائن/دفعة مقدمة للعميل، وخصمه على فاتورة ----
+            const advancePath = url.pathname.match(/^\/api\/v1\/customers\/([A-Za-z0-9:_\-.]{1,120})\/advance$/);
+            const creditApplyPath = url.pathname.match(/^\/api\/v1\/customers\/([A-Za-z0-9:_\-.]{1,120})\/credit-apply$/);
+            if ((advancePath || creditApplyPath) && req.method === 'POST') {
+                if (!requirePermission(res, user, 'sales.create')) return;
+                const customerId = (advancePath || creditApplyPath)[1];
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const amount = Number(body.amount);
+                if (!Number.isInteger(amount) || amount <= 0 || amount > 100_000_000) {
+                    json(res, 400, { ok: false, error: 'INVALID_AMOUNT', message: 'القيمة غير صالحة' });
+                    return;
+                }
+                const date = body.date ? String(body.date).slice(0, 10) : null;
+                if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+                    json(res, 400, { ok: false, error: 'INVALID_DATE', message: 'التاريخ غير صالح' });
+                    return;
+                }
+                const memo = String(body.memo || '').slice(0, 240);
+                const branchId = body.branchId ? String(body.branchId).slice(0, 40) : null;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const customer = (current.customers || []).find(entry => entry.id === customerId);
+                if (!customer) {
+                    json(res, 404, { ok: false, error: 'CUSTOMER_NOT_FOUND', message: 'العميل غير موجود' });
+                    return;
+                }
+                let result;
+                let paymentAccount = null;
+                let saleId = null;
+                try {
+                    if (advancePath) {
+                        paymentAccount = String(body.paymentAccount || '1000');
+                        if (!['1000', '1010', '1020'].includes(paymentAccount)) {
+                            json(res, 400, { ok: false, error: 'INVALID_PAYMENT_ACCOUNT', message: 'حساب الاستلام غير مدعوم' });
+                            return;
+                        }
+                        const fingerprint = sha256(stableStringify({ customerId, amount, paymentAccount, date, memo })).slice(0, 16);
+                        result = recordCustomerAdvance(current, {
+                            customerId, amount, paymentAccount, date, memo, branchId,
+                            by: user.email, token, fingerprint
+                        });
+                        if (result.duplicate) {
+                            const storedDoc = db.getDoc('customers', customerId);
+                            json(res, 200, {
+                                ok: true,
+                                duplicate: true,
+                                customer: storedDoc ? { id: storedDoc.id, ...(storedDoc.data || {}) } : result.customer,
+                                journal: result.journal,
+                                entry: result.entry
+                            });
+                            return;
+                        }
+                        const currentDoc = db.getDoc('customers', customerId);
+                        const operations = diffState(current, result.state).map(op => (
+                            op.store === 'customers' && op.id === customerId
+                                ? { ...op, baseVersion: currentDoc?.version }
+                                : op
+                        ));
+                        const committed = db.applyCommit({
+                            idempotencyKey: `customer-advance:${customerId}:${token}`,
+                            actor: user.email,
+                            ops: operations,
+                            atomic: true,
+                            overwriteStores: ['customers']
+                        });
+                        if (committed.conflicts?.length) {
+                            json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّر العميل أثناء الحفظ — أعد المحاولة', conflicts: committed.conflicts });
+                            return;
+                        }
+                        const stored = db.getDoc('customers', customerId);
+                        const saved = stored ? { id: stored.id, ...(stored.data || {}) } : null;
+                        const entry = (saved?.creditLedger || []).find(item => item.token === token);
+                        if (!entry) {
+                            json(res, 500, { ok: false, error: 'COMMIT_NOT_VERIFIED', message: 'لم تُثبت الدفعة المقدمة — أعد المحاولة' });
+                            return;
+                        }
+                        db.audit({ actor: user.email, action: 'customer.advance.v1', detail: `${customerId} • ${(amount / 100).toFixed(2)}` });
+                        json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), customer: saved, journal: result.journal, entry, cursor: committed.cursor });
+                        return;
+                    }
+                    saleId = String(body.saleId || '').trim();
+                    const sale = (current.sales || []).find(item => item.id === saleId);
+                    if (!sale) {
+                        json(res, 404, { ok: false, error: 'SALE_NOT_FOUND', message: 'الفاتورة غير موجودة' });
+                        return;
+                    }
+                    const fingerprint = sha256(stableStringify({ customerId, saleId, amount, date, memo })).slice(0, 16);
+                    result = applyCustomerCredit(current, {
+                        customerId, saleId, amount, date, memo,
+                        by: user.email, token, fingerprint
+                    });
+                    if (result.duplicate) {
+                        const storedSaleDoc = db.getDoc('sales', saleId);
+                        const storedCustomerDoc = db.getDoc('customers', customerId);
+                        json(res, 200, {
+                            ok: true,
+                            duplicate: true,
+                            customer: storedCustomerDoc ? { id: storedCustomerDoc.id, ...(storedCustomerDoc.data || {}) } : result.customer,
+                            sale: storedSaleDoc ? { id: storedSaleDoc.id, ...(storedSaleDoc.data || {}) } : result.sale,
+                            journal: result.journal,
+                            collection: result.collection
+                        });
+                        return;
+                    }
+                    const currentSaleDoc = db.getDoc('sales', saleId);
+                    const currentCustomerDoc = db.getDoc('customers', customerId);
+                    const operations = diffState(current, result.state).map(op => {
+                        if (op.store === 'sales' && op.id === saleId) return { ...op, baseVersion: currentSaleDoc?.version };
+                        if (op.store === 'customers' && op.id === customerId) return { ...op, baseVersion: currentCustomerDoc?.version };
+                        return op;
+                    });
+                    const committed = db.applyCommit({
+                        idempotencyKey: `customer-credit:${customerId}:${token}`,
+                        actor: user.email,
+                        ops: operations,
+                        atomic: true,
+                        overwriteStores: ['customers', 'sales']
+                    });
+                    if (committed.conflicts?.length) {
+                        json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّرت الفاتورة/العميل أثناء الخصم — أعد المحاولة', conflicts: committed.conflicts });
+                        return;
+                    }
+                    const storedSale = db.getDoc('sales', saleId);
+                    const savedSale = storedSale ? { id: storedSale.id, ...(storedSale.data || {}) } : null;
+                    const collection = (savedSale?.collections || []).find(item => item.token === token);
+                    if (!collection) {
+                        json(res, 500, { ok: false, error: 'COMMIT_NOT_VERIFIED', message: 'لم يُثبت خصم الرصيد — أعد المحاولة' });
+                        return;
+                    }
+                    const storedCustomer = db.getDoc('customers', customerId);
+                    const savedCustomer = storedCustomer ? { id: storedCustomer.id, ...(storedCustomer.data || {}) } : null;
+                    db.audit({ actor: user.email, action: 'customer.credit-apply.v1', detail: `${saleId} • ${(amount / 100).toFixed(2)}` });
+                    json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), customer: savedCustomer, sale: savedSale, journal: result.journal, collection, cursor: committed.cursor });
+                    return;
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'CREDIT_REJECTED', message: error?.message || 'تعذر تنفيذ العملية' });
+                    return;
+                }
+            }
+
+            // ---- سلف الموظفين: إنشاء/اعتماد/صرف/تسوية/إلغاء ----
+            const staffAdvancePath = url.pathname.match(/^\/api\/v1\/staff\/advances(?:\/([A-Za-z0-9:_\-.]{1,120})\/(edit|approve|pay|settle|cancel))?$/);
+            if (staffAdvancePath && req.method === 'POST') {
+                const advanceId = staffAdvancePath[1] || null;
+                const action = staffAdvancePath[2] || 'create';
+                const permission = {
+                    create: 'staff.advances.create', edit: 'staff.advances.create', approve: 'staff.advances.approve',
+                    pay: 'staff.advances.pay', settle: 'staff.advances.settle', cancel: 'staff.advances.cancel'
+                }[action];
+                if (!requirePermission(res, user, permission)) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const fingerprint = sha256(stableStringify({
+                    action, advanceId, employeeId: body.employeeId || null,
+                    amount: body.amount ?? null, method: body.method || null,
+                    paymentAccount: body.paymentAccount || null, date: body.date || null
+                })).slice(0, 16);
+                let result;
+                try {
+                    if (action === 'create') {
+                        result = createEmployeeAdvance(current, {
+                            employeeId: String(body.employeeId || '').trim(),
+                            amount: Number(body.amount),
+                            date: body.date || null,
+                            dueDate: body.dueDate || null,
+                            reason: String(body.reason || '').slice(0, 240),
+                            notes: String(body.notes || '').slice(0, 500),
+                            branchId: body.branchId ? String(body.branchId).slice(0, 40) : null,
+                            by: user.email, token
+                        });
+                    } else if (action === 'edit') {
+                        result = updateEmployeeAdvance(current, advanceId, {
+                            amount: body.amount == null ? null : Number(body.amount),
+                            date: body.date || null,
+                            dueDate: body.dueDate === undefined ? undefined : (body.dueDate || null),
+                            reason: body.reason == null ? null : String(body.reason).slice(0, 240),
+                            notes: body.notes == null ? null : String(body.notes).slice(0, 500),
+                            branchId: body.branchId === undefined ? undefined : (body.branchId || null),
+                            by: user.email
+                        });
+                    } else if (action === 'approve') {
+                        result = approveEmployeeAdvance(current, advanceId, { by: user.email });
+                    } else if (action === 'pay') {
+                        result = payEmployeeAdvance(current, advanceId, {
+                            paymentAccount: String(body.paymentAccount || '1000'),
+                            date: body.date || null, by: user.email, token, fingerprint
+                        });
+                    } else if (action === 'settle') {
+                        result = settleEmployeeAdvance(current, advanceId, {
+                            amount: Number(body.amount), method: String(body.method || 'cash'),
+                            date: body.date || null, notes: String(body.notes || '').slice(0, 500),
+                            approvedBy: body.approvedBy ? String(body.approvedBy).slice(0, 120) : user.email,
+                            by: user.email, token, fingerprint
+                        });
+                    } else {
+                        result = cancelEmployeeAdvance(current, advanceId, {
+                            by: user.email, reason: String(body.reason || '').slice(0, 240)
+                        });
+                    }
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'ADVANCE_REJECTED', message: error?.message || 'تعذر تنفيذ العملية' });
+                    return;
+                }
+                const advance = result.advance;
+                if (result.duplicate) {
+                    const storedDoc = db.getDoc('employeeAdvances', advance.id);
+                    json(res, 200, {
+                        ok: true, duplicate: true,
+                        advance: storedDoc ? { id: storedDoc.id, ...(storedDoc.data || {}) } : advance,
+                        journal: result.journal || null, settlement: result.settlement || null
+                    });
+                    return;
+                }
+                const currentDoc = db.getDoc('employeeAdvances', advance.id);
+                const operations = diffState(current, result.state).map(op => (
+                    op.store === 'employeeAdvances' && op.id === advance.id
+                        ? { ...op, baseVersion: currentDoc?.version }
+                        : op
+                ));
+                const committed = db.applyCommit({
+                    idempotencyKey: `staff-advance:${action}:${advance.id}:${token}`,
+                    actor: user.email, ops: operations, atomic: true
+                });
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّر سجل السلفة أثناء الحفظ — أعد المحاولة', conflicts: committed.conflicts });
+                    return;
+                }
+                const stored = db.getDoc('employeeAdvances', advance.id);
+                const saved = stored ? { id: stored.id, ...(stored.data || {}) } : null;
+                if (!saved) {
+                    json(res, 500, { ok: false, error: 'COMMIT_NOT_VERIFIED', message: 'لم تُثبت السلفة — أعد المحاولة' });
+                    return;
+                }
+                db.audit({ actor: user.email, action: `staff.advance.${action}.v1`, detail: `${advance.number} • ${(Number(advance.amount) / 100).toFixed(2)}` });
+                json(res, 200, {
+                    ok: true, duplicate: Boolean(committed.duplicate), advance: saved,
+                    journal: result.journal || null, settlement: result.settlement || null, cursor: committed.cursor
+                });
+                return;
+            }
+
+            // ---- دفعات مقدمة للمورد وخصمها من المستحقات ----
+            const prepayPath = url.pathname.match(/^\/api\/v1\/suppliers\/([A-Za-z0-9:_\-.]{1,120})\/prepay$/);
+            const prepayApplyPath = url.pathname.match(/^\/api\/v1\/suppliers\/([A-Za-z0-9:_\-.]{1,120})\/prepay-apply$/);
+            if ((prepayPath || prepayApplyPath) && req.method === 'POST') {
+                if (!requirePermission(res, user, 'accounting.journal')) return;
+                const supplierId = (prepayPath || prepayApplyPath)[1];
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const amount = Number(body.amount);
+                if (!Number.isInteger(amount) || amount <= 0 || amount > 100_000_000) {
+                    json(res, 400, { ok: false, error: 'INVALID_AMOUNT', message: 'القيمة غير صالحة' });
+                    return;
+                }
+                const date = body.date ? String(body.date).slice(0, 10) : null;
+                if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+                    json(res, 400, { ok: false, error: 'INVALID_DATE', message: 'التاريخ غير صالح' });
+                    return;
+                }
+                const memo = String(body.memo || '').slice(0, 240);
+                const branchId = body.branchId ? String(body.branchId).slice(0, 40) : null;
+                const paymentAccount = String(body.paymentAccount || '1000');
+                if (prepayPath && !['1000', '1010', '1020'].includes(paymentAccount)) {
+                    json(res, 400, { ok: false, error: 'INVALID_PAYMENT_ACCOUNT', message: 'حساب الدفع غير مدعوم' });
+                    return;
+                }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                if (!(current.suppliers || []).some(entry => entry.id === supplierId)) {
+                    json(res, 404, { ok: false, error: 'SUPPLIER_NOT_FOUND', message: 'المورد غير موجود' });
+                    return;
+                }
+                try {
+                    const fingerprint = sha256(stableStringify({ supplierId, amount, paymentAccount, date, memo, apply: Boolean(prepayApplyPath) })).slice(0, 16);
+                    const result = prepayPath
+                        ? recordSupplierPrepayment(current, { supplierId, amount, paymentAccount, date, memo, branchId, by: user.email, token, fingerprint })
+                        : applySupplierPrepayment(current, { supplierId, amount, date, memo, branchId, by: user.email, token, fingerprint });
+                    if (result.duplicate) {
+                        const storedDoc = db.getDoc('suppliers', supplierId);
+                        json(res, 200, {
+                            ok: true,
+                            duplicate: true,
+                            supplier: storedDoc ? { id: storedDoc.id, ...(storedDoc.data || {}) } : result.supplier,
+                            journal: result.journal,
+                            entry: result.entry
+                        });
+                        return;
+                    }
+                    const currentDoc = db.getDoc('suppliers', supplierId);
+                    const operations = diffState(current, result.state).map(op => (
+                        op.store === 'suppliers' && op.id === supplierId
+                            ? { ...op, baseVersion: currentDoc?.version }
+                            : op
+                    ));
+                    const committed = db.applyCommit({
+                        idempotencyKey: `supplier-prepay:${supplierId}:${token}`,
+                        actor: user.email,
+                        ops: operations,
+                        atomic: true,
+                        overwriteStores: ['suppliers']
+                    });
+                    if (committed.conflicts?.length) {
+                        json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّر المورد أثناء الحفظ — أعد المحاولة', conflicts: committed.conflicts });
+                        return;
+                    }
+                    const stored = db.getDoc('suppliers', supplierId);
+                    const saved = stored ? { id: stored.id, ...(stored.data || {}) } : null;
+                    const entry = (saved?.prepaidLedger || []).find(item => item.token === token);
+                    if (!entry) {
+                        json(res, 500, { ok: false, error: 'COMMIT_NOT_VERIFIED', message: 'لم تُثبت العملية — أعد المحاولة' });
+                        return;
+                    }
+                    db.audit({ actor: user.email, action: prepayPath ? 'supplier.prepay.v1' : 'supplier.prepay-apply.v1', detail: `${supplierId} • ${(amount / 100).toFixed(2)}` });
+                    json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), supplier: saved, journal: result.journal, entry, cursor: committed.cursor });
+                    return;
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'PREPAY_REJECTED', message: error?.message || 'تعذر تنفيذ العملية' });
+                    return;
+                }
+            }
+
             // ---- المحاسبة: قيود متوازنة وميزان مراجعة (M1.7) ----
             if (req.method === 'GET' && (url.pathname === '/api/v1/journals' || url.pathname === '/api/v1/accounting/trial-balance')) {
                 if (!requirePermission(res, user, 'accounting.view')) return;
@@ -2510,6 +3238,13 @@ export function createLocalService({
                         message: error?.message || 'قيد غير صالح',
                         debit: error?.debit, credit: error?.credit
                     });
+                    return;
+                }
+                try {
+                    assertFinancialPeriodOpen(current, new Date(`${normalized.date}T12:00:00`), 'الفترة المالية مقفلة — لا يمكن إضافة قيد في تاريخ مقفل');
+                    for (const line of normalized.lines) assertGlAccountActive(current, line.account);
+                } catch (error) {
+                    json(res, 409, { ok: false, error: error.code || 'FINANCIAL_PERIOD_CLOSED', message: error.message, period: error.period || null });
                     return;
                 }
                 const supplierId = body.supplierId ? String(body.supplierId) : null;
@@ -2606,7 +3341,7 @@ export function createLocalService({
                     return;
                 }
                 if (url.pathname === '/api/v1/fiscal-periods') {
-                    json(res, 200, { ok: true, periods: fiscalPeriods(current) });
+                    json(res, 200, { ok: true, periods: fiscalPeriods(current), financePeriods: financialPeriodsOf(current) });
                     return;
                 }
                 json(res, 200, {
@@ -2748,6 +3483,767 @@ export function createLocalService({
                 }
                 db.audit({ actor: user.email, action: 'vat.reopen.v1', detail: periodId });
                 json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), period: reopened });
+                return;
+            }
+
+            // ---- مركز الحسابات المالية والتحويلات والمطابقة والفترات ومراكز التكلفة (Batch 03) ----
+            if (req.method === 'GET' && url.pathname === '/api/v1/finance/accounts') {
+                if (!requirePermission(res, user, 'finance.accounts.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                json(res, 200, { ok: true, kinds: FIN_ACCOUNT_KINDS, ...financialAccountsOverview(current) });
+                return;
+            }
+
+            if (req.method === 'GET' && url.pathname === '/api/v1/finance/summary') {
+                if (!requirePermission(res, user, 'finance.accounts.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                json(res, 200, {
+                    ok: true,
+                    ...financeSummary(current, {
+                        from: url.searchParams.get('from') || null,
+                        to: url.searchParams.get('to') || null,
+                        branchId: url.searchParams.get('branchId') || null
+                    })
+                });
+                return;
+            }
+
+            if (req.method === 'POST' && url.pathname === '/api/v1/finance/accounts') {
+                if (!requirePermission(res, user, 'finance.accounts.manage')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let created;
+                try {
+                    created = createFinancialAccount(current, { ...body, by: user.email });
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'FINANCE_ACCOUNT_REJECTED', message: error.message });
+                    return;
+                }
+                const journal = created.account.openingJournalId
+                    ? (created.state.journals || []).find(entry => entry.id === created.account.openingJournalId) || null
+                    : null;
+                commitFinance(res, {
+                    current, next: created.state, action: 'accounts.create', token, user, body,
+                    result: { account: created.account, journal },
+                    detail: `${created.account.code} • ${created.account.name}`
+                });
+                return;
+            }
+
+            const financeAccountPath = url.pathname.match(/^\/api\/v1\/finance\/accounts\/([A-Za-z0-9_-]+)(\/statement|\/toggle)?$/);
+            if (financeAccountPath) {
+                const accountId = financeAccountPath[1];
+                const suffix = financeAccountPath[2] || '';
+                if (req.method === 'GET' && !suffix) {
+                    if (!requirePermission(res, user, 'finance.accounts.view')) return;
+                    const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                    const account = financialAccountById(current, accountId);
+                    if (!account) { json(res, 404, { ok: false, error: 'ACCOUNT_NOT_FOUND', message: 'الحساب المالي غير موجود' }); return; }
+                    json(res, 200, { ok: true, account: { ...account, balance: financialAccountsOverview(current).accounts.find(item => item.id === account.id)?.balance || 0 } });
+                    return;
+                }
+                if (req.method === 'GET' && suffix === '/statement') {
+                    if (!requirePermission(res, user, 'finance.accounts.view')) return;
+                    const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                    const account = financialAccountById(current, accountId);
+                    if (!account) { json(res, 404, { ok: false, error: 'ACCOUNT_NOT_FOUND', message: 'الحساب المالي غير موجود' }); return; }
+                    json(res, 200, {
+                        ok: true,
+                        ...financialAccountStatement(current, account, {
+                            from: url.searchParams.get('from') || null,
+                            to: url.searchParams.get('to') || null
+                        })
+                    });
+                    return;
+                }
+                if (req.method === 'PATCH' && !suffix) {
+                    if (!requirePermission(res, user, 'finance.accounts.manage')) return;
+                    const body = await readBody(req);
+                    const token = String(body.idempotencyKey || '').trim();
+                    if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                    const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                    let updated;
+                    try { updated = updateFinancialAccount(current, accountId, { ...body, by: user.email }); }
+                    catch (error) { json(res, 422, { ok: false, error: error.code || 'FINANCE_ACCOUNT_REJECTED', message: error.message }); return; }
+                    commitFinance(res, { current, next: updated.state, action: 'accounts.update', token, user, body, result: { account: updated.account } });
+                    return;
+                }
+                if (req.method === 'POST' && suffix === '/toggle') {
+                    if (!requirePermission(res, user, 'finance.accounts.manage')) return;
+                    const body = await readBody(req);
+                    const token = String(body.idempotencyKey || '').trim();
+                    if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                    const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                    let toggled;
+                    try { toggled = toggleFinancialAccount(current, accountId, { by: user.email, active: body.active }); }
+                    catch (error) { json(res, 422, { ok: false, error: error.code || 'FINANCE_ACCOUNT_REJECTED', message: error.message }); return; }
+                    commitFinance(res, { current, next: toggled.state, action: 'accounts.toggle', token, user, body, result: { account: toggled.account } });
+                    return;
+                }
+            }
+
+            if (req.method === 'GET' && url.pathname === '/api/v1/finance/transfers') {
+                if (!requirePermission(res, user, 'finance.accounts.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                json(res, 200, {
+                    ok: true,
+                    ...transferReport(current, {
+                        from: url.searchParams.get('from') || null,
+                        to: url.searchParams.get('to') || null,
+                        branchId: url.searchParams.get('branchId') || null
+                    })
+                });
+                return;
+            }
+
+            if (req.method === 'POST' && url.pathname === '/api/v1/finance/transfers') {
+                if (!requirePermission(res, user, 'finance.transfers.create')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let created;
+                try {
+                    created = createTransfer(current, {
+                        ...body, by: user.email, token,
+                        fingerprint: sha256(stableStringify({ ...body, idempotencyKey: undefined })).slice(0, 16)
+                    });
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'TRANSFER_REJECTED', message: error.message });
+                    return;
+                }
+                if (created.duplicate) { json(res, 200, { ok: true, duplicate: true, transfer: created.transfer }); return; }
+                commitFinance(res, {
+                    current, next: created.state, action: 'transfers.create', token, user, body,
+                    result: { transfer: created.transfer, journal: created.journal },
+                    detail: `${created.transfer.number} • ${created.transfer.amount}`
+                });
+                return;
+            }
+
+            const financeTransferPath = url.pathname.match(/^\/api\/v1\/finance\/transfers\/([A-Za-z0-9_-]+)\/(approve|cancel)$/);
+            if (req.method === 'POST' && financeTransferPath) {
+                if (!requirePermission(res, user, 'finance.transfers.approve')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let changed;
+                try {
+                    changed = financeTransferPath[2] === 'approve'
+                        ? approveTransfer(current, financeTransferPath[1], { by: user.email, token })
+                        : cancelTransfer(current, financeTransferPath[1], { by: user.email, reason: body.reason, status: body.status === 'failed' ? 'failed' : 'cancelled' });
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'TRANSFER_REJECTED', message: error.message });
+                    return;
+                }
+                if (changed.duplicate) { json(res, 200, { ok: true, duplicate: true, transfer: changed.transfer }); return; }
+                commitFinance(res, {
+                    current, next: changed.state, action: `transfers.${financeTransferPath[2]}`, token, user, body,
+                    result: { transfer: changed.transfer, journal: changed.journal },
+                    detail: changed.transfer.number
+                });
+                return;
+            }
+
+            const walletPath = url.pathname.match(/^\/api\/v1\/finance\/wallets\/([A-Za-z0-9_-]+)\/(fee|deposit|withdraw)$/);
+            if (req.method === 'POST' && walletPath) {
+                const action = walletPath[2];
+                if (!requirePermission(res, user, action === 'fee' ? 'finance.transfers.approve' : 'finance.transfers.create')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const walletId = walletPath[1];
+                let changed;
+                try {
+                    if (action === 'fee') {
+                        changed = recordWalletFee(current, walletId, { amount: body.amount, date: body.date, notes: body.notes, by: user.email, token });
+                    } else {
+                        const wallet = financialAccountById(current, walletId);
+                        if (!wallet) throw new Error('المحفظة غير موجودة');
+                        const otherId = String(body.accountId || '');
+                        if (!otherId) throw new Error('اختر الحساب المقابل للعملية');
+                        const fromAccountId = action === 'deposit' ? otherId : walletId;
+                        const toAccountId = action === 'deposit' ? walletId : otherId;
+                        changed = createTransfer(current, {
+                            fromAccountId, toAccountId, amount: body.amount, fee: 0,
+                            date: body.date, reference: body.reference, reason: body.reason || (action === 'deposit' ? 'إيداع في المحفظة' : 'سحب من المحفظة'),
+                            notes: body.notes, status: 'posted', by: user.email, token, kind: 'wallet_transfer'
+                        });
+                    }
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'WALLET_REJECTED', message: error.message });
+                    return;
+                }
+                if (changed.duplicate) { json(res, 200, { ok: true, duplicate: true, transfer: changed.transfer }); return; }
+                commitFinance(res, {
+                    current, next: changed.state, action: `wallets.${action}`, token, user, body,
+                    result: { transfer: changed.transfer, journal: changed.journal },
+                    detail: `${action} • ${walletId}`
+                });
+                return;
+            }
+
+            if (req.method === 'GET' && (url.pathname === '/api/v1/finance/reconciliations' || url.pathname === '/api/v1/finance/unmatched')) {
+                if (!requirePermission(res, user, 'finance.reconciliation.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                if (url.pathname === '/api/v1/finance/unmatched') {
+                    json(res, 200, {
+                        ok: true,
+                        rows: unmatchedReport(current, {
+                            accountId: url.searchParams.get('accountId') || null,
+                            from: url.searchParams.get('from') || null,
+                            to: url.searchParams.get('to') || null
+                        })
+                    });
+                    return;
+                }
+                const rows = (current.reconciliations || []).map(record => reconciliationReport(current, record));
+                json(res, 200, { ok: true, rows, reconciliations: current.reconciliations || [] });
+                return;
+            }
+
+            if (req.method === 'POST' && (url.pathname === '/api/v1/finance/reconciliations/preview' || url.pathname === '/api/v1/finance/reconciliations')) {
+                if (!requirePermission(res, user, 'finance.reconciliation.manage')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                const preview = url.pathname.endsWith('/preview');
+                if (!preview && !/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let built;
+                try {
+                    built = buildReconciliation(current, {
+                        accountId: body.accountId, from: body.from, to: body.to,
+                        rows: body.rows || [], csv: body.csv || null,
+                        openingBalance: body.openingBalance, notes: body.notes, by: user.email
+                    });
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'RECONCILIATION_REJECTED', message: error.message });
+                    return;
+                }
+                if (preview) {
+                    json(res, 200, { ok: true, preview: true, ...built });
+                    return;
+                }
+                const next = saveReconciliation(current, built.reconciliation, { by: user.email });
+                commitFinance(res, {
+                    current, next, action: 'reconciliation.create', token, user, body,
+                    result: { reconciliation: built.reconciliation, autoMatched: built.autoMatched },
+                    detail: `${built.reconciliation.accountName} • ${built.reconciliation.from}→${built.reconciliation.to}`
+                });
+                return;
+            }
+
+            const reconPath = url.pathname.match(/^\/api\/v1\/finance\/reconciliations\/([A-Za-z0-9_-]+)$/);
+            if (req.method === 'GET' && reconPath) {
+                if (!requirePermission(res, user, 'finance.reconciliation.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const record = reconciliationById(current, reconPath[1]);
+                if (!record) { json(res, 404, { ok: false, error: 'RECONCILIATION_NOT_FOUND', message: 'سجل المطابقة غير موجود' }); return; }
+                json(res, 200, { ok: true, reconciliation: record, report: reconciliationReport(current, record) });
+                return;
+            }
+
+            const reconActionPath = url.pathname.match(/^\/api\/v1\/finance\/reconciliations\/([A-Za-z0-9_-]+)\/(match|unmatch|variance|close)$/);
+            if (req.method === 'POST' && reconActionPath) {
+                const action = reconActionPath[2];
+                const permission = action === 'close' ? 'finance.reconciliation.close' : 'finance.reconciliation.manage';
+                if (!requirePermission(res, user, permission)) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let next;
+                let result;
+                try {
+                    if (action === 'match') {
+                        next = manualMatch(current, reconActionPath[1], body.externalRowId, { internalIds: body.internalIds, by: user.email, reason: body.reason, partial: Boolean(body.partial) });
+                        result = { reconciliation: reconciliationById(next, reconActionPath[1]) };
+                    } else if (action === 'unmatch') {
+                        next = unmatch(current, reconActionPath[1], body.externalRowId, { by: user.email, reason: body.reason });
+                        result = { reconciliation: reconciliationById(next, reconActionPath[1]) };
+                    } else if (action === 'variance') {
+                        const changed = recordVariance(current, reconActionPath[1], {
+                            type: body.type, externalRowId: body.externalRowId, internalId: body.internalId,
+                            amount: body.amount, note: body.note, by: user.email, action: body.action,
+                            contraAccount: body.contraAccount, date: body.date, createJournalEntry: Boolean(body.createJournalEntry)
+                        });
+                        next = changed.state;
+                        result = { variance: changed.variance, reconciliation: changed.reconciliation };
+                    } else {
+                        next = closeReconciliation(current, reconActionPath[1], { by: user.email, notes: body.notes });
+                        result = { reconciliation: reconciliationById(next, reconActionPath[1]), report: reconciliationReport(next, reconciliationById(next, reconActionPath[1])) };
+                    }
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'RECONCILIATION_REJECTED', message: error.message });
+                    return;
+                }
+                commitFinance(res, { current, next, action: `reconciliation.${action}`, token, user, body, result, detail: reconActionPath[1] });
+                return;
+            }
+
+            if (req.method === 'GET' && url.pathname === '/api/v1/finance/periods') {
+                if (!requirePermission(res, user, 'finance.periods.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const periods = financialPeriodsOf(current).map(period => ({ ...period, preflight: periodPreflight(current, period) }));
+                json(res, 200, { ok: true, periods, current: financialPeriodFor(current, new Date()) });
+                return;
+            }
+
+            if (req.method === 'POST' && url.pathname === '/api/v1/finance/periods/ensure') {
+                if (!requirePermission(res, user, 'finance.periods.close')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const year = Number(body.year) || new Date().getFullYear();
+                const next = { ...current, financialPeriods: ensureFinancialPeriods(current, year) };
+                commitFinance(res, { current, next, action: 'periods.ensure', token, user, body, result: { periods: financialPeriodsOf(next) }, detail: String(year) });
+                return;
+            }
+
+            const periodPath = url.pathname.match(/^\/api\/v1\/finance\/periods\/([A-Za-z0-9_-]+)\/(close|reopen)$/);
+            if (req.method === 'POST' && periodPath) {
+                if (!requirePermission(res, user, periodPath[2] === 'close' ? 'finance.periods.close' : 'finance.periods.reopen')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let next;
+                try {
+                    next = periodPath[2] === 'close'
+                        ? closeFinancialPeriod(current, periodPath[1], { by: user.email, reason: body.reason, exceptionReason: body.exceptionReason, exceptionApprovedBy: body.exceptionApprovedBy || user.email })
+                        : reopenFinancialPeriod(current, periodPath[1], { by: user.email, reason: body.reason });
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'PERIOD_REJECTED', message: error.message, issues: error.issues });
+                    return;
+                }
+                const period = financialPeriodsOf(next).find(entry => entry.id === periodPath[1]);
+                commitFinance(res, { current, next, action: `periods.${periodPath[2]}`, token, user, body, result: { period }, detail: periodPath[1] });
+                return;
+            }
+
+            if (req.method === 'GET' && (url.pathname === '/api/v1/finance/cost-centers' || url.pathname === '/api/v1/finance/cost-centers/report' || url.pathname === '/api/v1/finance/cost-allocations')) {
+                if (!requirePermission(res, user, 'finance.cost-centers.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                if (url.pathname === '/api/v1/finance/cost-centers/report') {
+                    json(res, 200, {
+                        ok: true,
+                        ...costCenterReport(current, {
+                            from: url.searchParams.get('from') || null,
+                            to: url.searchParams.get('to') || null,
+                            branchId: url.searchParams.get('branchId') || null
+                        })
+                    });
+                    return;
+                }
+                if (url.pathname === '/api/v1/finance/cost-allocations') {
+                    json(res, 200, { ok: true, allocations: allocationsOf(current) });
+                    return;
+                }
+                json(res, 200, { ok: true, centers: costCentersOf(current), tree: costCenterTree(current), methods: ALLOCATION_METHODS });
+                return;
+            }
+
+            if (req.method === 'POST' && (url.pathname === '/api/v1/finance/cost-centers' || url.pathname === '/api/v1/finance/cost-allocations')) {
+                if (!requirePermission(res, user, 'finance.cost-centers.manage')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let next;
+                let result;
+                try {
+                    if (url.pathname === '/api/v1/finance/cost-centers') {
+                        next = saveCostCenter(current, { ...body, by: user.email });
+                        const center = costCentersOf(next).find(entry => entry.code === String(body.code || '').trim().toUpperCase());
+                        result = { center };
+                    } else {
+                        next = saveAllocation(current, { ...body, by: user.email });
+                        result = { allocation: allocationsOf(next).slice(-1)[0] };
+                    }
+                } catch (error) {
+                    json(res, 422, { ok: false, error: error.code || 'COST_CENTER_REJECTED', message: error.message });
+                    return;
+                }
+                commitFinance(res, { current, next, action: url.pathname.endsWith('centers') ? 'cost-centers.save' : 'cost-allocations.save', token, user, body, result, detail: body.code || body.sourceCenterId || '' });
+                return;
+            }
+
+            const costTogglePath = url.pathname.match(/^\/api\/v1\/finance\/cost-centers\/([A-Za-z0-9_-]+)\/toggle$/);
+            if (req.method === 'POST' && costTogglePath) {
+                if (!requirePermission(res, user, 'finance.cost-centers.manage')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) { json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' }); return; }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let next;
+                try { next = toggleCostCenter(current, costTogglePath[1]); }
+                catch (error) { json(res, 422, { ok: false, error: error.code || 'COST_CENTER_REJECTED', message: error.message }); return; }
+                commitFinance(res, { current, next, action: 'cost-centers.toggle', token, user, body, result: { center: costCentersOf(next).find(entry => entry.id === costTogglePath[1]) }, detail: costTogglePath[1] });
+                return;
+            }
+
+            if (req.method === 'GET' && (url.pathname === '/api/v1/finance/reports' || url.pathname === '/api/v1/finance/reports/cash-flow' || url.pathname === '/api/v1/finance/reports/commissions' || url.pathname === '/api/v1/finance/reports/branches' || url.pathname === '/api/v1/finance/reports/liquidity')) {
+                if (!requirePermission(res, user, 'finance.reports.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const range = defaultReportRange();
+                const options = {
+                    from: url.searchParams.get('from') || range.from,
+                    to: url.searchParams.get('to') || range.to,
+                    branchId: url.searchParams.get('branchId') || null,
+                    costCenterId: url.searchParams.get('costCenterId') || null,
+                    accountId: url.searchParams.get('accountId') || null
+                };
+                if (url.pathname.endsWith('/cash-flow')) { json(res, 200, { ok: true, ...cashFlowReport(current, options) }); return; }
+                if (url.pathname.endsWith('/commissions')) { json(res, 200, { ok: true, ...commissionsReport(current, options) }); return; }
+                if (url.pathname.endsWith('/branches')) { json(res, 200, { ok: true, ...branchComparison(current, options) }); return; }
+                if (url.pathname.endsWith('/liquidity')) { json(res, 200, { ok: true, ...liquidityReport(current) }); return; }
+                const report = unifiedFinanceReport(current, options);
+                if (url.searchParams.get('format') === 'csv') {
+                    res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="finance-report.csv"' });
+                    res.end(reportCsv(report));
+                    return;
+                }
+                json(res, 200, { ok: true, ...report });
+                return;
+            }
+
+            // ---- الصالة والطاولات والحجوزات (الدفعة 4) ----
+            if (req.method === 'GET' && url.pathname === '/api/v1/tables') {
+                if (!requirePermission(res, user, 'tables.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const branchId = url.searchParams.get('branchId') || null;
+                if (branchId && branchId !== 'all' && !(current.branches || []).some(branch => branch.id === branchId)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                const now = new Date();
+                const inBranch = row => !branchId || branchId === 'all' || row.branchId === branchId;
+                json(res, 200, {
+                    ok: true,
+                    branchId,
+                    now: now.toISOString(),
+                    zones: (current.diningZones || []).filter(inBranch),
+                    tables: (current.diningTables || []).filter(inBranch),
+                    sessions: (current.tableSessions || []).filter(inBranch),
+                    reservations: (current.reservations || []).filter(inBranch),
+                    floor: floorSnapshot(current, { branchId, now }),
+                    upcoming: upcomingReservations(current, { branchId, days: 7 })
+                });
+                return;
+            }
+
+            if (req.method === 'GET' && url.pathname === '/api/v1/kitchen') {
+                if (!requirePermission(res, user, 'kitchen.view')) return;
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const branchId = url.searchParams.get('branchId') || null;
+                const station = url.searchParams.get('station') || null;
+                json(res, 200, {
+                    ok: true,
+                    branchId,
+                    station,
+                    stations: current.settings?.kitchenStations || DEFAULT_KITCHEN_STATIONS,
+                    board: kitchenBoard(current, { branchId, station })
+                });
+                return;
+            }
+
+            if (req.method === 'POST' && url.pathname === '/api/v1/tables/actions') {
+                const body = await readBody(req);
+                const action = String(body.action || '').trim();
+                const allowed = {
+                    'zone.save': ['tables.manage'], 'zone.toggle': ['tables.manage'], 'zone.delete': ['tables.manage'],
+                    'table.save': ['tables.manage'], 'table.delete': ['tables.manage'], 'table.clean': ['tables.operate'],
+                    'session.open': ['tables.operate'], 'session.add-item': ['tables.operate'],
+                    'session.update-item': ['tables.operate'], 'session.send': ['tables.operate'],
+                    'session.bill': ['tables.operate'], 'session.transfer': ['tables.operate'],
+                    'session.merge': ['tables.operate'], 'session.split': ['tables.operate'],
+                    'session.cancel': ['tables.operate'],
+                    'session.settle': ['tables.operate', 'sales.create'],
+                    'reservation.create': ['reservations.manage'], 'reservation.status': ['reservations.manage'],
+                    'ticket.status': ['kitchen.update'],
+                    'ticket.reopen': ['kitchen.update', 'kitchen.manage'],
+                    'ticket.item.cancel': ['kitchen.update']
+                }[action];
+                if (!allowed) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_TABLE_ACTION', message: 'إجراء صالة غير معروف' });
+                    return;
+                }
+                for (const permission of allowed) {
+                    if (!requirePermission(res, user, permission)) return;
+                }
+                const token = String(body.idempotencyKey || req.headers['x-idempotency-key'] || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                // idempotency قبل التنفيذ: إعادة الطلب نفسه تُعيد النتيجة الأولى
+                // حتى لو كانت العملية الأصلية غيّرت الحالة (فتح طاولة، تسوية…).
+                const fingerprint = sha256(stableStringify({ ...body, idempotencyKey: undefined })).slice(0, 16);
+                const operationKey = `finance:tables.${action}:${token}:${fingerprint}`;
+                const committedBefore = db.raw.prepare('SELECT result FROM ops_log WHERE key = ?').get(operationKey);
+                if (committedBefore) {
+                    let stored = null;
+                    try { stored = JSON.parse(committedBefore.result || 'null'); } catch { stored = null; }
+                    json(res, 200, { ok: true, duplicate: true, result: stored });
+                    return;
+                }
+                const prior = db.raw.prepare('SELECT key FROM ops_log WHERE key LIKE ? LIMIT 1').get(`finance:tables.${action}:${token}:%`);
+                if (prior) {
+                    json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح العملية استُخدم لطلب صالة مختلف' });
+                    return;
+                }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                let changed;
+                try {
+                    changed = dispatchTableAction(current, action, body, { by: user.email });
+                } catch (error) {
+                    json(res, error?.status || 422, { ok: false, error: error?.code || 'TABLE_OPERATION_REJECTED', message: error?.message || 'تعذر تنفيذ إجراء الصالة' });
+                    return;
+                }
+                const { state: next, ...result } = changed;
+                if (!next) {
+                    json(res, 500, { ok: false, error: 'EMPTY_STATE', message: 'لم تُعد العملية حالة صالحة' });
+                    return;
+                }
+                commitFinance(res, {
+                    current, next, action: `tables.${action}`, token, user, body,
+                    result, detail: action,
+                    authorizeStores: action === 'session.settle'
+                        ? ['sales', 'tableSessions', 'diningTables', 'reservations', 'kitchenTickets']
+                        : null,
+                    onCommitted: ({ current: before, next: after }) => {
+                        const beforeTickets = new Map((before.kitchenTickets || []).map(ticket => [ticket.id, ticket]));
+                        const created = [];
+                        for (const ticket of after.kitchenTickets || []) {
+                            const previousTicket = beforeTickets.get(ticket.id);
+                            if (!previousTicket) {
+                                created.push(ticket);
+                                publishTicketEvent('created', ticket, user.email);
+                            } else if (JSON.stringify(previousTicket) !== JSON.stringify(ticket)) {
+                                publishTicketStatus(ticket, user.email);
+                                if (Number(ticket.printSeq) > Number(previousTicket.printSeq)) queuePrintJobs([ticket], user.email);
+                            }
+                        }
+                        if (created.length) queuePrintJobs(created, user.email);
+                    }
+                });
+                return;
+            }
+
+            // ---- تشغيل المطبخ: محطات، طابعات، وطابور طباعة ----
+            if (url.pathname === '/api/v1/kitchen/stations' && req.method === 'GET') {
+                if (!requirePermission(res, user, 'kitchen.view')) return;
+                const state = currentKitchenState();
+                json(res, 200, { ok: true, stations: state.settings?.kitchenStations || DEFAULT_KITCHEN_STATIONS });
+                return;
+            }
+
+            if (url.pathname === '/api/v1/kitchen/stations' && req.method === 'POST') {
+                if (!requirePermission(res, user, 'kitchen.manage')) return;
+                const body = await readBody(req);
+                const stations = Array.isArray(body.stations) ? body.stations : [];
+                const seen = new Set();
+                let clean = [];
+                try {
+                    clean = stations.slice(0, 30).map((station, index) => {
+                        const id = String(station?.id || '').trim().slice(0, 30).replace(/[^a-zA-Z0-9_-]/g, '');
+                        const name = String(station?.name || '').trim().slice(0, 60);
+                        if (!id || !name) throw new Error('لكل محطة معرّف واسم');
+                        if (seen.has(id)) throw new Error(`معرّف المحطة مكرر: ${id}`);
+                        seen.add(id);
+                        return { id, name, order: Math.max(0, Math.round(Number(station.order) || (index + 1) * 10)), active: station.active !== false };
+                    });
+                } catch (error) {
+                    json(res, 400, { ok: false, error: 'STATIONS_REJECTED', message: error.message });
+                    return;
+                }
+                if (!clean.length) {
+                    json(res, 400, { ok: false, error: 'STATIONS_REQUIRED', message: 'أضف محطة واحدة على الأقل' });
+                    return;
+                }
+                const settingsDoc = db.getDoc('settings', 'ops')?.data || {};
+                const next = { ...settingsDoc, kitchenStations: clean };
+                if (!authorizeOps(res, user, [{ store: 'settings', id: 'ops', type: 'set' }])) return;
+                const token = String(body.idempotencyKey || '').trim();
+                const key = /^[A-Za-z0-9:_-]{8,120}$/.test(token)
+                    ? `kitchen:stations:${token}`
+                    : `kitchen:stations:${crypto.randomUUID()}`;
+                let committed;
+                try {
+                    committed = db.applyCommit({
+                        idempotencyKey: key, actor: user.email, atomic: true,
+                        ops: [{ type: 'set', store: 'settings', id: 'ops', payload: next }]
+                    });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر حفظ المحطات' });
+                    return;
+                }
+                db.audit({ actor: user.email, action: 'kitchen.stations.update', detail: `${clean.length}` });
+                broadcastEvent('kitchen.station.updated', { stations: clean }, { actor: user.email });
+                json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), stations: clean });
+                return;
+            }
+
+            if (url.pathname === '/api/v1/kitchen/printers' && req.method === 'GET') {
+                if (!requirePermission(res, user, 'kitchen.view')) return;
+                const state = currentKitchenState();
+                const branchId = String(url.searchParams.get('branchId') || '').trim() || null;
+                const jobs = printQueue.list({ branchId, limit: 200 });
+                const lastByPrinter = new Map();
+                for (const job of jobs) if (!lastByPrinter.has(job.printerId)) lastByPrinter.set(job.printerId, job);
+                const printers = (state.kitchenPrinters || [])
+                    .filter(printer => !branchId || printer.branchId === branchId)
+                    .map(printer => ({
+                        ...printer,
+                        lastJob: lastByPrinter.get(printer.id) || null
+                    }));
+                json(res, 200, { ok: true, printers, stats: printQueue.stats({ branchId }) });
+                return;
+            }
+
+            if (url.pathname === '/api/v1/kitchen/printers' && req.method === 'POST') {
+                const body = await readBody(req);
+                const action = String(body.action || 'save');
+                if (!['save', 'delete', 'test'].includes(action)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_PRINTER_ACTION' });
+                    return;
+                }
+                if (!requirePermission(res, user, 'kitchen.printers.manage')) return;
+                if (action === 'test' && !requirePermission(res, user, 'kitchen.print')) return;
+                const current = currentKitchenState();
+                const requestedBranch = String(body.branchId || '').trim() || null;
+                if (action === 'delete') {
+                    const id = String(body.id || '').trim();
+                    if (!(current.kitchenPrinters || []).some(printer => printer.id === id && (!requestedBranch || printer.branchId === requestedBranch))) {
+                        json(res, 404, { ok: false, error: 'PRINTER_NOT_FOUND' });
+                        return;
+                    }
+                    if (!authorizeOps(res, user, [{ store: 'kitchenPrinters', id, type: 'delete' }])) return;
+                    db.applyCommit({
+                        idempotencyKey: `kitchen:printer:delete:${id}:${crypto.randomUUID()}`,
+                        actor: user.email, atomic: true,
+                        ops: [{ type: 'delete', store: 'kitchenPrinters', id }]
+                    });
+                    db.audit({ actor: user.email, action: 'kitchen.printer.delete', detail: id });
+                    broadcastEvent('kitchen.printer.updated', { id, deleted: true }, { actor: user.email });
+                    json(res, 200, { ok: true, deleted: id });
+                    return;
+                }
+                if (action === 'test') {
+                    const printer = (current.kitchenPrinters || []).find(entry => entry.id === String(body.id || '') && (!requestedBranch || entry.branchId === requestedBranch));
+                    if (!printer) {
+                        json(res, 404, { ok: false, error: 'PRINTER_NOT_FOUND' });
+                        return;
+                    }
+                    const job = printQueue.enqueueTest(printer, { createdBy: user.email });
+                    db.audit({ actor: user.email, action: 'kitchen.printer.test', detail: `${printer.id} • ${job.id}` });
+                    broadcastEvent('kitchen.printer.updated', { id: printer.id, testJobId: job.id }, { branchId: printer.branchId, actor: user.email });
+                    json(res, 200, { ok: true, job });
+                    return;
+                }
+                let printer;
+                try {
+                    const wanted = body.printer && typeof body.printer === 'object' ? body.printer : body;
+                    printer = normalizeKitchenPrinter({ ...wanted, id: wanted.id || `prn_${crypto.randomUUID().slice(0, 12)}` }, {
+                        state: current, now: new Date()
+                    });
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'PRINTER_REJECTED', message: error?.message || 'بيانات الطابعة غير صالحة' });
+                    return;
+                }
+                const token = String(body.idempotencyKey || '').trim();
+                const key = /^[A-Za-z0-9:_-]{8,120}$/.test(token)
+                    ? `kitchen:printer:${token}`
+                    : `kitchen:printer:${crypto.randomUUID()}`;
+                let committed;
+                const printOps = [{ type: 'set', store: 'kitchenPrinters', id: printer.id, payload: printer }];
+                if (printer.active && printer.isDefault) {
+                    for (const other of current.kitchenPrinters || []) {
+                        if (other.id === printer.id || other.branchId !== printer.branchId || other.station !== printer.station) continue;
+                        if (other.isDefault) printOps.push({
+                            type: 'set', store: 'kitchenPrinters', id: other.id,
+                            payload: { ...other, id: undefined, isDefault: false, updatedAt: new Date().toISOString() }
+                        });
+                    }
+                }
+                if (!authorizeOps(res, user, printOps)) return;
+                try {
+                    committed = db.applyCommit({
+                        idempotencyKey: key, actor: user.email, atomic: true,
+                        ops: printOps
+                    });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر حفظ الطابعة' });
+                    return;
+                }
+                db.audit({ actor: user.email, action: 'kitchen.printer.save', detail: `${printer.name} • ${printer.station}` });
+                broadcastEvent('kitchen.printer.updated', { printer }, { branchId: printer.branchId, actor: user.email });
+                json(res, 200, { ok: true, duplicate: Boolean(committed.duplicate), printer });
+                return;
+            }
+
+            if (url.pathname === '/api/v1/kitchen/print-jobs' && req.method === 'GET') {
+                if (!requirePermission(res, user, 'kitchen.print')) return;
+                const status = url.searchParams.get('status');
+                if (status && !['queued', 'printing', 'printed', 'failed', 'cancelled'].includes(status)) {
+                    json(res, 400, { ok: false, error: 'INVALID_STATUS' });
+                    return;
+                }
+                const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit') || 100)));
+                const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
+                const branchId = String(url.searchParams.get('branchId') || '').trim() || null;
+                json(res, 200, { ok: true, jobs: printQueue.list({ status, branchId, limit, offset }), stats: printQueue.stats({ branchId }) });
+                return;
+            }
+
+            if (url.pathname === '/api/v1/kitchen/print-jobs' && req.method === 'POST') {
+                const body = await readBody(req);
+                const action = String(body.action || '').trim();
+                const id = String(body.id || '').trim();
+                const allowed = {
+                    retry: 'kitchen.print', cancel: 'kitchen.printers.manage',
+                    reprint: 'kitchen.reprint', 'mark-printed': 'kitchen.print'
+                };
+                const permission = allowed[action];
+                if (!permission) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_PRINT_ACTION' });
+                    return;
+                }
+                if (!requirePermission(res, user, permission)) return;
+                if (!id) {
+                    json(res, 400, { ok: false, error: 'JOB_ID_REQUIRED' });
+                    return;
+                }
+                const branchId = String(body.branchId || '').trim() || null;
+                if (branchId) {
+                    const existing = printQueue.get(id);
+                    if (!existing || (existing.branchId && existing.branchId !== branchId)) {
+                        json(res, 404, { ok: false, error: 'JOB_NOT_FOUND' });
+                        return;
+                    }
+                }
+                let job;
+                try {
+                    job = action === 'retry' ? printQueue.retry(id, { by: user.email })
+                        : action === 'cancel' ? printQueue.cancel(id, { by: user.email })
+                            : action === 'reprint' ? printQueue.reprint(id, { by: user.email })
+                                : printQueue.markBrowserPrinted(id, { by: user.email });
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'PRINT_ACTION_FAILED', message: error?.message || 'تعذر تنفيذ إجراء الطباعة' });
+                    return;
+                }
+                broadcastEvent('kitchen.printer.status', {
+                    printerId: job.printerId, jobId: job.id, status: job.status, ticketId: job.ticketId
+                }, { branchId: job.branchId, actor: user.email });
+                json(res, 200, { ok: true, job });
                 return;
             }
 
@@ -3463,6 +4959,19 @@ export function createLocalService({
                     json(res, 400, { ok: false, error: 'UNBALANCED_JOURNAL', message: badJournal });
                     return;
                 }
+                // حتى المسار القديم لا يتجاوز حماية الفترة المقفلة أو حساباً معطّلاً.
+                const legacyCurrent = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                try {
+                    for (const op of ops) {
+                        if (op.store !== 'journals' || op.type === 'delete') continue;
+                        const date = op.payload?.date || new Date();
+                        assertFinancialPeriodOpen(legacyCurrent, new Date(`${String(date).slice(0, 10)}T12:00:00`));
+                        for (const line of op.payload?.lines || []) assertGlAccountActive(legacyCurrent, line.account);
+                    }
+                } catch (error) {
+                    json(res, 409, { ok: false, error: error.code || 'FINANCIAL_PERIOD_CLOSED', message: error.message, period: error.period || null });
+                    return;
+                }
                 // كل الحدود (أصناف/فروع/طلبات شهرية/تخزين) قبل الكتابة
                 if (!assertCommitLimits(res, ops)) return;
                 let result;
@@ -4016,6 +5525,7 @@ export function createLocalService({
     function close() {
         return new Promise(resolve => {
             try { deliveryWorker?.stop(); } catch { /* ignore */ }
+            try { printWorker?.stop(); } catch { /* ignore */ }
             try { outbox.stop(); } catch { /* ignore */ }
             server.close(() => { try { db.close(); } catch { /* ignore */ } resolve(); });
         });
@@ -4026,6 +5536,9 @@ export function createLocalService({
         deliveryWorker: getDeliveryWorker,
         outbox: () => outbox,
         licenseAgent: getLicenseAgent,
+        printQueue: () => printQueue,
+        printWorker: () => printWorker,
+        eventLog: () => eventLog,
         platformRoles: PLATFORM_ROLES, tenantRoles: TENANT_ROLES,
         allowedOrigins: allowedOriginsList,
         secure: Boolean(tls)

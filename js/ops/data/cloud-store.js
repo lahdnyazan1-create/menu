@@ -22,7 +22,9 @@ const COLLECTIONS = [
     'branches', 'members', 'categories', 'products', 'inventoryItems', 'stockLevels',
     'stockMoves', 'suppliers', 'purchaseOrders', 'recipes', 'accounts', 'journals',
     'sales', 'payments', 'refunds', 'customers', 'coupons', 'drivers', 'deliveries',
-    'sessions', 'zones', 'domains', 'auditLog'
+    'sessions', 'zones', 'domains', 'auditLog', 'fees', 'employeeAdvances',
+    'financialAccounts', 'financialTransfers', 'reconciliations', 'financialPeriods',
+    'costCenters', 'costAllocations'
 ];
 
 const STATE_KEYS = {

@@ -262,6 +262,77 @@ export function buildDemoState({ days = 21, seed = 20261221, now = new Date() } 
         { id: 'zone_qalandia', name: 'قلنديا / كفر عقب', baseFee: 1800, perKm: 220, minOrder: 3500, freeAbove: 0, etaMinutes: 50 }
     ];
 
+    // ---------------- صالة الطعام والطاولات ----------------
+    // بيانات تشغيلية حقيقية: لكل فرع مناطق وطاولات قابلة للتخطيط والحجز.
+    const diningPlan = {
+        br_main: [
+            { id: 'dz_main_hall', name: 'الصالة الرئيسية', color: '#c8a24a', count: 8, capacity: 4 },
+            { id: 'dz_main_terrace', name: 'التراس', color: '#5b8c6d', count: 4, capacity: 2 },
+            { id: 'dz_main_family', name: 'قسم العائلات', color: '#8b6bb1', count: 3, capacity: 6 }
+        ],
+        br_balou: [
+            { id: 'dz_balou_hall', name: 'الصالة', color: '#c8a24a', count: 6, capacity: 4 },
+            { id: 'dz_balou_out', name: 'الحديقة', color: '#5b8c6d', count: 4, capacity: 4 }
+        ],
+        br_nablus: [
+            { id: 'dz_nablus_hall', name: 'الصالة', color: '#c8a24a', count: 6, capacity: 4 },
+            { id: 'dz_nablus_family', name: 'العائلات', color: '#8b6bb1', count: 2, capacity: 6 }
+        ]
+    };
+    state.diningZones = [];
+    state.diningTables = [];
+    let tableNo = 1;
+    for (const [branchId, zones] of Object.entries(diningPlan)) {
+        zones.forEach((zone, zoneIndex) => {
+            state.diningZones.push({
+                id: zone.id, branchId, name: zone.name, color: zone.color,
+                order: zoneIndex, active: true, createdAt: addDays(now, -120).toISOString(), updatedAt: addDays(now, -120).toISOString()
+            });
+            for (let index = 0; index < zone.count; index += 1) {
+                const columns = zone.count > 4 ? 4 : zone.count;
+                state.diningTables.push({
+                    id: `tbl_${branchId}_${zone.id}_${index + 1}`,
+                    branchId, zoneId: zone.id,
+                    number: String(tableNo++).padStart(2, '0'),
+                    name: `طاولة ${zone.name} ${index + 1}`,
+                    capacity: zone.capacity,
+                    shape: zone.capacity > 4 ? 'rect' : index % 2 ? 'round' : 'square',
+                    x: 24 + (index % columns) * 150,
+                    y: 24 + Math.floor(index / columns) * 150,
+                    w: zone.capacity > 4 ? 160 : 120,
+                    h: zone.capacity > 4 ? 110 : 120,
+                    status: index === 0 && branchId === 'br_main' ? 'dirty' : 'available',
+                    active: true,
+                    createdAt: addDays(now, -120).toISOString(),
+                    updatedAt: addDays(now, -2).toISOString()
+                });
+            }
+        });
+    }
+    // حجزات اليوم/الغد لتظهر الشاشة بعمليات حقيقية قابلة للتجربة.
+    const todayKey = dayKey(now);
+    const tomorrowKey = dayKey(addDays(now, 1));
+    state.reservations = [
+        {
+            id: 'rsv_demo_1', number: 'RSV-2026-000001', branchId: 'br_main',
+            tableId: 'tbl_br_main_dz_main_hall_2', tableNumber: '02',
+            customerName: 'عائلة أبو الرب', phone: '0599123456', date: todayKey, time: '20:30',
+            durationMinutes: 90, partySize: 4, status: 'confirmed', notes: 'قرب النافذة',
+            source: 'phone', createdAt: addDays(now, -2).toISOString(), createdBy: 'mem_manager',
+            history: [{ action: 'reservation.create', by: 'mem_manager', at: addDays(now, -2).toISOString() }]
+        },
+        {
+            id: 'rsv_demo_2', number: 'RSV-2026-000002', branchId: 'br_main',
+            tableId: 'tbl_br_main_dz_main_family_1', tableNumber: '13',
+            customerName: 'شركة النور', phone: '0599234567', date: tomorrowKey, time: '13:00',
+            durationMinutes: 120, partySize: 6, status: 'pending', notes: 'فاتورة شركة',
+            source: 'whatsapp', createdAt: addDays(now, -1).toISOString(), createdBy: 'mem_manager',
+            history: [{ action: 'reservation.create', by: 'mem_manager', at: addDays(now, -1).toISOString() }]
+        }
+    ];
+    // ترقيم الحجوزات الجديد يبدأ بعد الحجوزات التجريبية، لا يعيد استخدام رقمها.
+    state.counters.reservation = state.reservations.length;
+
     state.drivers = DRIVER_NAMES.map((name, i) => ({
         id: `drv_${i + 1}`,
         name,
@@ -403,6 +474,7 @@ export function buildDemoState({ days = 21, seed = 20261221, now = new Date() } 
                 address: channel === 'delivery' ? `شارع ${pick(['ركب', 'الإرسال', 'المصيون', 'النهضة'])}، عمارة ${between(1, 40)}` : null,
                 tip: channel === 'delivery' && rand() < 0.3 ? between(200, 800) : 0,
                 sessionId: `seed_session_${dayKey(day)}_${branchId}`,
+                skipKitchen: true,
                 table: channel === 'dine_in' ? `طاولة ${between(1, 18)}` : null
             };
 

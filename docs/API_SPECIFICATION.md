@@ -346,3 +346,58 @@ Content-Type: application/json  # للطلبات المتغيرة
 رموز الحالة: 400 مدخل، 401 جلسة، 403 صلاحية/ترخيص، 404 غير موجود،
 405 طريقة، 409 تعارض/تكرار، 410 مسار مُزال، 413 حجم، 422/409 قاعدة عمل،
 502 فشل سحابي، 503 إعداد ناقص، 500 داخلي.
+
+## 15. الصالة والطاولات والمطبخ (الدفعة 4)
+
+| المسار | الطريقة | الصلاحية |
+|---|---|---|
+| `/api/v1/tables?branchId=` | GET | `tables.view` |
+| `/api/v1/kitchen?branchId=&station=` | GET | `kitchen.view` |
+| `/api/v1/tables/actions` | POST | حسب `action` |
+
+`POST` body:
+
+```json
+{ "action": "session.open", "idempotencyKey": "8-120 chars", "...": "حقول الإجراء" }
+```
+
+الإجراءات: `zone.save|toggle|delete`, `table.save|delete|clean`,
+`session.open|add-item|update-item|send|bill|transfer|merge|split|cancel|settle`,
+`reservation.create|status`, `ticket.status`.
+
+- الرد الناجح: `{ "ok": true, ...نتيجة الإجراء }` (مثلاً `session`, `sale`, `tickets`).
+- إعادة الإرسال بنفس المفتاح/الجسم: `{ "ok": true, "duplicate": true, "result": {...} }`.
+- نفس المفتاح بجسم مختلف: `409 IDEMPOTENCY_CONFLICT`.
+- رفض قاعدة العمل: `422` مع `error` و`message` عربيين.
+- `session.settle` يتطلب `tables.operate` + `sales.create`، ويُنشئ فاتورة/قيداً/مخزوناً عبر نفس محرك البيع.
+- `/api/v1/sales` يرفض `TABLE_HAS_OPEN_SESSION` إذا أُرسل `tableId` لطاولة لها جلسة مفتوحة؛ التسوية من `session.settle` فقط.
+
+## 16. المطبخ الموحّد والبث والطباعة (الدفعة 5)
+
+| المسار | الطريقة | الصلاحية | ملاحظات |
+|---|---|---|---|
+| `/api/v1/events?channels=kitchen&branchId=` | GET | `kitchen.view` | SSE؛ `Last-Event-ID` في الترويسة، `id:` لكل حدث |
+| `/api/v1/kitchen/stations` | GET | `kitchen.view` | المحطات الفعلية |
+| `/api/v1/kitchen/stations` | POST | `kitchen.manage` | `{ stations: [{id,name,order,active}], idempotencyKey }` |
+| `/api/v1/kitchen/printers` | GET | `kitchen.view` | طابعات + `lastJob` + `stats`؛ `?branchId=` |
+| `/api/v1/kitchen/printers` | POST | `kitchen.printers.manage` | `{ action: save|delete|test, ... }` |
+| `/api/v1/kitchen/print-jobs` | GET | `kitchen.print` | `status`, `branchId`, `limit≤500`, `offset` |
+| `/api/v1/kitchen/print-jobs` | POST | حسب الإجراء | `retry` (`kitchen.print`), `cancel` (`kitchen.printers.manage`), `reprint` (`kitchen.reprint`), `mark-printed` (`kitchen.print`) |
+
+إجراءات المهام تقبل `branchId` اختيارياً وترفض المهمة إن كانت لفرع آخر.
+مهام `printing` العالقة تُعاد إلى `queued` عند إعادة تشغيل الخدمة.
+
+إضافات `POST /api/v1/tables/actions`:
+
+- `ticket.item.cancel` → `kitchen.update`: `{ id, lineId?|index?, reason? }`
+- `ticket.reopen` → `kitchen.update + kitchen.manage`: `{ id, reason? }`
+
+تذاكر المطبخ تُنشأ أيضاً من:
+
+- `POST /api/v1/sales` داخل نفس معاملة `db.applyCommit` (POS/توصيل).
+- `POST /api/v1/orders/inbox/:id/ack` قبل وسم الطلب `acked` (أونلاين).
+- `session.send` للطاولات (فروقات فقط، مع دمج في التذكرة المفتوحة).
+
+أنواع أحداث SSE: `kitchen.ticket.created|updated|cancelled|ready`,
+`kitchen.station.updated`, `kitchen.printer.updated`, `kitchen.printer.status`.
+`event: reset` يعني فجوة في السجل ويجب إعادة تحميل الحالة.

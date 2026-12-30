@@ -17,9 +17,15 @@ import * as loyalty from '../js/ops/ui/views/loyalty.js';
 import * as branches from '../js/ops/ui/views/branches.js';
 import * as ai from '../js/ops/ui/views/ai.js';
 import * as settings from '../js/ops/ui/views/settings.js';
+import * as staff from '../js/ops/ui/views/staff.js';
+import * as fees from '../js/ops/ui/views/fees.js';
+import * as finance from '../js/ops/ui/views/finance.js';
+import * as tables from '../js/ops/ui/views/tables.js';
+import * as waiter from '../js/ops/ui/views/waiter.js';
+import * as kitchen from '../js/ops/ui/views/kitchen.js';
 
 const VIEWS = Object.fromEntries(Object.entries({
-    dashboard, menu, pos, sales, inventory, recipes, accounting, drivers, loyalty, branches, ai, settings
+    dashboard, menu, pos, sales, tables, waiter, kitchen, inventory, recipes, accounting, finance, drivers, loyalty, branches, ai, settings, staff, fees
 }).map(([key, mod]) => [key, mod.default]));
 const state = buildDemoState();
 
@@ -36,7 +42,10 @@ function makeCtx() {
         printReceipt() {},
         navigate() {},
         setBranch() {},
-        setPeriod() {}
+        setPeriod() {},
+        can: () => true,
+        canWrite: () => true,
+        writable: true
     };
     return {
         app,

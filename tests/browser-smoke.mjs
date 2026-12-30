@@ -1,6 +1,6 @@
 // ============================================================
 //  دخان المتصفح — يشغّل قشرة /ops داخل DOM حقيقي (jsdom)
-//  يتحقق من: الإقلاع، التنقل بين 12 مساراً، إضافة أصناف للسلة،
+//  يتحقق من: الإقلاع، التنقل بين 20 مساراً، إضافة أصناف للسلة،
 //  فتح مودال الدفع، وتأكيد البيع.
 //  التشغيل:  npm run smoke   (يتطلب: npm i -D jsdom)
 // ============================================================
@@ -38,7 +38,8 @@ const { createLocalStore } = await import(path.join(root, 'js/ops/data/local-sto
 window.__LAMSA_OPS_STORE__ = createLocalStore({ initialState: buildDemoState() });
 window.__LAMSA_OPS_CONTEXT__ = {
     features: ['pos', 'sales', 'inventory', 'recipes', 'accounting', 'delivery', 'payments',
-        'loyalty', 'aiAssistant', 'branches', 'digitalMenu', 'qrCode', 'purchasing', 'wasteCount'],
+        'loyalty', 'aiAssistant', 'branches', 'digitalMenu', 'qrCode', 'purchasing', 'wasteCount',
+        'tableOrdering', 'kitchenDisplay'],
     permissions: ['*'],
     writable: true,
     name: 'دار الشام',
@@ -60,8 +61,8 @@ const nav = (hash) => {
 if (app.textContent.length > 1000) pass('إقلاع القشرة', `${app.textContent.length} حرفاً`);
 else fail('إقلاع القشرة', 'مخرجات فارغة');
 
-const routes = ['dashboard', 'pos', 'sales', 'inventory', 'recipes', 'accounting',
-    'drivers', 'loyalty', 'branches', 'ai', 'settings', 'menu'];
+const routes = ['dashboard', 'pos', 'sales', 'tables', 'waiter', 'kitchen', 'inventory', 'recipes', 'accounting', 'finance',
+    'drivers', 'loyalty', 'branches', 'ai', 'settings', 'menu', 'staff', 'fees', 'printers', 'reports'];
 for (const route of routes) {
     nav(route);
     await wait(120);
@@ -104,6 +105,35 @@ else {
         else fail('سجل الفواتير', 'الفاتورة الجديدة غير ظاهرة');
     }
 }
+
+// ---------- تفاصيل الطلب ومركز التنبيهات ----------
+nav('sales');
+await wait(250);
+const detailBtn = app.querySelector('[data-act="detail"]');
+if (!detailBtn) fail('تفاصيل الطلب', 'لا يوجد زر تفاصيل');
+else {
+    detailBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await wait(150);
+    const modalText = doc.getElementById('modal-root').textContent;
+    if (/سجل التغييرات|القيد المحاسبي/.test(modalText)) pass('تفاصيل الطلب', 'يفتح مع السجل والقيد');
+    else fail('تفاصيل الطلب', 'المحتوى ناقص');
+    doc.querySelector('#modal-root [data-act="close-modal"]')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await wait(80);
+}
+
+doc.querySelector('[data-act="alerts"]')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+await wait(150);
+if (/مركز التنبيهات/.test(doc.getElementById('modal-root').textContent)) pass('مركز التنبيهات', 'يفتح من الشريط العلوي');
+else fail('مركز التنبيهات', 'لم يفتح');
+doc.querySelector('#modal-root [data-act="close-modal"]')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+await wait(80);
+
+doc.querySelector('[data-act="account-menu"]')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+await wait(150);
+if (/حالة المزامنة/.test(doc.getElementById('modal-root').textContent)) pass('قائمة الحساب', 'تعرض الاتصال والمزامنة');
+else fail('قائمة الحساب', 'لا تعرض حالة المزامنة');
+doc.querySelector('#modal-root [data-act="close-modal"]')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+await wait(80);
 
 if (errors.length) fail('أخطاء JavaScript', errors.slice(0, 2).join(' | '));
 else pass('أخطاء JavaScript', 'لا أخطاء');

@@ -6,6 +6,7 @@ import { kpiCard, panel, table, svgLine, svgBars, svgDonut, legend, badge, butto
 import { dailySeries, buildInsights } from '../../domain/forecast.js';
 import { diffDays, formatTime, formatDate } from '../../core/dates.js';
 import { bindActs } from '../dom.js';
+import { openCollectPicker } from '../collect.js';
 
 function salesInPeriod(state, { from, to, branchId }) {
     return (state.sales || []).filter(s => s.status !== 'void')
@@ -62,11 +63,16 @@ export default {
         const customerDueSales = (state.sales || []).filter(s => s.status !== 'void' && s.due > 0 && (!scope || s.branchId === scope));
         const totalCustomerDues = customerDueSales.reduce((total, sale) => total + (Number(sale.due) || 0), 0);
         const nowMs = Date.now();
+        const overdueAge = sale => sale.dueDate
+            ? Math.max(0, Math.floor((nowMs - new Date(`${sale.dueDate}T23:59:59`).getTime()) / 86400000))
+            : Math.max(0, Math.floor((nowMs - new Date(sale.createdAt || nowMs).getTime()) / 86400000) - 30);
         const overdueCustomerDues = customerDueSales
-            .filter(sale => (nowMs - new Date(sale.createdAt || nowMs).getTime()) / 86400000 > 30)
+            .filter(sale => overdueAge(sale) > 0)
             .reduce((total, sale) => total + (Number(sale.due) || 0), 0);
         const oldestCustomerDueDays = customerDueSales.reduce((days, sale) => {
-            const age = Math.floor((nowMs - new Date(sale.createdAt || nowMs).getTime()) / 86400000);
+            const age = sale.dueDate
+                ? Math.floor((nowMs - new Date(sale.createdAt || nowMs).getTime()) / 86400000)
+                : Math.floor((nowMs - new Date(sale.createdAt || nowMs).getTime()) / 86400000);
             return Math.max(days, Number.isFinite(age) ? age : 0);
         }, 0);
         const recentSales = [...(state.sales || [])].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 6);
@@ -136,13 +142,17 @@ export default {
             subtitle: 'العمليات اليومية الأكثر استخداماً — كل إجراء يمر بمحرك التشغيل نفسه',
             body: `<div class="quick-grid">
                 <button class="quick-action" data-act="quick-pos"><i class="fa-solid fa-cash-register"></i><b>فاتورة جديدة</b><small>فتح نقطة البيع</small></button>
-                <button class="quick-action" data-act="quick-expense"><i class="fa-solid fa-receipt"></i><b>مصروف / سداد مورد</b><small>قيد محاسبي متوازن</small></button>
+                <button class="quick-action" data-act="quick-credit-sale"><i class="fa-solid fa-file-invoice-dollar"></i><b>بيع آجل / دين عميل</b><small>فاتورة تُضاف إلى ذمم العميل</small></button>
+                <button class="quick-action" data-act="quick-expense"><i class="fa-solid fa-receipt"></i><b>مصروف</b><small>قيد 5xxx متوازن مع الضريبة</small></button>
+                <button class="quick-action" data-act="quick-supplier-pay"><i class="fa-solid fa-money-bill-transfer"></i><b>دفعة مورد</b><small>خصم من الذمم الدائنة 2000</small></button>
                 <button class="quick-action" data-act="quick-customer"><i class="fa-solid fa-user-plus"></i><b>عميل جديد</b><small>ملف ولاء ورقم هاتف</small></button>
-                <button class="quick-action" data-act="quick-report"><i class="fa-solid fa-chart-pie"></i><b>تقرير اليوم</b><small>مبيعات، مصاريف، صافي</small></button>
+                <button class="quick-action" data-act="quick-collect"><i class="fa-solid fa-hand-holding-dollar"></i><b>تحصيل دين عميل</b><small>${totalCustomerDues > 0 ? `${ctx.fmt(totalCustomerDues)} على ${num(customerDueSales.length)} فاتورة` : 'لا مبالغ آجلة'}</small></button>
+                <button class="quick-action" data-act="quick-report"><i class="fa-solid fa-chart-pie"></i><b>تقرير اليوم</b><small>مبيعات، مصاريف، صافي — قابل للطباعة</small></button>
+                <button class="quick-action" data-act="quick-advance"><i class="fa-solid fa-user-clock"></i><b>سلفة موظف</b><small>ذمة على الموظف 1120 — ليست مصروفاً تشغيلياً</small></button>
                 <button class="quick-action" data-act="quick-po"><i class="fa-solid fa-file-invoice"></i><b>أمر شراء</b><small>فتح صفحة المشتريات</small></button>
                 <button class="quick-action" data-act="quick-stock"><i class="fa-solid fa-truck-ramp-box"></i><b>استلام مخزون</b><small>توريد أو استلام مباشر</small></button>
                 ${recentSales[0] ? `<button class="quick-action" data-act="quick-repeat"><i class="fa-solid fa-rotate-right"></i><b>تكرار آخر فاتورة</b><small>${esc(recentSales[0].number || '')} • ${ctx.fmt(recentSales[0].total || 0)}</small></button>` : ''}
-                <button class="quick-action" data-act="quick-suppliers"><i class="fa-solid fa-hand-holding-dollar"></i><b>مستحقات الموردين</b><small>${totalSupplierDues > 0 ? `${ctx.fmt(totalSupplierDues)} • ${num(supplierDues.length)} مورد` : 'لا مستحقات حالياً'}</small></button>
+                <button class="quick-action" data-act="quick-suppliers"><i class="fa-solid fa-truck"></i><b>مستحقات الموردين</b><small>${totalSupplierDues > 0 ? `${ctx.fmt(totalSupplierDues)} • ${num(supplierDues.length)} مورد` : 'لا مستحقات حالياً'}</small></button>
                 <button class="quick-action" data-act="quick-receivables"><i class="fa-solid fa-clock"></i><b>ذمم العملاء</b><small>${totalCustomerDues > 0 ? `${ctx.fmt(totalCustomerDues)} • ${num(customerDueSales.length)} فاتورة${overdueCustomerDues ? ` • متأخر ${ctx.fmt(overdueCustomerDues)}` : ''}${oldestCustomerDueDays > 30 ? ` • أقدم ${num(oldestCustomerDueDays)} يوم` : ''}` : 'لا مبالغ آجلة'}</small></button>
             </div>`
         })}
@@ -267,7 +277,14 @@ export default {
                 location.hash = '#/sales';
             },
             'quick-expense': () => openExpenseModal(ctx),
+            'quick-supplier-pay': () => openExpenseModal(ctx, { kind: 'supplier', title: 'دفعة مورد' }),
+            'quick-advance': () => {
+                ctx.app.viewState.staff = { ...(ctx.app.viewState.staff || {}), tab: 'advances', openNewAdvance: true };
+                location.hash = '#/staff';
+            },
             'quick-customer': () => openCustomerModal(ctx),
+            'quick-credit-sale': () => openCreditSale(ctx),
+            'quick-collect': () => openCollectPicker(ctx),
             'quick-report': () => openDailyReport(ctx),
             'quick-repeat': () => {
                 const sale = [...(ctx.state.sales || [])].filter(s => s.status !== 'void')
@@ -393,7 +410,7 @@ function accountLabel(state, code) {
     return account?.name || code;
 }
 
-function openExpenseModal(ctx) {
+function openExpenseModal(ctx, { kind: initialKind = 'expense', title = null, memo = '', expenseAccount = null } = {}) {
     const state = ctx.state;
     const expenseAccounts = (state.accounts || [])
         .filter(a => a.type === 'expense' || /^5/.test(String(a.code || '')))
@@ -413,7 +430,7 @@ function openExpenseModal(ctx) {
     const vatRate = Number(ctx.settings.vatRate) || 0;
 
     ctx.app.openModal({
-        title: 'تسجيل مصروف أو سداد مورد',
+        title: title || (initialKind === 'supplier' ? 'دفعة مورد' : 'تسجيل مصروف'),
         size: 'narrow',
         body: `<form id="expenseForm" class="stack">
             <div class="banner info"><i class="fa-solid fa-scale-balanced"></i><div class="banner-text">
@@ -421,14 +438,14 @@ function openExpenseModal(ctx) {
             </div></div>
             <div class="form-grid">
                 <label class="field"><span class="field-label">النوع</span><select name="kind">
-                    <option value="expense">مصروف تشغيلي</option>
-                    <option value="supplier">سداد مورد</option>
+                    <option value="expense" ${initialKind !== 'supplier' ? 'selected' : ''}>مصروف تشغيلي</option>
+                    <option value="supplier" ${initialKind === 'supplier' ? 'selected' : ''}>سداد مورد</option>
                 </select></label>
                 <label class="field"><span class="field-label">التاريخ</span><input name="date" type="date" value="${today}" required></label>
-                <label class="field" data-kind="expense"><span class="field-label">حساب المصروف</span><select name="expenseAccount">
-                    ${expenses.map(a => `<option value="${esc(a.code)}">${esc(a.code)} — ${esc(a.name)}</option>`).join('')}
+                <label class="field" data-kind="expense" style="display:${initialKind === 'supplier' ? 'none' : ''}"><span class="field-label">حساب المصروف</span><select name="expenseAccount">
+                    ${expenses.map(a => `<option value="${esc(a.code)}" ${expenseAccount === a.code ? 'selected' : ''}>${esc(a.code)} — ${esc(a.name)}</option>`).join('')}
                 </select></label>
-                <label class="field" data-kind="supplier" style="display:none"><span class="field-label">المورد</span><select name="supplierId">
+                <label class="field" data-kind="supplier" style="display:${initialKind === 'supplier' ? '' : 'none'}"><span class="field-label">المورد</span><select name="supplierId">
                     ${suppliers.length ? suppliers.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('') : '<option value="">لا يوجد موردون — يُسجّل سداد عام</option>'}
                 </select></label>
                 <label class="field"><span class="field-label">المبلغ (شامل الضريبة)</span><input name="amount" type="number" min="0.01" step="0.01" required placeholder="0.00"></label>
@@ -437,14 +454,18 @@ function openExpenseModal(ctx) {
                     <option value="1010">بنك</option>
                     <option value="1020">محفظة إلكترونية</option>
                 </select></label>
-                <label class="field"><span class="field-label">الفرع / مركز التكلفة</span><select name="branchId">
+                <label class="field"><span class="field-label">الفرع</span><select name="branchId">
                     ${branches.map(b => `<option value="${esc(b.id)}" ${b.id === defaultBranch ? 'selected' : ''}>${esc(b.name)}</option>`).join('') || '<option value="">عام</option>'}
                 </select></label>
+                ${(state.costCenters || []).some(center => center.active !== false) ? `<label class="field"><span class="field-label">مركز التكلفة (اختياري)</span><select name="costCenterId">
+                    <option value="">بدون — يظهر في «غير موزع»</option>
+                    ${(state.costCenters || []).filter(center => center.active !== false).map(center => `<option value="${esc(center.id)}">${esc(center.code)} — ${esc(center.name)}</option>`).join('')}
+                </select></label>` : ''}
                 <label class="field"><span class="field-label">ضريبة مدخلات ${vatRate}%</span><select name="vatIncluded">
                     <option value="1">نعم — المبلغ شامل الضريبة</option>
                     <option value="0">لا — بلا ضريبة</option>
                 </select></label>
-                <label class="field" style="grid-column:span 2"><span class="field-label">البيان / ملاحظة</span><input name="memo" placeholder="مثال: فاتورة خضار من السوق"></label>
+                <label class="field" style="grid-column:span 2"><span class="field-label">البيان / ملاحظة</span><input name="memo" value="${esc(memo)}" placeholder="مثال: فاتورة خضار من السوق"></label>
             </div>
             <div class="notice" id="expensePreview">—</div>
         </form>`,
@@ -498,7 +519,7 @@ function openExpenseModal(ctx) {
                             { account: data.paymentAccount, debit: 0, credit: cents }
                         ]
                         : [
-                            { account: data.expenseAccount, debit: net, credit: 0 },
+                            { account: data.expenseAccount, debit: net, credit: 0, ...(data.costCenterId ? { costCenterId: data.costCenterId } : {}) },
                             ...(vatCents ? [{ account: '1300', debit: vatCents, credit: 0 }] : []),
                             { account: data.paymentAccount, debit: 0, credit: cents }
                         ];
@@ -551,6 +572,51 @@ function openCustomerModal(ctx) {
     });
 }
 
+function openCreditSale(ctx) {
+    const customers = [...(ctx.state.customers || [])]
+        .filter(customer => customer.active !== false)
+        .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
+    ctx.app.openModal({
+        title: 'بيع آجل / تسجيل دين عميل',
+        size: 'narrow',
+        body: `<form id="creditSaleForm" class="stack">
+            <div class="banner warn"><i class="fa-solid fa-file-invoice-dollar"></i><div class="banner-text">
+                <b>الدين يُسجّل من فاتورة حقيقية</b><p>ستفتح نقطة البيع بوضع «آجل». أضف الأصناف ثم أكّد الدفع؛ يُخصم المخزون ويُنشأ القيد وتُضاف الفاتورة إلى ذمم العميل — بلا قيد يدوي منفصل.</p>
+            </div></div>
+            <label class="field"><span class="field-label">عميل مسجّل</span>
+                <select name="customerId">
+                    <option value="">عميل جديد / نقدي</option>
+                    ${customers.map(customer => `<option value="${esc(customer.id)}">${esc(customer.name)}${customer.phone ? ` — ${esc(customer.phone)}` : ''}</option>`).join('')}
+                </select></label>
+            <div class="form-grid">
+                <label class="field"><span class="field-label">اسم العميل (للعميل الجديد)</span><input name="customerName" placeholder="اختياري"></label>
+                <label class="field"><span class="field-label">رقم الهاتف</span><input name="customerPhone" dir="ltr" inputmode="tel" placeholder="059…"></label>
+            </div>
+            <div class="notice">فاتورة بدون عميل مسجّل تُسجّل كذمة على «عميل نقدي». يُفضّل إدخال هاتف لمتابعة التحصيل.</div>
+        </form>`,
+        footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="start-credit"><i class="fa-solid fa-cash-register"></i> بدء الفاتورة الآجلة</button>`,
+        onMount(modalRoot) {
+            const form = modalRoot.querySelector('#creditSaleForm');
+            bindActs(modalRoot, {
+                'start-credit': () => {
+                    const data = Object.fromEntries(new FormData(form).entries());
+                    const customer = customers.find(entry => entry.id === data.customerId);
+                    const name = customer?.name || String(data.customerName || '').trim();
+                    const phone = customer?.phone || String(data.customerPhone || '').replace(/[^\d+]/g, '');
+                    if (!customer && !phone && !name) {
+                        return ctx.app.toast('اختر عميلاً أو أدخل اسماً/هاتفاً لمتابعة الدين', 'warn');
+                    }
+                    const pos = ctx.app.viewState.pos || (ctx.app.viewState.pos = {});
+                    pos.pendingCustomer = { id: customer?.id || null, name: name || 'عميل نقدي', phone };
+                    pos.creditIntent = true;
+                    ctx.app.closeModal();
+                    location.hash = '#/pos';
+                }
+            });
+        }
+    });
+}
+
 function openDailyReport(ctx) {
     const { from, to } = todayRange();
     const scope = ctx.branchId === 'all' ? null : ctx.branchId;
@@ -565,6 +631,7 @@ function openDailyReport(ctx) {
             if (payment.method === 'credit') customerDebt.set(sale.customerName || 'بدون عميل', (customerDebt.get(sale.customerName || 'بدون عميل') || 0) + payment.amount);
         }
     }
+    const printable = dailyReportHtml(ctx, { metrics, expenses, net, mix, customerDebt, scope });
     ctx.app.openModal({
         title: 'تقرير اليوم',
         body: `<div class="stack">
@@ -592,13 +659,53 @@ function openDailyReport(ctx) {
             <div class="notice">هذه أرقام تشغيلية من الفواتير والقيود. التقارير المحاسبية الرسمية (قائمة الدخل، الميزانية) في صفحة المحاسبة.</div>
         </div>`,
         footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button>
+                 <button class="btn ghost" data-act="print-report"><i class="fa-solid fa-print"></i> طباعة التقرير</button>
                  <button class="btn primary" data-act="open-accounting"><i class="fa-solid fa-book"></i> المحاسبة والتقارير</button>`,
         onMount(modalRoot) {
             bindActs(modalRoot, {
+                'print-report': () => ctx.app.printReceipt(printable),
                 'open-accounting': () => { ctx.app.closeModal(); location.hash = '#/accounting'; }
             });
         }
     });
+}
+
+function dailyReportHtml(ctx, { metrics, expenses, net, mix, customerDebt, scope }) {
+    const state = ctx.state;
+    const tenant = state.tenant || {};
+    const branch = scope ? (state.branches || []).find(entry => entry.id === scope) : null;
+    const generated = new Date().toLocaleString('ar-EG');
+    const row = (label, value) => `<tr><td style="padding:7px 10px;border-bottom:1px solid #e5e0d6">${esc(label)}</td><td style="padding:7px 10px;border-bottom:1px solid #e5e0d6;text-align:left;font-weight:700">${esc(value)}</td></tr>`;
+    return `<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;color:#121a21;max-width:190mm;margin:0 auto">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #b08d4f;padding-bottom:10px;margin-bottom:14px">
+            <div>
+                <h1 style="margin:0;font-size:20px">${esc(tenant.name || ctx.app.context.name || 'المطعم')}</h1>
+                <div style="font-size:12px;color:#6f7b86;margin-top:3px">${esc(branch?.name || 'كل الفروع')}${tenant.phone ? ` • ${esc(tenant.phone)}` : ''}</div>
+            </div>
+            <div style="text-align:left">
+                <div style="font-size:16px;font-weight:800">تقرير اليوم</div>
+                <div style="font-size:11px;color:#6f7b86">${esc(generated)}</div>
+            </div>
+        </div>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:14px">
+            ${row('المبيعات', ctx.fmt(metrics.revenue))}
+            ${row('عدد الفواتير', num(metrics.orders))}
+            ${row('تكلفة المواد (COGS)', ctx.fmt(metrics.cost))}
+            ${row('المصروفات المرحّلة', ctx.fmt(expenses))}
+            ${row('صافي اليوم', ctx.fmt(net))}
+        </table>
+        <h2 style="font-size:14px;margin:12px 0 6px">تفصيل طرق الدفع</h2>
+        <table style="width:100%;border-collapse:collapse;font-size:12px">
+            ${mix.length ? mix.map(entry => row(entry.label, `${ctx.fmt(entry.value)} (${num(entry.count)})`)).join('') : '<tr><td colspan="2" style="padding:8px;color:#6f7b86">لا مبيعات اليوم</td></tr>'}
+        </table>
+        <h2 style="font-size:14px;margin:14px 0 6px">مبيعات آجلة اليوم</h2>
+        <table style="width:100%;border-collapse:collapse;font-size:12px">
+            ${customerDebt.size ? [...customerDebt.entries()].map(([name, value]) => row(name, ctx.fmt(value))).join('') : '<tr><td colspan="2" style="padding:8px;color:#6f7b86">لا مبيعات آجلة اليوم</td></tr>'}
+        </table>
+        <div style="margin-top:16px;padding-top:8px;border-top:1px solid #e5e0d6;font-size:10px;color:#6f7b86">
+            أرقام تشغيلية من الفواتير والقيود — التقارير المحاسبية الرسمية في صفحة المحاسبة.
+        </div>
+    </div>`;
 }
 
 function channelLabel(channel) {

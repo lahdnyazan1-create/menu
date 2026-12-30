@@ -252,3 +252,79 @@ customers, coupons, drivers, deliveries, sessions, domains`، إضافة إلى
 - `PRAGMA integrity_check` و`foreign_key_check` ينجحان بعد الترحيل.
 - تقرير Backfill يطابق الأعداد والمجاميع قبل/بعد.
 - اختبار استعادة على تركيب نظيف ينجح.
+
+## مخازن الصالة (Batch 4)
+
+لا تغيير في مخطط SQLite أو `SCHEMA_VERSION`؛ المخازن مستندية في `docs` عبر `ops_log`.
+
+| store | الاستخدام | العلاقات |
+|---|---|---|
+| `diningZones` | مناطق الصالة لكل فرع | `branchId → branches.id` |
+| `diningTables` | طاولات بإحداثيات وسعة | `zoneId → diningZones.id`, `branchId` |
+| `tableSessions` | جلسة طاولة بأسطر وتذاكر وسياق بيع | `tableId`, `branchId`, `saleId → sales.id` |
+| `reservations` | حجز زمني وربط بجلسة | `tableId`, `sessionId` |
+| `kitchenTickets` | تذاكر محطات المطبخ | `sessionId`, `saleId` |
+
+- لا مفاتيح أجنبية على مستوى SQLite لهذه المخازن؛ التحقق في `js/ops/domain/tables.js` قبل الكتابة.
+- الفهارس الحالية لا تشملها؛ الاستعلامات تمر بالحالة الكاملة مثل بقية مخازن Ops.
+
+## تشغيل المطبخ (Batch 5) — `SCHEMA_VERSION = 4`
+
+الترحيل `005-kitchen-operations` يضيف جدولين تشغيليين فقط، ولا يحذف/يعيد تسمية
+أي عمود قائم. `docs` يبقى مصدر الحالة التشغيلية.
+
+### `event_log`
+
+| العمود | النوع | ملاحظات |
+|---|---|---|
+| `id` | INTEGER PK AUTOINCREMENT | متزايد وفريد، يُستخدم `Last-Event-ID` |
+| `tenant_id` | TEXT NOT NULL | عزل إضافي فوق عزل ملف SQLite |
+| `branch_id` | TEXT NULL | تصفية البث حسب الفرع |
+| `type` | TEXT NOT NULL | `kitchen.ticket.*`, `kitchen.station.updated`, `kitchen.printer.*`... |
+| `data` | TEXT JSON | حمولة الحدث |
+| `actor` | TEXT NULL | المستخدم/العامل |
+| `at` | TEXT | ISO |
+
+- فهارس: `(type,id)`, `(branch_id,id)`.
+- الاحتفاظ: 7 أيام و/أو 50,000 حدث، يُقلم عند الإقلاع وكل 500 حدث.
+- **ليس مصدر الحقيقة**: إعادة البناء تأتي من `docs` عند `reset`.
+
+### `kitchen_print_jobs`
+
+| العمود | النوع | ملاحظات |
+|---|---|---|
+| `id` | TEXT PK | `pj_...` |
+| `tenant_id` | TEXT | عزل |
+| `ticket_id`, `ticket_number` | TEXT | مرجع التذكرة |
+| `printer_id`, `printer_type` | TEXT | snapshot وقت الإنشاء |
+| `station`, `branch_id` | TEXT | تصفية/عرض |
+| `kind` | TEXT | `print|reprint|test` |
+| `status` | TEXT CHECK | `queued|printing|printed|failed|cancelled` |
+| `attempts`, `max_attempts` | INTEGER | retry |
+| `last_error` | TEXT | آخر خطأ |
+| `payload` | TEXT | نص التذكرة المجهّز (لا يتغير) |
+| `idempotency_key` | TEXT UNIQUE | يمنع تكرار المهمة |
+| `created_by`, `created_at`, `updated_at` | TEXT | تدقيق |
+| `last_attempt_at`, `printed_at`, `next_attempt_at` | TEXT | retry/backoff |
+
+- فهارس: `(status,next_attempt_at,created_at)`, `(ticket_id,created_at)`, `(printer_id,created_at)`.
+- لا تقليم تلقائي: سجل تشغيلي.
+- عند إقلاع الخدمة تُعاد مهام `printing` إلى `queued` مع
+  `last_error='RECOVERED_AFTER_RESTART'` (عامل واحد فقط).
+
+### مستندات جديدة
+
+| store | الحقول | العلاقة |
+|---|---|---|
+| `kitchenPrinters` | `id, name, branchId, station, connectionType, host, port, charsPerLine, active, isDefault, timestamps` | `branchId → branches`, `station → settings.kitchenStations` |
+
+`kitchenTickets` توسّع بحقول `tenantId, source, orderId, sourceOrderId, saleId,
+tableSessionId, idempotencyKey, dedupeKey, printSeq, lastAppend, createdBy,
+updatedBy, cancelledAt, cancelReason, reopenedAt, guestCount` — كلها إضافية
+وبدون كسر التذاكر القديمة.
+
+## تقارير الدفعة 6
+
+لا ترحيل ولا تغيير في `SCHEMA_VERSION` (يبقى 4). التقارير تقرأ من:
+`sales`, `sessions`, `branches`, `products`, `recipes` عبر `buildOperationsReport`
+دون كتابة أي جدول. XLSX/CSV يُبنيان في الذاكرة من نتيجة التقرير.

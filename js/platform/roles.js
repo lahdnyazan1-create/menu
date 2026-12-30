@@ -43,10 +43,21 @@ export const TENANT_ROLES = {
             'inventory.waste', 'inventory.transfer', 'inventory.items.manage',
             'purchasing.view', 'purchasing.manage', 'recipes.view', 'recipes.manage',
             'accounting.view', 'accounting.journal', 'reports.view', 'reports.export',
+            'finance.accounts.view', 'finance.accounts.manage',
+            'finance.transfers.create', 'finance.transfers.approve',
+            'finance.reconciliation.view', 'finance.reconciliation.manage', 'finance.reconciliation.close',
+            'finance.periods.view', 'finance.periods.close', 'finance.periods.reopen',
+            'finance.cost-centers.view', 'finance.cost-centers.manage', 'finance.reports.view',
             'customers.view', 'customers.manage', 'loyalty.manage',
             'delivery.view', 'delivery.assign', 'delivery.status', 'driver.settle', 'driver.pay',
             'branches.view', 'branches.manage', 'staff.view', 'staff.manage',
+            'staff.advances.view', 'staff.advances.create', 'staff.advances.approve',
+            'staff.advances.pay', 'staff.advances.settle', 'staff.advances.cancel',
+            'staff.advances.report', 'fees.view', 'fees.manage', 'fees.report',
             'menu.manage', 'settings.view', 'settings.manage', 'domains.manage', 'audit.view',
+            'tables.view', 'tables.manage', 'tables.operate', 'reservations.view', 'reservations.manage',
+            'kitchen.view', 'kitchen.update', 'kitchen.manage', 'kitchen.print',
+            'kitchen.reprint', 'kitchen.printers.manage',
             'devices.view', 'devices.manage', 'sync.view', 'sync.manage'
         ]
     },
@@ -54,7 +65,9 @@ export const TENANT_ROLES = {
         label: 'كاشير',
         permissions: [
             'pos.use', 'sales.view', 'sales.create', 'sales.discount',
-            'customers.view', 'delivery.status'
+            'customers.view', 'delivery.status', 'staff.advances.view', 'staff.advances.pay',
+            'tables.view', 'tables.operate', 'reservations.view', 'reservations.manage',
+            'kitchen.view', 'kitchen.print', 'finance.accounts.view', 'finance.transfers.create'
         ]
     },
     accountant: {
@@ -63,7 +76,14 @@ export const TENANT_ROLES = {
             'sales.view', 'inventory.view', 'purchasing.view', 'recipes.view',
             'accounting.view', 'accounting.journal', 'accounting.vat',
             'reports.view', 'reports.export', 'driver.settle', 'driver.pay',
-            'settings.view'
+            'finance.accounts.view', 'finance.accounts.manage',
+            'finance.transfers.create', 'finance.transfers.approve',
+            'finance.reconciliation.view', 'finance.reconciliation.manage', 'finance.reconciliation.close',
+            'finance.periods.view', 'finance.periods.close', 'finance.periods.reopen',
+            'finance.cost-centers.view', 'finance.cost-centers.manage', 'finance.reports.view',
+            'staff.view', 'staff.advances.view', 'staff.advances.approve',
+            'staff.advances.settle', 'staff.advances.report',
+            'fees.view', 'fees.manage', 'fees.report', 'settings.view'
         ]
     },
     storekeeper: {
@@ -81,6 +101,17 @@ export const TENANT_ROLES = {
     driver: {
         label: 'سائق',
         permissions: ['delivery.status']
+    },
+    waiter: {
+        label: 'نادل',
+        permissions: [
+            'tables.view', 'tables.operate', 'reservations.view', 'reservations.manage',
+            'kitchen.view', 'customers.view'
+        ]
+    },
+    kitchen: {
+        label: 'مطبخ',
+        permissions: ['kitchen.view', 'kitchen.update', 'kitchen.print']
     }
 };
 
@@ -91,6 +122,17 @@ export const PERMISSIONS = {
     'sales.create': 'إنشاء فاتورة',
     'sales.refund': 'استرداد فاتورة',
     'sales.discount': 'منح خصم',
+    'tables.view': 'عرض الصالة والطاولات',
+    'tables.manage': 'إدارة مناطق وطاولات الصالة',
+    'tables.operate': 'فتح/نقل/دمج/تسوية الطاولات',
+    'reservations.view': 'عرض الحجوزات',
+    'reservations.manage': 'إدارة الحجوزات',
+    'kitchen.view': 'عرض شاشة المطبخ',
+    'kitchen.update': 'تحديث حالة تذاكر المطبخ',
+    'kitchen.manage': 'إدارة محطات المطبخ وإعادة فتح التذاكر',
+    'kitchen.print': 'عرض طابور الطباعة وتأكيد طباعة المتصفح',
+    'kitchen.reprint': 'إعادة طباعة تذكرة مطبخ',
+    'kitchen.printers.manage': 'إدارة طابعات المطبخ وربط المحطات',
     'inventory.view': 'عرض المخزون',
     'inventory.items.manage': 'إدارة الأصناف/المواد',
     'inventory.receive': 'استلام مخزون',
@@ -104,6 +146,19 @@ export const PERMISSIONS = {
     'accounting.view': 'عرض المحاسبة',
     'accounting.journal': 'قيود يدوية',
     'accounting.vat': 'إقفال الضريبة',
+    'finance.accounts.view': 'عرض الحسابات المالية',
+    'finance.accounts.manage': 'إدارة الحسابات المالية',
+    'finance.transfers.create': 'إنشاء تحويل مالي',
+    'finance.transfers.approve': 'اعتماد/إلغاء التحويلات المالية',
+    'finance.reconciliation.view': 'عرض المطابقة المالية',
+    'finance.reconciliation.manage': 'إدارة المطابقة والفروقات',
+    'finance.reconciliation.close': 'إقفال المطابقة',
+    'finance.periods.view': 'عرض الفترات المالية',
+    'finance.periods.close': 'إقفال الفترات المالية',
+    'finance.periods.reopen': 'إعادة فتح الفترات المالية',
+    'finance.cost-centers.view': 'عرض مراكز التكلفة',
+    'finance.cost-centers.manage': 'إدارة مراكز التكلفة',
+    'finance.reports.view': 'عرض التقارير المالية الموحدة',
     'reports.view': 'عرض التقارير',
     'reports.export': 'تصدير التقارير',
     'customers.view': 'عرض العملاء',
@@ -118,6 +173,16 @@ export const PERMISSIONS = {
     'branches.manage': 'إدارة الفروع',
     'staff.view': 'عرض الفريق',
     'staff.manage': 'إدارة الفريق',
+    'staff.advances.view': 'عرض سلف الموظفين',
+    'staff.advances.create': 'إنشاء سلفة موظف',
+    'staff.advances.approve': 'اعتماد سلفة موظف',
+    'staff.advances.pay': 'صرف سلفة موظف',
+    'staff.advances.settle': 'تسوية/تحصيل سلفة موظف',
+    'staff.advances.cancel': 'إلغاء سلفة موظف',
+    'staff.advances.report': 'تقارير سلف الموظفين',
+    'fees.view': 'عرض الرسوم والتكاليف',
+    'fees.manage': 'إدارة الرسوم والتكاليف',
+    'fees.report': 'تقارير الرسوم والتكاليف',
     'roles.manage': 'إدارة الأدوار المخصصة',
     'menu.manage': 'إدارة القائمة والأصناف المعروضة',
     'settings.view': 'عرض الإعدادات',

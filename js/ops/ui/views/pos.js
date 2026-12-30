@@ -4,12 +4,14 @@
 import * as ops from '../../domain/operations.js';
 import { productPrice } from '../../domain/recipes.js';
 import { quoteDelivery } from '../../domain/delivery.js';
+import { tableStatusAt } from '../../domain/tables.js';
 import { badge, button, esc, num, emptyState, money } from '../components.js';
 import { bindActs } from '../dom.js';
 import { formatTime, formatDate } from '../../core/dates.js';
 import { CHANNELS } from '../../domain/sales.js';
 import { ACCOUNTS } from '../../domain/coa.js';
 import { receiptHtml } from '../receipt.js';
+import { whatsAppButton } from '../whatsapp.js';
 
 function defaultCart(state) {
     return {
@@ -24,6 +26,9 @@ function defaultCart(state) {
         orderDiscountMinor: 0,
         tip: 0,
         table: '',
+        tableId: '',
+        waivedFeeCodes: [],
+        selectedFeeCodes: [],
         note: '',
         notes: '',
         deliveryZone: state.zones?.[0]?.id || '',
@@ -53,6 +58,8 @@ function cartDraft(ctx, branchId) {
     return {
         ...cart,
         branchId,
+        table: cart.table || null,
+        tableId: cart.tableId || null,
         lines: cart.lines,
         deliveryFee,
         deliveryZone: cart.channel === 'delivery' ? cart.deliveryZone : null,
@@ -87,6 +94,8 @@ export default {
             session
                 ? button({ label: 'إقفال الوردية', act: 'close-shift', tone: 'ghost', icon: 'clock' })
                 : button({ label: 'فتح وردية', act: 'open-shift', tone: 'primary', icon: 'lock-open' }),
+            button({ label: 'رسوم يدوية', act: 'manual-fees', tone: 'ghost', icon: 'plus' }),
+            button({ label: 'إعفاء رسوم', act: 'waive-fees', tone: 'ghost', icon: 'percent' }),
             button({ label: 'مسح السلة', act: 'clear-cart', tone: 'ghost', icon: 'broom' })
         ].join('');
 
@@ -98,6 +107,9 @@ export default {
                 : `<span class="badge warn">لا وردية مفتوحة${ctx.settings.shift?.requireOpen !== false ? ' — يجب فتح وردية قبل البيع' : ' — الفواتير ستُسجّل بدون وردية'}</span>`}
             ${session ? '<button class="btn sm ghost" data-act="shift-report"><i class="fa-solid fa-print"></i> تقرير الوردية</button>' : ''}
         </div>
+        ${ctx.vs.creditIntent ? `<div class="banner warn" style="margin-bottom:10px"><i class="fa-solid fa-file-invoice-dollar"></i><div class="banner-text">
+            <b>وضع البيع الآجل مفعّل</b><p>أضف الأصناف ثم اضغط الدفع — طريقة الدفع «آجل» مختارة مسبقاً وستُضاف الفاتورة إلى ذمم العميل.</p>
+        </div></div>` : ''}
 
         <div class="pos-layout">
             <div class="pos-menu">
@@ -109,6 +121,7 @@ export default {
                     <select class="branch-select" data-act-change="channel">
                         ${Object.entries(CHANNELS).map(([id, label]) => `<option value="${id}" ${ctx.vs.cart.channel === id ? 'selected' : ''}>${label}</option>`).join('')}
                     </select>
+                    <span class="notice" title="اختصارات لوحة المفاتيح">F2 بحث • F4 دفع</span>
                 </div>
 
                 <div class="chip-row">
@@ -143,6 +156,18 @@ export default {
     mount(ctx, root) {
         const state = () => ctx.app.store.getState();
         const branchId = () => ctx.branchId === 'all' ? (state().branches?.[0]?.id || 'main') : ctx.branchId;
+        const cart = ensureCart(ctx);
+        if (ctx.vs.pendingCustomer) {
+            const pending = ctx.vs.pendingCustomer;
+            cart.customerId = pending.id || null;
+            cart.customerName = pending.name || cart.customerName;
+            cart.customerPhone = pending.phone || cart.customerPhone;
+            delete ctx.vs.pendingCustomer;
+            root.querySelector('#posCart') && repaintCart();
+        }
+        if (ctx.vs.creditIntent) {
+            ctx.app.toast('وضع البيع الآجل: طريقة «آجل» مختارة عند الدفع', 'info');
+        }
 
         function repaintCart() {
             const { totals, warnings } = pricingFor(ctx, branchId());
@@ -169,6 +194,54 @@ export default {
             repaintCart();
         }
 
+        function openManualFees() {
+            const cart = ensureCart(ctx);
+            const manual = (state().fees || []).filter(fee => fee.active !== false && fee.autoApply === false);
+            if (!manual.length) return ctx.app.toast('لا توجد رسوم يدوية معرّفة', 'info');
+            ctx.app.openModal({
+                title: 'إضافة رسوم يدوية',
+                size: 'narrow',
+                body: `<div class="stack">
+                    <div class="notice">هذه رسوم معرّفة كيدوية التطبيق — لا تُضاف إلا باختيار صريح.</div>
+                    ${manual.map(fee => `<label class="row" style="gap:8px"><input type="checkbox" name="manual" value="${fee.code}" ${(cart.selectedFeeCodes || []).includes(fee.code) ? 'checked' : ''}> <span>${esc(fee.name)}</span> <span class="cell-sub">${esc(fee.code)}</span></label>`).join('')}
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save">تطبيق</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        save: () => {
+                            cart.selectedFeeCodes = [...modalRoot.querySelectorAll('[name=manual]:checked')].map(input => input.value);
+                            ctx.app.closeModal();
+                            repaintCart();
+                        }
+                    });
+                }
+            });
+        }
+
+        function openWaiveFees() {
+            const cart = ensureCart(ctx);
+            const waivable = (state().fees || []).filter(fee => fee.active !== false && fee.waivable);
+            if (!waivable.length) return ctx.app.toast('لا توجد رسوم قابلة للإعفاء', 'info');
+            ctx.app.openModal({
+                title: 'إعفاء رسوم',
+                size: 'narrow',
+                body: `<div class="stack">
+                    <div class="notice">الإعفاء يُسجَّل على الفاتورة ولا يمكن إعفاء رسم غير قابل للإعفاء.</div>
+                    ${waivable.map(fee => `<label class="row" style="gap:8px"><input type="checkbox" name="waive" value="${fee.code}" ${(cart.waivedFeeCodes || []).includes(fee.code) ? 'checked' : ''}> <span>${esc(fee.name)}</span> <span class="cell-sub">${esc(fee.code)}</span></label>`).join('')}
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save">تطبيق</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        save: () => {
+                            cart.waivedFeeCodes = [...modalRoot.querySelectorAll('[name=waive]:checked')].map(input => input.value);
+                            ctx.app.closeModal();
+                            repaintCart();
+                        }
+                    });
+                }
+            });
+        }
+
         bindActs(root, {
             'add-product': el => addProduct(el.dataset.id),
             category: el => {
@@ -193,6 +266,8 @@ export default {
                 ensureCart(ctx).lines.splice(Number(el.dataset.idx), 1);
                 repaintCart();
             },
+            'manual-fees': () => openManualFees(),
+            'waive-fees': () => openWaiveFees(),
             'clear-cart': () => {
                 const cart = ensureCart(ctx);
                 if (!cart.lines.length) return;
@@ -271,6 +346,12 @@ export default {
             }
             if (target.name === 'tableNo') {
                 cart.table = target.value;
+                cart.tableId = '';
+            }
+            if (target.name === 'tableId') {
+                cart.tableId = target.value;
+                const row = (state().diningTables || []).find(entry => entry.id === target.value);
+                cart.table = row ? row.number : '';
             }
             if (target.name === 'orderNote') {
                 cart.note = target.value;
@@ -320,7 +401,12 @@ function cartPanel(ctx, branchId, totals, warnings) {
                 <label class="field-label" style="font-size:0.66rem">${isDelivery ? 'منطقة التوصيل' : 'رقم الطاولة'}</label>
                 ${isDelivery
                     ? `<select name="deliveryZone">${(state.zones || []).map(z => `<option value="${z.id}" ${z.id === cart.deliveryZone ? 'selected' : ''}>${esc(z.name)}</option>`).join('')}</select>`
-                    : `<input name="tableNo" value="${esc(cart.table || '')}" placeholder="طاولة 1">`}
+                    : (() => {
+                        const branchTables = (state.diningTables || []).filter(row => row.active !== false && row.branchId === branchId
+                            && tableStatusAt(state, row, { now: new Date() }) === 'available');
+                        if (!branchTables.length) return `<input name="tableNo" value="${esc(cart.table || '')}" placeholder="طاولة 1">`;
+                        return `<select name="tableId"><option value="">بدون طاولة</option>${branchTables.map(row => `<option value="${esc(row.id)}" ${row.id === cart.tableId ? 'selected' : ''}>${esc(row.number)} — ${esc(row.name)}</option>`).join('')}</select>`;
+                    })()}
             </div>
             <div>
                 <label class="field-label" style="font-size:0.66rem">${isDelivery ? 'المسافة (كم)' : 'ملاحظة'}</label>
@@ -352,6 +438,7 @@ function cartPanel(ctx, branchId, totals, warnings) {
             ${totals.discountTotal > 0 ? `<div class="sum-row discount"><span>الخصومات</span><span class="mono">− ${ctx.fmt(totals.discountTotal)}</span></div>` : ''}
             ${totals.serviceCharge > 0 ? `<div class="sum-row"><span>خدمة</span><span class="mono">${ctx.fmt(totals.serviceCharge)}</span></div>` : ''}
             ${totals.deliveryFee > 0 ? `<div class="sum-row"><span>توصيل</span><span class="mono">${ctx.fmt(totals.deliveryFee)}</span></div>` : ''}
+            ${(totals.fees || []).filter(fee => !fee.builtin).map(fee => `<div class="sum-row"><span>${esc(fee.name)}</span><span class="mono">${ctx.fmt(fee.amount)}</span></div>`).join('')}
             ${totals.tip > 0 ? `<div class="sum-row"><span>بقشيش</span><span class="mono">${ctx.fmt(totals.tip)}</span></div>` : ''}
             <div class="sum-row"><span>ضريبة ${ctx.settings.vatRate}% ${ctx.settings.taxMode === 'inclusive' ? '(مشمولة)' : ''}</span><span class="mono">${ctx.fmt(totals.taxTotal)}</span></div>
             <div class="sum-row total"><span>الإجمالي</span><span class="mono">${ctx.fmt(totals.total)}</span></div>
@@ -385,7 +472,7 @@ function openPayment(ctx, branchId, repaintCart) {
         { id: 'wallet', label: 'محفظة', icon: 'mobile-screen' },
         { id: 'credit', label: 'آجل', icon: 'file-invoice' }
     ];
-    let selected = 'cash';
+    let selected = ctx.vs.creditIntent ? 'credit' : 'cash';
     let split = false;
 
     const body = () => `
@@ -480,13 +567,14 @@ function openPayment(ctx, branchId, repaintCart) {
                         payments,
                         notes: note,
                         sessionId: (ctx.state.sessions || []).find(s => s.status === 'open' && s.branchId === branchId)?.id || null,
-                        allowCredit: selected === 'credit'
+                        allowCredit: selected === 'credit' || ctx.vs.creditIntent === true
                     });
                     if (!result?.sale) return;
 
                     // تفريغ السلة مع الاحتفاظ بالقناة
                     const keep = { channel: cart.channel, deliveryZone: cart.deliveryZone, distanceKm: cart.distanceKm };
                     ctx.vs.cart = { ...defaultCart(ctx.state), ...keep };
+                    ctx.vs.creditIntent = false;
                     ctx.app.closeModal();
                     ctx.app.rerender();
                     openReceipt(ctx, result.sale, totals, payments);
@@ -506,6 +594,7 @@ function openReceipt(ctx, sale, totals, payments) {
         title: `فاتورة ${sale.number}`,
         body: `<div id="receiptBox">${receipt}</div>`,
         footer: `<button class="btn ghost" data-act="print"><i class="fa-solid fa-print"></i> طباعة${copies > 1 ? ` (${copies} نسخ)` : ''}</button>
+                 ${whatsAppButton(ctx, sale)}
                  <button class="btn primary" data-act="new-sale">فاتورة جديدة</button>`,
         onMount(modalRoot) {
             bindActs(modalRoot, {
@@ -541,7 +630,7 @@ function openShiftModal(ctx, branchId) {
     });
 }
 
-function openShiftReport(ctx, session) {
+function openShiftReport(ctx, session, { autoPrint = false } = {}) {
     const state = ctx.state;
     const totals = ops.shiftSummary(state, session);
     const from = new Date(session.openedAt).getTime();
@@ -597,6 +686,7 @@ function openShiftReport(ctx, session) {
             bindActs(modalRoot, {
                 'print-report': () => ctx.app.printReceipt(html)
             });
+            if (autoPrint) setTimeout(() => ctx.app.printReceipt(html), 300);
         }
     });
 }
@@ -637,10 +727,15 @@ function closeShiftModal(ctx, branchId) {
             counted.addEventListener('input', update);
             update();
             bindActs(modalRoot, {
-                confirm: () => {
+                confirm: async () => {
                     const amount = Math.round((Number(counted.value) || 0) * 100);
-                    ctx.actions.closeShift(session.id, amount, modalRoot.querySelector('[name=notes]').value);
+                    const result = await ctx.actions.closeShift(session.id, amount, modalRoot.querySelector('[name=notes]').value);
+                    if (!result) return;
                     ctx.app.closeModal();
+                    if (ctx.settings.shift?.autoPrint) {
+                        const closed = (ctx.app.store.getState().sessions || []).find(entry => entry.id === session.id);
+                        if (closed) openShiftReport(ctx, closed, { autoPrint: true });
+                    }
                 }
             });
         }

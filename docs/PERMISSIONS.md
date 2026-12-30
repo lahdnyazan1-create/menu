@@ -89,3 +89,72 @@
 - **القراءة:** `owner` و`manager` بنفس `tenantId` (من تبويب صلاحيات المدير في لوحة الأدمن).
 - **الكتابة:** `owner` فقط.
 - **التحقق:** كل الحقول يجب أن تكون booleans (`allowTemplateSelection`, `allowCoverUpload`, `allowLogoUpload`, `allowVisibilityToggle`) و`allowedColorKeys` مصفوفة من قائمة معروفة: `primary`, `secondary`, `background`, `backgroundSoft`, `surface`, `text`, `muted`.
+
+## 7) صلاحيات التشغيل الجديدة (الدفعة 4)
+
+> هذه صلاحيات تشغيل المطعم داخل `/ops`، وليست صلاحيات المنصة/الهوية أعلاه. تُحسب على السيرفر من `js/platform/roles.js` وتُفرض في `platform-service/server.mjs`.
+
+| الصلاحية | المعنى | تُفرض في |
+|---|---|---|
+| `tables.view` | عرض الصالة والطاولات | `GET /api/v1/tables` + إظهار الشاشة |
+| `tables.manage` | إنشاء/تعديل/حذف مناطق وطاولات | `zone.*`, `table.save/delete` |
+| `tables.operate` | فتح/إغلاق/نقل/دمج/تقسيم/تنظيف الطاولات | `session.*` |
+| `reservations.view` | عرض الحجوزات | واجهة الحجوزات |
+| `reservations.manage` | إنشاء/تأكيد/جلوس/إلغاء الحجز | `reservation.*` |
+| `kitchen.view` | عرض شاشة المطبخ | `GET /api/v1/kitchen` |
+| `kitchen.update` | تحديث حالة تذكرة | `ticket.status` |
+
+### 7.1 الأدوار
+
+| الدور | tables.view | tables.manage | tables.operate | reservations | kitchen |
+|---|:---:|:---:|:---:|:---:|:---:|
+| owner / manager | ✅ | ✅ | ✅ | ✅ | ✅ |
+| cashier | ✅ | — | ✅ | ✅ | عرض |
+| waiter | ✅ | — | ✅ | ✅ | عرض |
+| kitchen | — | — | — | — | ✅ |
+
+- **تسوية الطاولة** (`session.settle`) تتطلب `tables.operate` + `sales.create` على السيرفر.
+- إخفاء زر في الواجهة ليس حماية؛ كل إجراء يُعاد فحصه على السيرفر.
+- الوضع المحلي بلا خدمة يبقى محمياً بجلسة الجهاز/الترخيص، لكن سلطة العملية في الوضع الخدمي هي السيرفر.
+
+## 8) صلاحيات المطبخ والطباعة (الدفعة 5)
+
+| الصلاحية | المعنى | تُفرض في |
+|---|---|---|
+| `kitchen.manage` | إدارة محطات المطبخ وإعادة فتح التذاكر | `POST /api/v1/kitchen/stations`, `ticket.reopen` |
+| `kitchen.print` | عرض طابور الطباعة وتأكيد طباعة المتصفح | `GET/POST /api/v1/kitchen/print-jobs` (`retry`, `mark-printed`) |
+| `kitchen.reprint` | إعادة طباعة مهمة | `POST /api/v1/kitchen/print-jobs` (`reprint`) |
+| `kitchen.printers.manage` | إدارة الطابعات وربط المحطات | `POST /api/v1/kitchen/printers` (`save/delete/test`), `cancel` |
+
+| الدور | kitchen.view | kitchen.update | kitchen.manage | kitchen.print | kitchen.reprint | kitchen.printers.manage |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| owner | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| manager | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| cashier | ✅ | — | — | ✅ | — | — |
+| waiter | ✅ | — | — | — | — | — |
+| kitchen | ✅ | ✅ | — | ✅ | — | — |
+
+- `GET /api/v1/kitchen/printers` متاح بـ`kitchen.view` حتى يستطيع KDS عرض
+  حالة الطابور دون منح صلاحية الإدارة.
+- البث `channels=kitchen` يتطلب `kitchen.view` عند الاشتراك؛ التصفية حسب
+  الفرع إضافية وليست بديلاً عن عزل المستأجر في ملف SQLite.
+
+## 9) صلاحيات التقارير (الدفعة 6)
+
+| الصلاحية | المعنى | تُفرض في |
+|---|---|---|
+| `reports.view` | فتح شاشة التقارير التشغيلية | إخفاء رابط التنقل + حارس داخل `views/reports.js` |
+| `reports.export` | تصدير XLSX وCSV | أزرار التصدير تعيد الفحص قبل إنشاء الملف |
+
+| الدور | `reports.view` | `reports.export` |
+|---|:---:|:---:|
+| owner | ✅ | ✅ |
+| manager | ✅ | ✅ |
+| accountant | ✅ | ✅ |
+| cashier | ❌ | ❌ |
+| storekeeper / dispatcher / driver / waiter / kitchen | ❌ | ❌ |
+
+- التقارير تقرأ من حالة التشغيل المحلية بعد حقن `context.permissions` من الخدمة؛
+  لا يوجد مسار API جديد في هذه الدفعة، لذا لا يمكن الاعتماد على الواجهة وحدها
+  لمنع الوصول إلى بيانات موجودة أصلاً في حالة الجهاز.
+- XLSX يُبنى في المتصفح من نفس التقرير المعروض؛ لا يُرسل الملف إلى أي خدمة خارجية.

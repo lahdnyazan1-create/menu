@@ -116,11 +116,14 @@ export default {
                     taxMode: d.taxMode,
                     roundTo: Math.round((Number(d.roundTo) || 0) * 100),
                     serviceChargePct: Number(d.serviceChargePct) || 0,
+                    tableLongMinutes: Math.max(1, Math.round(Number(d.tableLongMinutes) || 120)),
+                    kitchenLateMinutes: Math.max(1, Math.round(Number(d.kitchenLateMinutes) || 15)),
                     inventory: { ...(ctx.settings.inventory || {}), leadTimeDays: Number(d.leadTimeDays) || 3, safetyDays: Number(d.safetyDays) || 2 },
                     shift: {
                         ...(ctx.settings.shift || {}),
                         requireOpen: d.shiftRequireOpen !== 'false',
                         autoOpen: d.shiftAutoOpen === 'true',
+                        autoPrint: d.shiftAutoPrint === 'true',
                         openingFloat: Math.max(0, Math.round((Number(d.shiftOpeningFloat) || 0) * 100))
                     },
                     receipt: { ...(ctx.settings.receipt || {}), header: d.invoiceHeader, footer: d.invoiceFooter, showVat: d.invoiceShowVat === 'true' },
@@ -167,6 +170,7 @@ export default {
             'revoke-device': el => openRevokeDevice(ctx, el.dataset.id, el.dataset.name, () => loadDevices(ctx, root)),
             'rotate-device': () => openRotateDevice(ctx, () => loadDevices(ctx, root)),
             'copy-device-key': el => copyDeviceKey(el),
+            'goto-staff': () => { location.hash = '#/staff'; },
             'add-member': () => openMemberForm(ctx),
             'edit-member': el => openMemberForm(ctx, el.dataset.id),
             'toggle-member': el => ctx.actions.toggleMember(el.dataset.id),
@@ -426,7 +430,7 @@ function renderTab(ctx, { tab, state, sub, plan, isLocal = false }) {
 
     if (tab === 'staff') {
         return `<div class="toolbar"><span class="notice">${num(state.members.length)} عضو • الأدوار تتحكم بما يظهر في لوحة المدير</span>
-            <button class="btn sm primary" data-act="add-member" style="margin-inline-start:auto"><i class="fa-solid fa-user-plus"></i> عضو جديد</button></div>
+            <div class="row" style="margin-inline-start:auto;gap:6px"><button class="btn sm ghost" data-act="goto-staff"><i class="fa-solid fa-file-invoice-dollar"></i> الملفات المالية والسلف</button><button class="btn sm primary" data-act="add-member"><i class="fa-solid fa-user-plus"></i> عضو جديد</button></div></div>
             ${table({
                 columns: [
                     { label: 'العضو', render: m => `<div class="cell-main">${esc(m.name)}</div><span class="cell-sub">${esc(m.email || '')}</span>` },
@@ -609,10 +613,23 @@ function renderTab(ctx, { tab, state, sub, plan, isLocal = false }) {
                             <option value="false" ${!shift.autoOpen ? 'selected' : ''}>لا</option>
                         </select></label>
                         <label class="field"><span class="field-label">العهدة الافتتاحية الافتراضية</span><input name="shiftOpeningFloat" type="number" min="0" step="0.5" value="${((shift.openingFloat ?? 20000) / 100).toFixed(2)}"></label>
+                        <label class="field"><span class="field-label">طباعة تقرير الوردية تلقائياً عند الإقفال</span><select name="shiftAutoPrint">
+                            <option value="false" ${!shift.autoPrint ? 'selected' : ''}>لا — طباعة يدوية</option>
+                            <option value="true" ${shift.autoPrint ? 'selected' : ''}>نعم — فور الإقفال</option>
+                        </select></label>
                     </div>
                     <div class="notice mt-16">تقرير الوردية يُطبع من شاشة نقطة البيع ويشمل النقد والبطاقة والمحفظة والآجل والمصروفات.</div>`
                 });
             })()}
+            ${panel({
+                title: 'الصالة والمطبخ',
+                subtitle: 'حدود تنبيهات التشغيل — لا تغيّر قواعد البيع أو الترحيل',
+                body: `<div class="form-grid">
+                    <label class="field"><span class="field-label">تنبيه طاولة مفتوحة (دقيقة)</span><input name="tableLongMinutes" type="number" min="1" max="600" value="${ctx.settings.tableLongMinutes || 120}"></label>
+                    <label class="field"><span class="field-label">تأخر تذكرة المطبخ (دقيقة)</span><input name="kitchenLateMinutes" type="number" min="1" max="120" value="${ctx.settings.kitchenLateMinutes || 15}"></label>
+                </div>
+                <div class="notice mt-16">تُستخدم في مركز التنبيهات وإحصاءات KDS فقط.</div>`
+            })}
             ${panel({
                 title: 'المخزون والتوريد',
                 body: `<div class="form-grid">

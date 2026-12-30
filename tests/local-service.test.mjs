@@ -4,6 +4,7 @@ import { appendFileSync } from 'node:fs';
 import { bootTenant, tenantConfig, DEVICE_KEY, silent } from './support/tenant-fixture.mjs';
 import { DEFAULT_PLANS } from '../js/platform/plans.js';
 import { hashPassword } from '../platform-service/auth.mjs';
+import { SCHEMA_VERSION } from '../platform-service/db.mjs';
 
 const ops = (store, id, payload, extra = {}) => [{ type: 'set', store, id, payload, ...extra }];
 
@@ -236,7 +237,7 @@ test('service: النسخ الاحتياطي والتحقق والبصمة وا�
         assert.equal(backup.status, 200);
         assert.equal(backup.body.backup.integrity, 'ok');
         assert.match(backup.body.backup.checksum, /^[a-f0-9]{64}$/);
-        assert.equal(backup.body.backup.schemaVersion, 3);
+        assert.equal(backup.body.backup.schemaVersion, SCHEMA_VERSION);
 
         const listed = await t.call('GET', '/api/backups');
         assert.equal(listed.status, 200);

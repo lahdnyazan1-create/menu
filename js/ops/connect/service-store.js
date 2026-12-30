@@ -9,6 +9,7 @@
 // ============================================================
 
 import { validateImport, applyImportOps, buildExport } from '../domain/import-schema.js';
+import { mergeChartOfAccounts } from '../domain/coa.js';
 
 const STATE_STORES = {
     branches: 'branches',
@@ -20,6 +21,14 @@ const STATE_STORES = {
     stockMoves: 'stockMoves',
     suppliers: 'suppliers',
     purchaseOrders: 'purchaseOrders',
+    fees: 'fees',
+    employeeAdvances: 'employeeAdvances',
+    financialAccounts: 'financialAccounts',
+    financialTransfers: 'financialTransfers',
+    reconciliations: 'reconciliations',
+    financialPeriods: 'financialPeriods',
+    costCenters: 'costCenters',
+    costAllocations: 'costAllocations',
     recipes: 'recipes',
     accounts: 'accounts',
     journals: 'journals',
@@ -31,6 +40,12 @@ const STATE_STORES = {
     drivers: 'drivers',
     deliveries: 'deliveries',
     sessions: 'sessions',
+    diningZones: 'diningZones',
+    diningTables: 'diningTables',
+    tableSessions: 'tableSessions',
+    reservations: 'reservations',
+    kitchenTickets: 'kitchenTickets',
+    kitchenPrinters: 'kitchenPrinters',
     domains: 'domains'
 };
 
@@ -55,6 +70,8 @@ export function stateFromDocs(docs = []) {
         state[key].sort((a, b) => String(a.id).localeCompare(String(b.id)));
     }
     state.auditLog.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+    // إضافة الحسابات النظامية الجديدة للمستأجرين القدامى دون حذف حساباتهم المخصصة.
+    state.accounts = mergeChartOfAccounts(state.accounts);
     return state;
 }
 
@@ -239,6 +256,14 @@ export function createServiceStore({
         /** إعادة تحميل التغييرات الجديدة من السيرفر (بعد التعارضات أو أجهزة أخرى) */
         reload: reloadState,
 
+        /** تطبيق حدث SSE في الذاكرة دون أي إعادة إرسال أو كتابة */
+        applyRemoteChanges(changes = []) {
+            if (!Array.isArray(changes) || !changes.length) return state;
+            state = applyChanges(state, changes);
+            emit();
+            return state;
+        },
+
         flush,
         pending: () => engine.snapshot().queue.length,
         conflicts: () => engine.snapshot().conflicts,
@@ -270,12 +295,32 @@ export function createServiceStore({
                 customerPhone: draft.customerPhone || null,
                 customerName: draft.customerName || null,
                 notes: draft.notes || '',
+                orderId: draft.orderId || null,
                 table: draft.table || null,
+                tableId: draft.tableId || null,
+                guestCount: draft.guestCount || null,
                 allowCredit: draft.allowCredit === true
             };
             const result = await transport.request('POST', '/api/v1/sales', payload);
             await reloadState();
             return result;
+        },
+
+        /** عملية صالة/حجز/مطبخ على السيرفر — نفس الموزّع المستخدم محلياً */
+        async tableAction(action, input = {}, { by = null } = {}) {
+            if (!transport?.request) throw new Error('عمليات الصالة تتطلب خدمة مطعم محلية');
+            const idempotencyKey = input.idempotencyKey
+                || globalThis.crypto?.randomUUID?.()
+                || `table-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/tables/actions', {
+                ...input,
+                action,
+                idempotencyKey,
+                ...(by ? { by } : {})
+            });
+            // التحديث يتم في طبقة الإجراءات بعد نجاح العملية حتى لا يفشل
+            // الطلب الناجح لمجرد تعذر إعادة تحميل الحالة بعده.
+            return result?.duplicate && result?.result ? result.result : result;
         },
 
         /** حفظ حقول المنشأة (اسم، هاتف، ضريبة، شعار…) على الخادم */
@@ -443,6 +488,179 @@ export function createServiceStore({
         async fiscalPeriods() {
             if (!transport?.request) throw new Error('الفترات المالية تتطلب خدمة مطعم محلية');
             return transport.request('GET', '/api/v1/fiscal-periods');
+        },
+
+        // ---------------- المالية الموحدة (Batch 03) ----------------
+        async financeAccounts() {
+            if (!transport?.request) throw new Error('الحسابات المالية تتطلب خدمة مطعم محلية');
+            return transport.request('GET', '/api/v1/finance/accounts');
+        },
+        async financeAccountStatement(accountId, { from = null, to = null } = {}) {
+            if (!transport?.request) throw new Error('كشف الحساب يتطلب خدمة مطعم محلية');
+            const params = new URLSearchParams();
+            if (from) params.set('from', from);
+            if (to) params.set('to', to);
+            return transport.request('GET', `/api/v1/finance/accounts/${encodeURIComponent(accountId)}/statement?${params}`);
+        },
+        async saveFinanceAccount(payload = {}) {
+            if (!transport?.request) throw new Error('إدارة الحسابات المالية تتطلب خدمة مطعم محلية');
+            const token = payload.idempotencyKey || `fa-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = payload.id
+                ? await transport.request('PATCH', `/api/v1/finance/accounts/${encodeURIComponent(payload.id)}`, { ...payload, idempotencyKey: token })
+                : await transport.request('POST', '/api/v1/finance/accounts', { ...payload, idempotencyKey: token });
+            await reloadState({ full: true });
+            return result;
+        },
+        async toggleFinanceAccount(accountId, active = null) {
+            if (!transport?.request) throw new Error('إدارة الحسابات المالية تتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', `/api/v1/finance/accounts/${encodeURIComponent(accountId)}/toggle`, {
+                active, idempotencyKey: `fa-toggle-${accountId}-${Date.now()}`
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+        async financeTransfers(params = {}) {
+            if (!transport?.request) throw new Error('التحويلات المالية تتطلب خدمة مطعم محلية');
+            const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value));
+            return transport.request('GET', `/api/v1/finance/transfers?${query}`);
+        },
+        async createFinanceTransfer(payload = {}) {
+            if (!transport?.request) throw new Error('التحويلات المالية تتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', '/api/v1/finance/transfers', {
+                ...payload, idempotencyKey: payload.idempotencyKey || `trf-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+        async approveFinanceTransfer(id, payload = {}) {
+            if (!transport?.request) throw new Error('اعتماد التحويل يتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', `/api/v1/finance/transfers/${encodeURIComponent(id)}/approve`, {
+                ...payload, idempotencyKey: payload.idempotencyKey || `trf-approve-${id}-${Date.now()}`
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+        async cancelFinanceTransfer(id, payload = {}) {
+            if (!transport?.request) throw new Error('إلغاء التحويل يتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', `/api/v1/finance/transfers/${encodeURIComponent(id)}/cancel`, {
+                ...payload, idempotencyKey: payload.idempotencyKey || `trf-cancel-${id}-${Date.now()}`
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+        async walletFee(id, payload = {}) {
+            if (!transport?.request) throw new Error('عمولة المحفظة تتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', `/api/v1/finance/wallets/${encodeURIComponent(id)}/fee`, {
+                ...payload, idempotencyKey: payload.idempotencyKey || `wallet-fee-${id}-${Date.now()}`
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+        async walletMove(id, action = 'deposit', payload = {}) {
+            if (!transport?.request) throw new Error('حركة المحفظة تتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', `/api/v1/finance/wallets/${encodeURIComponent(id)}/${action === 'withdraw' ? 'withdraw' : 'deposit'}`, {
+                ...payload, idempotencyKey: payload.idempotencyKey || `wallet-${action}-${id}-${Date.now()}`
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+        async reconciliations() {
+            if (!transport?.request) throw new Error('المطابقة تتطلب خدمة مطعم محلية');
+            return transport.request('GET', '/api/v1/finance/reconciliations');
+        },
+        async reconciliation(id) {
+            if (!transport?.request) throw new Error('المطابقة تتطلب خدمة مطعم محلية');
+            return transport.request('GET', `/api/v1/finance/reconciliations/${encodeURIComponent(id)}`);
+        },
+        async previewReconciliation(payload = {}) {
+            if (!transport?.request) throw new Error('المطابقة تتطلب خدمة مطعم محلية');
+            return transport.request('POST', '/api/v1/finance/reconciliations/preview', payload);
+        },
+        async saveReconciliation(payload = {}) {
+            if (!transport?.request) throw new Error('المطابقة تتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', '/api/v1/finance/reconciliations', {
+                ...payload, idempotencyKey: payload.idempotencyKey || `rec-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+        async reconciliationAction(id, action, payload = {}) {
+            if (!transport?.request) throw new Error('المطابقة تتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', `/api/v1/finance/reconciliations/${encodeURIComponent(id)}/${action}`, {
+                ...payload, idempotencyKey: payload.idempotencyKey || `rec-${action}-${id}-${Date.now()}`
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+        async financePeriods() {
+            if (!transport?.request) throw new Error('الفترات المالية تتطلب خدمة مطعم محلية');
+            return transport.request('GET', '/api/v1/finance/periods');
+        },
+        async ensureFinancePeriods(year) {
+            if (!transport?.request) throw new Error('الفترات المالية تتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', '/api/v1/finance/periods/ensure', {
+                year, idempotencyKey: `fp-ensure-${year}-${Date.now()}`
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+        async closeFinancePeriod(id, payload = {}) {
+            if (!transport?.request) throw new Error('إقفال الفترة يتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', `/api/v1/finance/periods/${encodeURIComponent(id)}/close`, {
+                ...payload, idempotencyKey: payload.idempotencyKey || `fp-close-${id}`
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+        async reopenFinancePeriod(id, payload = {}) {
+            if (!transport?.request) throw new Error('إعادة فتح الفترة تتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', `/api/v1/finance/periods/${encodeURIComponent(id)}/reopen`, {
+                ...payload, idempotencyKey: payload.idempotencyKey || `fp-reopen-${id}-${Date.now()}`
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+        async costCenters() {
+            if (!transport?.request) throw new Error('مراكز التكلفة تتطلب خدمة مطعم محلية');
+            return transport.request('GET', '/api/v1/finance/cost-centers');
+        },
+        async saveCostCenter(payload = {}) {
+            if (!transport?.request) throw new Error('مراكز التكلفة تتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', '/api/v1/finance/cost-centers', {
+                ...payload, idempotencyKey: payload.idempotencyKey || `cc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+        async toggleCostCenter(id) {
+            if (!transport?.request) throw new Error('مراكز التكلفة تتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', `/api/v1/finance/cost-centers/${encodeURIComponent(id)}/toggle`, {
+                idempotencyKey: `cc-toggle-${id}-${Date.now()}`
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+        async costAllocations() {
+            if (!transport?.request) throw new Error('توزيعات التكلفة تتطلب خدمة مطعم محلية');
+            return transport.request('GET', '/api/v1/finance/cost-allocations');
+        },
+        async saveCostAllocation(payload = {}) {
+            if (!transport?.request) throw new Error('توزيع التكلفة يتطلب خدمة مطعم محلية');
+            const result = await transport.request('POST', '/api/v1/finance/cost-allocations', {
+                ...payload, idempotencyKey: payload.idempotencyKey || `alloc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+        async costCenterReport(params = {}) {
+            if (!transport?.request) throw new Error('تقارير مراكز التكلفة تتطلب خدمة مطعم محلية');
+            const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value));
+            return transport.request('GET', `/api/v1/finance/cost-centers/report?${query}`);
+        },
+        async financeReport(params = {}) {
+            if (!transport?.request) throw new Error('التقرير المالي يتطلب خدمة مطعم محلية');
+            const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value));
+            return transport.request('GET', `/api/v1/finance/reports?${query}`);
         },
 
         async reopenFiscalPeriod(periodId) {
@@ -630,6 +848,131 @@ export function createServiceStore({
                 ...(memo ? { memo } : {})
             });
             await reloadState();
+            return result;
+        },
+
+        async recordCustomerAdvance(customerId, { amount, paymentAccount = '1000', date = null, memo = '', branchId = null, idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('الدفعة المقدمة تتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `advance-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/customers/${encodeURIComponent(customerId)}/advance`, {
+                idempotencyKey: token,
+                amount: Number(amount),
+                paymentAccount,
+                ...(branchId ? { branchId } : {}),
+                ...(date ? { date } : {}),
+                ...(memo ? { memo } : {})
+            });
+            await reloadState();
+            return result;
+        },
+
+        async applyCustomerCredit(customerId, saleId, { amount, date = null, memo = '', idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('خصم الرصيد الدائن يتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `credit-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/customers/${encodeURIComponent(customerId)}/credit-apply`, {
+                idempotencyKey: token,
+                saleId,
+                amount: Number(amount),
+                ...(date ? { date } : {}),
+                ...(memo ? { memo } : {})
+            });
+            await reloadState();
+            return result;
+        },
+
+        async recordSupplierPrepayment(supplierId, { amount, paymentAccount = '1000', date = null, memo = '', branchId = null, idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('دفعة المورد المقدمة تتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `prepay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/suppliers/${encodeURIComponent(supplierId)}/prepay`, {
+                idempotencyKey: token, amount: Number(amount), paymentAccount,
+                ...(branchId ? { branchId } : {}),
+                ...(date ? { date } : {}), ...(memo ? { memo } : {})
+            });
+            await reloadState();
+            return result;
+        },
+
+        async applySupplierPrepayment(supplierId, { amount, date = null, memo = '', branchId = null, idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('خصم دفعة المورد يتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `prepay-apply-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/suppliers/${encodeURIComponent(supplierId)}/prepay-apply`, {
+                idempotencyKey: token, amount: Number(amount),
+                ...(branchId ? { branchId } : {}),
+                ...(date ? { date } : {}), ...(memo ? { memo } : {})
+            });
+            await reloadState();
+            return result;
+        },
+
+        async createStaffAdvance({ employeeId, amount, date = null, dueDate = null, reason = '', notes = '', branchId = null, idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('سلف الموظفين تتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `staff-advance-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/staff/advances', {
+                idempotencyKey: token, employeeId, amount: Number(amount),
+                ...(date ? { date } : {}), ...(dueDate ? { dueDate } : {}),
+                ...(reason ? { reason } : {}), ...(notes ? { notes } : {}),
+                ...(branchId ? { branchId } : {})
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async updateStaffAdvance(advanceId, { amount = null, date = null, dueDate = undefined, reason = null, notes = null, branchId = undefined, idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('تعديل السلف يتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `staff-advance-edit-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/staff/advances/${encodeURIComponent(advanceId)}/edit`, {
+                idempotencyKey: token, amount, date, dueDate, reason, notes, branchId
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async approveStaffAdvance(advanceId, { idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('اعتماد السلف يتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `staff-advance-approve-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/staff/advances/${encodeURIComponent(advanceId)}/approve`, { idempotencyKey: token });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async payStaffAdvance(advanceId, { paymentAccount = '1000', date = null, idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('صرف السلف يتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `staff-advance-pay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/staff/advances/${encodeURIComponent(advanceId)}/pay`, {
+                idempotencyKey: token, paymentAccount, ...(date ? { date } : {})
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async settleStaffAdvance(advanceId, { amount, method = 'cash', date = null, notes = '', idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('تسوية السلف تتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `staff-advance-settle-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/staff/advances/${encodeURIComponent(advanceId)}/settle`, {
+                idempotencyKey: token, amount: Number(amount), method,
+                ...(date ? { date } : {}), ...(notes ? { notes } : {})
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async cancelStaffAdvance(advanceId, { reason = '', idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('إلغاء السلف يتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `staff-advance-cancel-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/staff/advances/${encodeURIComponent(advanceId)}/cancel`, {
+                idempotencyKey: token, ...(reason ? { reason } : {})
+            });
+            await reloadState({ full: true });
             return result;
         },
 

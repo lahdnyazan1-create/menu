@@ -6,6 +6,8 @@
 // ============================================================
 import { pct, sum, allocate, roundTotal } from '../core/money.js';
 import { newId } from '../core/id.js';
+import { ACCOUNTS } from './coa.js';
+import { calculateFees } from './fees.js';
 
 export const CHANNELS = {
     dine_in: 'صالة',
@@ -92,10 +94,53 @@ export function priceCart(cart = {}, options = {}) {
     const deliveryFee = Math.max(0, Math.round(Number(cart.deliveryFee) || 0));
     const tip = Math.max(0, Math.round(Number(cart.tip) || 0));
 
+    // ---------- محرك الرسوم الموحّد ----------
+    // الخدمة والتوصيل القائمان يبقيان كما هما، لكن يُلقطان ضمن سجل الرسوم
+    // للتقارير؛ ولا يُرحّلان مرتين في القيد (builtin).
+    const feeDefinitions = (Array.isArray(options.fees) ? options.fees : []).filter(fee => {
+        if (!fee) return false;
+        // منع التحصيل المزدوج مع الخدمة/التوصيل المدمجين
+        if (fee.code === 'SERVICE' && serviceCharge > 0) return false;
+        if (fee.code === 'DELIVERY' && deliveryFee > 0) return false;
+        return true;
+    });
+    const feeResult = calculateFees(feeDefinitions, {
+        ...(options.feeContext || {}),
+        branchId: options.feeContext?.branchId ?? options.branchId ?? cart.branchId ?? null,
+        channel: options.feeContext?.channel ?? cart.channel ?? null,
+        at: options.feeContext?.at || new Date(),
+        netSubtotal,
+        subtotal,
+        itemCount: lines.length,
+        unitCount: sum(lines.map(l => Number(l.qty) || 0)),
+        waivedCodes: options.feeContext?.waivedCodes ?? cart.waivedFeeCodes ?? [],
+        selectedCodes: options.feeContext?.selectedCodes ?? cart.selectedFeeCodes ?? []
+    });
+    const builtinFees = [
+        serviceCharge > 0 ? {
+            id: 'fee_builtin_service', code: 'SERVICE', name: 'خدمة الطاولات', kind: 'collected',
+            method: 'percent', value: Number(cart.serviceChargePct) || 0, amount: serviceCharge,
+            taxable: Boolean(taxService), builtin: true, account: ACCOUNTS.SERVICE_REVENUE,
+            taxAmount: taxService ? pct(serviceCharge, taxRate) : 0
+        } : null,
+        deliveryFee > 0 ? {
+            id: 'fee_builtin_delivery', code: 'DELIVERY', name: 'توصيل', kind: 'collected',
+            method: 'fixed', value: deliveryFee, amount: deliveryFee,
+            taxable: Boolean(taxDelivery), builtin: true, account: ACCOUNTS.DELIVERY_REVENUE,
+            taxAmount: taxDelivery ? pct(deliveryFee, taxRate) : 0
+        } : null
+    ].filter(Boolean);
+    const extraCollected = feeResult.collected;
+    const extraFeeTotal = feeResult.total;
+    const extraFeeTax = pct(feeResult.taxableTotal, taxRate);
+    const collectedFees = [...builtinFees, ...extraCollected];
+    const collectedFeeTotal = collectedFees.reduce((total, fee) => total + fee.amount, 0);
+
     // ---------- الضريبة ----------
     let taxableBase = netSubtotal;
     if (taxService) taxableBase += serviceCharge;
     if (taxDelivery) taxableBase += deliveryFee;
+    taxableBase += feeResult.taxableTotal;
 
     let taxTotal = 0;
     let goodsRevenue = 0;
@@ -109,7 +154,10 @@ export function priceCart(cart = {}, options = {}) {
 
     // رسوم التوصيل تُحصّل دائماً — تدخل الوعاء الضريبي فقط عند تفعيل taxDelivery
     const untaxedDelivery = taxDelivery ? 0 : deliveryFee;
-    const beforeRounding = taxableBase + (taxMode === 'inclusive' ? 0 : taxTotal) + tip + untaxedDelivery;
+    // الرسوم الإضافية الخاضعة للضريبة دخلت taxableBase مع ضريبتها في taxTotal،
+    // فلا نضيفها مرة أخرى. غير الخاضعة فقط تُضاف مباشرة إلى الإجمالي.
+    const extraFeeCharge = Math.max(0, extraFeeTotal - feeResult.taxableTotal);
+    const beforeRounding = taxableBase + (taxMode === 'inclusive' ? 0 : taxTotal) + tip + untaxedDelivery + extraFeeCharge;
     const total = roundTotal(beforeRounding, roundTo);
     const roundingAdjustment = total - beforeRounding;
 
@@ -134,6 +182,13 @@ export function priceCart(cart = {}, options = {}) {
         serviceCharge,
         deliveryFee,
         tip,
+        fees: collectedFees.map(fee => ({ ...fee, taxAmount: fee.taxAmount != null ? fee.taxAmount : (fee.taxable ? pct(fee.amount, taxRate) : 0) })),
+        costFees: feeResult.costs,
+        waivedFees: feeResult.waived,
+        feeTotal: collectedFeeTotal,
+        extraFeeTotal,
+        extraFeeTax,
+        costFeeTotal: feeResult.costTotal,
         taxRate,
         taxMode,
         taxTotal,
@@ -196,6 +251,10 @@ export function buildSale({ totals, cart = {}, meta = {} }) {
         sessionId: meta.sessionId || null,
         channel: meta.channel || 'dine_in',
         table: meta.table || null,
+        tableId: meta.tableId || null,
+        guestCount: Number.isFinite(Number(meta.guestCount)) ? Number(meta.guestCount) : null,
+        reservationId: meta.reservationId || null,
+        tableSessionId: meta.tableSessionId || null,
         customerId: meta.customerId || null,
         customerName: meta.customerName || null,
         customerPhone: meta.customerPhone || null,
@@ -219,6 +278,11 @@ export function buildSale({ totals, cart = {}, meta = {} }) {
         serviceCharge: totals.serviceCharge,
         deliveryFee: totals.deliveryFee,
         tip: totals.tip,
+        fees: (totals.fees || []).map(fee => ({ ...fee })),
+        costFees: (totals.costFees || []).map(fee => ({ ...fee })),
+        waivedFees: (totals.waivedFees || []).map(fee => ({ ...fee })),
+        feeTotal: totals.feeTotal || 0,
+        costFeeTotal: totals.costFeeTotal || 0,
         taxRate: totals.taxRate,
         taxMode: totals.taxMode,
         taxTotal: totals.taxTotal,
@@ -236,6 +300,8 @@ export function buildSale({ totals, cart = {}, meta = {} }) {
         deliveryZone: meta.deliveryZone || null,
         notes: meta.notes || '',
         cashier: meta.cashier || null,
+        dueDate: meta.dueDate || null,
+        paymentTermsDays: Number.isFinite(Number(meta.paymentTermsDays)) ? Number(meta.paymentTermsDays) : null,
         createdAt: now.toISOString(),
         paidAt: (meta.status || 'paid') === 'paid' ? now.toISOString() : null,
         journalId: meta.journalId || null
@@ -327,6 +393,7 @@ export function customerStatement(sales, customerId, { now = new Date() } = {}) 
     let invoiced = 0;
     let paidAtSale = 0;
     let collections = 0;
+    let creditApplied = 0;
     let receivableRefunds = 0;
     let cashRefunds = 0;
     let refunds = 0;
@@ -365,11 +432,14 @@ export function customerStatement(sales, customerId, { now = new Date() } = {}) 
         for (const collection of sale.collections || []) {
             const amount = Math.max(0, Math.round(Number(collection.amount) || 0));
             if (!amount) continue;
-            collections += amount;
+            const fromCredit = collection.source === 'customer_credit'
+                || collection.paymentAccount === ACCOUNTS.GIFT_CARD_LIABILITY;
+            if (fromCredit) creditApplied += amount;
+            else collections += amount;
             lines.push({
                 date: collection.at || collection.date || sale.createdAt,
-                type: 'collection',
-                label: 'تحصيل',
+                type: fromCredit ? 'credit' : 'collection',
+                label: fromCredit ? 'خصم رصيد دائن' : 'تحصيل',
                 ref: collection.id || sale.number || sale.id,
                 debit: 0,
                 credit: amount,
@@ -415,18 +485,27 @@ export function customerStatement(sales, customerId, { now = new Date() } = {}) 
         .filter(sale => Number(sale.due) > 0)
         .map(sale => {
             const days = Math.max(0, Math.floor((new Date(now) - new Date(sale.createdAt || now)) / 86400000));
+            const dueDate = sale.dueDate || null;
+            const overdueDays = dueDate
+                ? Math.max(0, Math.floor((new Date(now) - new Date(`${dueDate}T23:59:59`)) / 86400000))
+                : Math.max(0, days - 30);
+            const ageDays = dueDate ? overdueDays : days;
             return {
                 saleId: sale.id,
                 number: sale.number,
                 createdAt: sale.createdAt,
-                due: Math.round(Number(sale.due) || 0),
+                dueDate,
                 days,
-                bucket: days <= 30 ? 'd0_30' : days <= 60 ? 'd31_60' : days <= 90 ? 'd61_90' : 'd90_plus'
+                overdueDays,
+                isOverdue: dueDate ? overdueDays > 0 : days > 30,
+                due: Math.round(Number(sale.due) || 0),
+                bucket: ageDays <= 30 ? 'd0_30' : ageDays <= 60 ? 'd31_60' : ageDays <= 90 ? 'd61_90' : 'd90_plus'
             };
         })
         .sort((a, b) => b.days - a.days);
     const aging = { d0_30: 0, d31_60: 0, d61_90: 0, d90_plus: 0 };
     for (const sale of dueSales) aging[sale.bucket] += sale.due;
+    const overdue = dueSales.filter(sale => sale.isOverdue).reduce((total, sale) => total + sale.due, 0);
 
     return {
         lines,
@@ -438,12 +517,15 @@ export function customerStatement(sales, customerId, { now = new Date() } = {}) 
             invoiced,
             paidAtSale,
             collections,
+            creditApplied,
             receivableRefunds,
             cashRefunds,
             refunds,
             legacyRefunds,
             balance,
             outstanding,
+            overdue,
+            current: Math.max(0, outstanding - overdue),
             // فرق بين الرصيد المشتق والذمم المخزّنة يكشف بيانات تاريخية ناقصة.
             mismatch: balance - outstanding
         },

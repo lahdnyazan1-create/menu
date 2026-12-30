@@ -65,6 +65,7 @@ export function normalizeProductInput(input = {}, existing = null, state = {}) {
         desc: String(input.desc ?? existing?.desc ?? '').slice(0, 500),
         img: String(input.img ?? existing?.img ?? '').slice(0, 1000),
         badge: String(input.badge ?? existing?.badge ?? '').slice(0, 40),
+        station: String(input.station ?? existing?.station ?? '').slice(0, 30),
         hasSizes: input.hasSizes === undefined ? Boolean(existing?.hasSizes) : input.hasSizes === true,
         extras: cleanExtras,
         hasExtras: cleanExtras.length > 0,

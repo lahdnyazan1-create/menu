@@ -256,10 +256,11 @@ export default {
             const st = state();
             const item = st.items.find(i => i.id === itemId);
             const moves = (st.stockMoves || []).filter(m => m.itemId === itemId).sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 60);
+            const prices = ops.itemSupplierPrices(st, itemId);
             ctx.app.openModal({
                 title: `حركات ${item?.name || ''}`,
                 size: 'wide',
-                body: table({
+                body: `${table({
                     columns: [
                         { label: 'التاريخ', render: m => formatDate(m.at, { withTime: true }) },
                         { label: 'النوع', render: m => badge(MOVE_TYPES[m.type] || m.type, MOVE_TONE[m.type] || 'default') },
@@ -270,7 +271,20 @@ export default {
                     ],
                     rows: moves,
                     emptyText: 'لا حركات مسجلة'
-                })
+                })}
+                <h4 style="margin:16px 0 8px">مقارنة أسعار الموردين</h4>
+                ${table({
+                    columns: [
+                        { label: 'المورد', render: row => `<b>${esc(row.supplierName)}</b>` },
+                        { label: 'آخر تكلفة', align: 'num', render: row => ctx.fmt(row.lastCost) },
+                        { label: 'آخر استلام', render: row => row.lastAt ? formatDate(row.lastAt) : '—' },
+                        { label: 'أقل/أعلى', align: 'num', render: row => `${ctx.fmt(row.minCost)} / ${ctx.fmt(row.maxCost)}` },
+                        { label: 'الكمية', align: 'num', render: row => num(row.qty, 2) },
+                        { label: 'التقييم', align: 'center', render: row => row === prices[0] ? badge('الأفضل سعراً', 'ok') : badge('أعلى', 'default') }
+                    ],
+                    rows: prices,
+                    emptyText: 'لا استلامات مسعّرة لهذه المادة'
+                })}`
             });
         }
 
@@ -455,6 +469,7 @@ export default {
                     <label class="field"><span class="field-label">اسم المورد</span><input name="name" required></label>
                     <label class="field"><span class="field-label">الهاتف</span><input name="phone" dir="ltr"></label>
                     <label class="field"><span class="field-label">شروط الدفع</span><input name="terms" placeholder="نقدي / 30 يوم"></label>
+                    <label class="field"><span class="field-label">مهلة السداد (أيام)</span><input name="paymentTermsDays" type="number" min="0" max="365" step="1" value="30"><span class="field-hint">تُحسب منها أعمار مستحقات كل استلام.</span></label>
                     <label class="field"><span class="field-label">الرصيد الافتتاحي</span><input name="openingBalance" type="number" min="0" step="0.01" value="0" placeholder="0.00"><span class="field-hint">المبلغ المستحق للمورد قبل بدء الحركات (اختياري)</span></label>
                     <label class="field"><span class="field-label">ملاحظات</span><input name="notes"></label>
                 </div>`,
@@ -527,19 +542,111 @@ export default {
             });
         }
 
+        function openSupplierPrepay(supplier) {
+            const today = new Date().toISOString().slice(0, 10);
+            ctx.app.openModal({
+                title: `دفعة مقدمة — ${supplier.name}`,
+                size: 'narrow',
+                body: `<div class="stack">
+                    <div class="notice">تُقيَّد الدفعة كأصل «سلف ومقدمات» (1150) ولا تُخفّض ذمة المورد حتى تُخصم على مستحقات قائمة.</div>
+                    <label class="field"><span class="field-label">المبلغ (${esc(ctx.state.settings?.currency || 'ILS')})</span><input name="amount" type="number" min="0.01" step="0.01" required></label>
+                    <label class="field"><span class="field-label">حساب الدفع</span>
+                        <select name="paymentAccount"><option value="1000">نقدية الصندوق</option><option value="1010">البنك</option><option value="1020">محفظة إلكترونية</option></select></label>
+                    <label class="field"><span class="field-label">التاريخ</span><input name="date" type="date" value="${today}"></label>
+                    <label class="field"><span class="field-label">ملاحظة</span><input name="memo" maxlength="200" placeholder="دفعة مقدمة / عربون توريد"></label>
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save"><i class="fa-solid fa-check"></i> ترحيل الدفعة</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        save: async () => {
+                            const amount = Math.round((Number(modalRoot.querySelector('[name=amount]').value) || 0) * 100);
+                            if (amount <= 0) return ctx.app.toast('أدخل مبلغاً صالحاً', 'warn');
+                            const result = await ctx.actions.recordSupplierPrepayment(supplier.id, {
+                                amount,
+                                paymentAccount: modalRoot.querySelector('[name=paymentAccount]').value,
+                                date: modalRoot.querySelector('[name=date]').value || null,
+                                memo: modalRoot.querySelector('[name=memo]').value.trim(),
+                                branchId: branchForAction(),
+                                idempotencyKey: `prepay-${supplier.id}-${Date.now().toString(36)}`
+                            });
+                            if (!result) return;
+                            ctx.app.closeModal();
+                            const fresh = state().suppliers.find(entry => entry.id === supplier.id) || supplier;
+                            openSupplierLedger(fresh.id);
+                        }
+                    });
+                }
+            });
+        }
+
+        function openSupplierPrepayApply(supplier) {
+            const st = state();
+            const balance = Math.max(0, Math.round(Number(supplier.prepaidBalance) || 0));
+            const payable = ops.supplierBalance(st, supplier.id);
+            if (!balance || !payable) return ctx.app.toast('لا دفعة مقدمة أو مستحقات قابلة للخصم', 'warn');
+            const today = new Date().toISOString().slice(0, 10);
+            ctx.app.openModal({
+                title: `خصم دفعة مقدمة — ${supplier.name}`,
+                size: 'narrow',
+                body: `<div class="stack">
+                    <div class="notice">المتاح ${ctx.fmt(balance)} • المستحق ${ctx.fmt(payable)}. يُخصم من الأقدم أولاً وفق أعمار المستحقات.</div>
+                    <label class="field"><span class="field-label">المبلغ (${esc(ctx.state.settings?.currency || 'ILS')})</span><input name="amount" type="number" min="0.01" step="0.01" max="${(Math.min(balance, payable) / 100).toFixed(2)}" value="${(Math.min(balance, payable) / 100).toFixed(2)}"></label>
+                    <label class="field"><span class="field-label">التاريخ</span><input name="date" type="date" value="${today}"></label>
+                    <label class="field"><span class="field-label">ملاحظة</span><input name="memo" maxlength="200" placeholder="خصم دفعة مقدمة"></label>
+                </div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save"><i class="fa-solid fa-check"></i> ترحيل الخصم</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        save: async () => {
+                            const amount = Math.round((Number(modalRoot.querySelector('[name=amount]').value) || 0) * 100);
+                            if (amount <= 0) return ctx.app.toast('أدخل مبلغاً صالحاً', 'warn');
+                            if (amount > Math.min(balance, payable)) return ctx.app.toast('المبلغ يتجاوز المتاح', 'warn');
+                            const result = await ctx.actions.applySupplierPrepayment(supplier.id, {
+                                amount,
+                                date: modalRoot.querySelector('[name=date]').value || null,
+                                memo: modalRoot.querySelector('[name=memo]').value.trim(),
+                                branchId: branchForAction(),
+                                idempotencyKey: `prepay-apply-${supplier.id}-${Date.now().toString(36)}`
+                            });
+                            if (!result) return;
+                            ctx.app.closeModal();
+                            const fresh = state().suppliers.find(entry => entry.id === supplier.id) || supplier;
+                            openSupplierLedger(fresh.id);
+                        }
+                    });
+                }
+            });
+        }
+
         function openSupplierLedger(supplierId) {
             const supplier = state().suppliers.find(entry => entry.id === supplierId);
             if (!supplier) return;
             const payments = ops.supplierPayments(state(), supplierId);
             const orders = (state().purchaseOrders || []).filter(po => po.supplierId === supplierId);
+            const due = ops.supplierDueRows(state(), supplierId);
             ctx.app.openModal({
                 title: `كشف حساب — ${supplier.name}`,
                 size: 'wide',
-                body: `<dl class="kv">
-                    <div><dt>الرصيد المستحق</dt><dd>${ctx.fmt(ops.supplierBalance(state(), supplierId))}</dd></div>
-                    <div><dt>أوامر الشراء</dt><dd>${num(orders.length)}</dd></div>
-                    <div><dt>عدد السدادات</dt><dd>${num(payments.length)}</dd></div>
-                </dl>
+                body: `<div class="grid grid-4">
+                    ${kpiCard({ label: 'الرصيد المستحق', value: ctx.fmt(ops.supplierBalance(state(), supplierId)), icon: 'file-invoice-dollar', tone: due.totals.outstanding ? 'warn' : 'ok' })}
+                    ${kpiCard({ label: 'المتأخر', value: ctx.fmt(due.totals.overdue), icon: 'triangle-exclamation', tone: due.totals.overdue ? 'danger' : 'ok', hint: `${num(due.rows.filter(row => row.isOverdue).length)} استلام متأخر` })}
+                    ${kpiCard({ label: 'أوامر الشراء', value: num(orders.length), icon: 'cart-flatbed', hint: `${num(payments.length)} سداد` })}
+                    ${kpiCard({ label: 'شروط السداد', value: `${num(due.terms)} يوم`, icon: 'calendar-days', hint: 'تخصيص السدادات FIFO' })}
+                    ${kpiCard({ label: 'دفعات مقدمة', value: ctx.fmt(supplier.prepaidBalance || 0), icon: 'wallet', tone: supplier.prepaidBalance ? 'info' : 'default', hint: 'أصل 1150 — لا تخفض الذمة قبل الخصم' })}
+                </div>
+                <div class="notice mt-16">أعمار المستحقات تخصّص السدادات على الأقدم أولاً. الرصيد الافتتاحي ودفعات الاستلام المسبقة لا تُحتسب مستحقة.</div>
+                <h4 style="margin:16px 0 8px">المستحقات حسب الاستلام</h4>
+                ${table({
+                    columns: [
+                        { label: 'المرجع', render: row => `<b>${esc(row.ref)}</b>${row.invoiceNo ? `<span class="cell-sub">فاتورة ${esc(row.invoiceNo)}</span>` : ''}` },
+                        { label: 'تاريخ الاستلام', render: row => row.at ? formatDate(row.at) : '—' },
+                        { label: 'الاستحقاق', render: row => row.dueDate ? formatDate(row.dueDate) : '—' },
+                        { label: 'الحالة', align: 'center', render: row => row.isOverdue ? badge(`متأخر ${num(row.overdueDays)} يوم`, 'danger') : badge('ضمن المهلة', 'ok') },
+                        { label: 'المتبقي', align: 'num', render: row => `<b>${ctx.fmt(row.due)}</b>` }
+                    ],
+                    rows: due.rows,
+                    emptyText: 'لا مستحقات قائمة'
+                })}
                 <h4 style="margin:16px 0 8px">أوامر الشراء</h4>
                 ${table({
                     columns: [
@@ -565,11 +672,29 @@ export default {
                     ],
                     rows: payments,
                     emptyText: 'لا سدادات مسجلة'
+                })}
+                <h4 style="margin:16px 0 8px">الدفعات المقدمة</h4>
+                ${table({
+                    columns: [
+                        { label: 'النوع', render: entry => badge(entry.type === 'apply' ? 'خصم' : 'دفعة', entry.type === 'apply' ? 'info' : 'ok') },
+                        { label: 'التاريخ', render: entry => entry.at ? formatDate(entry.at) : '—' },
+                        { label: 'المبلغ', align: 'num', render: entry => ctx.fmt(entry.amount) },
+                        { label: 'الرصيد بعد', align: 'num', render: entry => ctx.fmt(entry.balance) },
+                        { label: 'البيان', render: entry => esc(entry.memo || '—') }
+                    ],
+                    rows: [...(supplier.prepaidLedger || [])].reverse(),
+                    emptyText: 'لا دفعات مقدمة'
                 })}`,
                 footer: `<button class="btn ghost" data-act="export-supplier"><i class="fa-solid fa-file-csv"></i> تصدير كشف الحساب</button>
+                         <button class="btn ghost" data-act="prepay"><i class="fa-solid fa-circle-plus"></i> دفعة مقدمة</button>
+                         ${Number(supplier.prepaidBalance) > 0 ? '<button class="btn ghost" data-act="prepay-apply"><i class="fa-solid fa-wallet"></i> خصم دفعة مقدمة</button>' : ''}
+                         <button class="btn ghost" data-act="print-supplier"><i class="fa-solid fa-print"></i> طباعة</button>
                          <button class="btn primary" data-act="close-modal">إغلاق</button>`,
                 onMount(modalRoot) {
                     bindActs(modalRoot, {
+                        prepay: () => openSupplierPrepay(supplier),
+                        'prepay-apply': () => openSupplierPrepayApply(supplier),
+                        'print-supplier': () => ctx.app.printReceipt(supplierStatementPrintHtml(ctx, supplier, orders, payments)),
                         'export-supplier': () => {
                             const rows = [['النوع', 'التاريخ', 'المرجع', 'المبلغ', 'البيان']];
                             for (const po of orders) {
@@ -636,7 +761,14 @@ export default {
                             { label: 'الإجمالي', align: 'num', render: l => ctx.fmt(Math.round(l.qty * l.unitCost)) }
                         ],
                         rows: po.lines
-                    })}`
+                    })}`,
+                    footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button>
+                        <button class="btn primary" data-act="print-po"><i class="fa-solid fa-print"></i> طباعة أمر الشراء</button>`,
+                    onMount(modalRoot) {
+                        bindActs(modalRoot, {
+                            'print-po': () => ctx.app.printReceipt(purchaseOrderPrintHtml(ctx, po))
+                        });
+                    }
                 });
             },
             'export-items': () => {
@@ -710,13 +842,18 @@ function renderTab(ctx, { tab, items, branchId, state }) {
         <div id="suppliersTable">` + table({
                 columns: [
                     { label: 'المورد', render: s => `<div class="cell-main">${esc(s.name)}</div><span class="cell-sub">${esc(s.phone || '')}</span>` },
-                    { label: 'شروط الدفع', render: s => esc(s.terms || '—') },
+                    { label: 'شروط الدفع', render: s => `${esc(s.terms || '—')}<span class="cell-sub">${num(s.paymentTermsDays ?? 30)} يوم</span>` },
+                    { label: 'المتأخر', align: 'num', render: s => {
+                        const overdue = ops.supplierDueRows(state, s.id).totals.overdue;
+                        return overdue ? `<span class="text-danger">${ctx.fmt(overdue)}</span>` : '<span class="muted">—</span>';
+                    } },
                     { label: 'التقييم', align: 'center', render: s => `${'★'.repeat(Math.round(s.rating || 4))}<span class="cell-sub">${(s.rating || 4).toFixed(1)}</span>` },
                     { label: 'أوامر الشراء', align: 'center', render: s => num(state.purchaseOrders.filter(p => p.supplierId === s.id).length) },
                     { label: 'الرصيد المستحق', align: 'num', render: s => {
                         const balance = ops.supplierBalance(state, s.id);
                         const payments = ops.supplierPayments(state, s.id);
-                        return `<div class="cell-main" style="${balance > 0 ? 'color:var(--danger)' : ''}">${ctx.fmt(balance)}</div><span class="cell-sub">${num(payments.length)} سداد${payments.length ? ` • آخرها ${formatDate(payments[payments.length - 1].at)}` : ''}</span>`;
+                        const prepaid = Math.max(0, Math.round(Number(s.prepaidBalance) || 0));
+                        return `<div class="cell-main" style="${balance > 0 ? 'color:var(--danger)' : ''}">${ctx.fmt(balance)}</div><span class="cell-sub">${num(payments.length)} سداد${payments.length ? ` • آخرها ${formatDate(payments[payments.length - 1].at)}` : ''}${prepaid ? ` • مقدم ${ctx.fmt(prepaid)}` : ''}</span>`;
                     } },
                     { label: 'الإجراءات', align: 'center', render: s => {
                         const due = ops.supplierBalance(state, s.id) > 0;
@@ -795,4 +932,66 @@ function renderTab(ctx, { tab, items, branchId, state }) {
             <span class="notice">آخر تحديث ${formatDate(new Date(), { withTime: true })}</span>
             <button class="btn sm ghost" data-act="count"><i class="fa-solid fa-clipboard-check"></i> جرد المخزون</button>
         </div>`;
+}
+
+function purchaseOrderPrintHtml(ctx, po) {
+    const state = ctx.state;
+    const tenant = state.tenant || {};
+    const supplier = (state.suppliers || []).find(entry => entry.id === po.supplierId);
+    const branch = (state.branches || []).find(entry => entry.id === po.branchId);
+    const money = value => `${(Number(value || 0) / 100).toFixed(2)} ${state.settings?.currency || 'ILS'}`;
+    const rows = (po.lines || []).map(line => {
+        const item = (state.items || []).find(entry => entry.id === line.itemId);
+        return `<tr>
+            <td style="padding:6px 8px;border-bottom:1px solid #e5e0d6">${esc(item?.name || line.itemId)}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e5e0d6;text-align:center">${num(line.qty, 2)}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e5e0d6;text-align:left">${money(line.unitCost)}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e5e0d6;text-align:left">${money(Math.round(line.qty * line.unitCost))}</td>
+        </tr>`;
+    }).join('');
+    return `<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;color:#121a21;max-width:190mm;margin:0 auto">
+        <div style="display:flex;justify-content:space-between;border-bottom:2px solid #b08d4f;padding-bottom:10px;margin-bottom:12px">
+            <div><h1 style="margin:0;font-size:19px">${esc(tenant.name || 'المطعم')}</h1>
+                <div style="font-size:12px;color:#6f7b86">أمر شراء ${esc(po.number)}${branch ? ` • ${esc(branch.name)}` : ''}</div></div>
+            <div style="text-align:left;font-size:11px;color:#6f7b86">${esc(formatDate(po.createdAt || new Date()))}</div>
+        </div>
+        <div style="font-size:12px;margin-bottom:10px">المورد: <b>${esc(supplier?.name || '—')}</b>${supplier?.phone ? ` • ${esc(supplier.phone)}` : ''} • الحالة: ${esc(PO_STATUS[po.status]?.label || po.status)}</div>
+        <table style="width:100%;border-collapse:collapse;font-size:11px">
+            <thead><tr>${['المادة', 'الكمية', 'التكلفة', 'الإجمالي'].map(h => `<th style="text-align:right;padding:6px 8px;background:#f4f1eb">${h}</th>`).join('')}</tr></thead>
+            <tbody>${rows || '<tr><td colspan="4" style="padding:8px;color:#6f7b86">لا بنود</td></tr>'}</tbody>
+        </table>
+        <table style="width:45%;margin-top:12px;margin-inline-start:auto;border-collapse:collapse;font-size:12px">
+            <tr><td style="padding:5px 8px">المجموع</td><td style="padding:5px 8px;text-align:left">${money(po.subtotal)}</td></tr>
+            <tr><td style="padding:5px 8px">الضريبة</td><td style="padding:5px 8px;text-align:left">${money(po.vat)}</td></tr>
+            <tr><td style="padding:5px 8px;font-weight:800;border-top:1px solid #b08d4f">الإجمالي</td><td style="padding:5px 8px;text-align:left;font-weight:800;border-top:1px solid #b08d4f">${money(po.total)}</td></tr>
+        </table>
+        <div style="margin-top:22px;display:flex;gap:40px;font-size:11px;color:#6f7b86"><span>توقيع المورد: ____________</span><span>توقيع المستلم: ____________</span></div>
+    </div>`;
+}
+
+function supplierStatementPrintHtml(ctx, supplier, orders, payments) {
+    const state = ctx.state;
+    const tenant = state.tenant || {};
+    const money = value => `${(Number(value || 0) / 100).toFixed(2)} ${state.settings?.currency || 'ILS'}`;
+    const row = cells => `<tr>${cells.map(cell => `<td style="padding:6px 8px;border-bottom:1px solid #e5e0d6">${esc(cell)}</td>`).join('')}</tr>`;
+    return `<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;color:#121a21;max-width:190mm;margin:0 auto">
+        <div style="display:flex;justify-content:space-between;border-bottom:2px solid #b08d4f;padding-bottom:10px;margin-bottom:12px">
+            <div><h1 style="margin:0;font-size:19px">${esc(tenant.name || 'المطعم')}</h1>
+                <div style="font-size:12px;color:#6f7b86">كشف حساب مورد — ${esc(supplier.name)}${supplier.phone ? ` • ${esc(supplier.phone)}` : ''}</div></div>
+            <div style="text-align:left;font-size:11px;color:#6f7b86">${esc(new Date().toLocaleString('ar-EG'))}</div>
+        </div>
+        <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:12px">
+            ${row(['الرصيد المستحق', money(ops.supplierBalance(state, supplier.id))])}
+            ${row(['أوامر الشراء', `${orders.length} أمر`])}
+            ${row(['السدادات', `${payments.length} سداد`])}
+        </table>
+        <h2 style="font-size:13px;margin:10px 0 5px">أوامر الشراء</h2>
+        <table style="width:100%;border-collapse:collapse;font-size:11px">
+            <tbody>${orders.map(po => row([po.number, formatDate(po.createdAt), PO_STATUS[po.status]?.label || po.status, money(po.total), money(po.paid)])).join('') || '<tr><td colspan="5" style="padding:8px;color:#6f7b86">لا أوامر</td></tr>'}</tbody>
+        </table>
+        <h2 style="font-size:13px;margin:12px 0 5px">السدادات</h2>
+        <table style="width:100%;border-collapse:collapse;font-size:11px">
+            <tbody>${payments.map(entry => row([entry.journalId, formatDate(entry.at), money(entry.amount), entry.memo || ''])).join('') || '<tr><td colspan="4" style="padding:8px;color:#6f7b86">لا سدادات</td></tr>'}</tbody>
+        </table>
+    </div>`;
 }

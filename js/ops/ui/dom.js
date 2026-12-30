@@ -92,9 +92,8 @@ export function closeOnSuccess(app, fn) {
     }
 }
 
-export function downloadCsv(filename, rows) {
-    const csv = '\ufeff' + rows.map(r => r.map(cell => `"${String(cell == null ? '' : cell).replace(/"/g, '""')}"`).join(',')).join('\r\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+export function downloadBlob(filename, bytes, type = 'application/octet-stream') {
+    const blob = new Blob([bytes], { type });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = filename;
@@ -102,6 +101,15 @@ export function downloadCsv(filename, rows) {
     a.click();
     a.remove();
     URL.revokeObjectURL(a.href);
+}
+
+export function downloadCsv(filename, rows) {
+    const csv = '\ufeff' + rows.map(r => r.map(cell => `"${String(cell == null ? '' : cell).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    downloadBlob(filename, csv, 'text/csv;charset=utf-8');
+}
+
+export function downloadXlsx(filename, bytes) {
+    downloadBlob(filename, bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 }
 
 export function printNode(app, html) {

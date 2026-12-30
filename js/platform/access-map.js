@@ -28,6 +28,9 @@ export const STORE_ACCESS = {
     drivers: { feature: 'drivers', permission: 'delivery.assign' },
     branches: { feature: 'branches', permission: 'branches.manage' },
     users: { feature: null, permission: 'staff.manage' },
+    members: { feature: null, permission: 'staff.manage' },
+    employeeAdvances: { feature: 'accounting', permission: 'staff.advances.create' },
+    fees: { feature: 'pos', permission: 'fees.manage' },
     roles: { feature: null, permission: 'roles.manage' },
     settings: { feature: null, permission: 'settings.manage' },
     auditLog: { feature: null, permission: 'audit.view' },
@@ -36,7 +39,19 @@ export const STORE_ACCESS = {
     levels: { feature: 'inventory', permission: 'inventory.count' },
     coupons: { feature: 'loyalty', permission: 'loyalty.manage' },
     zones: { feature: 'delivery', permission: 'delivery.assign' },
-    domains: { feature: 'customDomain', permission: 'domains.manage' }
+    domains: { feature: 'customDomain', permission: 'domains.manage' },
+    financialAccounts: { feature: 'accounting', permission: 'finance.accounts.manage' },
+    financialTransfers: { feature: 'accounting', permission: 'finance.transfers.create' },
+    reconciliations: { feature: 'accounting', permission: 'finance.reconciliation.manage' },
+    financialPeriods: { feature: 'accounting', permission: 'finance.periods.close' },
+    costCenters: { feature: 'accounting', permission: 'finance.cost-centers.manage' },
+    costAllocations: { feature: 'accounting', permission: 'finance.cost-centers.manage' },
+    diningZones: { feature: 'tableOrdering', permission: 'tables.manage' },
+    diningTables: { feature: 'tableOrdering', permission: 'tables.operate' },
+    tableSessions: { feature: 'tableOrdering', permission: 'tables.operate' },
+    reservations: { feature: 'tableOrdering', permission: 'reservations.manage' },
+    kitchenTickets: { feature: 'kitchenDisplay', permission: 'kitchen.view' },
+    kitchenPrinters: { feature: 'kitchenDisplay', permission: 'kitchen.printers.manage' }
 };
 
 const DEFAULT_ACCESS = { feature: null, permission: 'settings.manage' };
