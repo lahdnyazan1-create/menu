@@ -131,3 +131,28 @@ test('order inbox v1: صلاحيات الكاشير والمدير', async () =>
         assert.equal((await t.call('POST', '/api/v1/orders/inbox', signed(t, order('accountant-order')))).status, 403);
     } finally { await t.stop(); }
 });
+
+test('order inbox v1: فرع الطلب غير المعروف لا يُوجّه إلى فرع افتراضي', async () => {
+    const t = await bootTenant();
+    try {
+        const branch = await t.call('POST', '/api/v1/branches', { name: 'فرع', idempotencyKey: 'inbox-branch-key' });
+        assert.ok([200, 201].includes(branch.status), JSON.stringify(branch.body));
+        const branchId = branch.body.branch.id;
+        const unknown = await t.call('POST', '/api/v1/orders/inbox', signed(t, { ...order('unknown-branch'), branchId: 'ghost-branch' }));
+        assert.equal(unknown.status, 200, JSON.stringify(unknown.body));
+        const rejected = await t.call('POST', `/api/v1/orders/inbox/${unknown.body.order.id}/ack`, {});
+        assert.equal(rejected.status, 422);
+        assert.equal(rejected.body.error, 'UNKNOWN_BRANCH');
+        const pending = await t.call('GET', '/api/v1/orders/inbox');
+        assert.equal(pending.body.total, 1, 'الطلب ما زال معلّقاً');
+        assert.equal(t.service.db().state({ since: 0 }).docs.filter(doc => doc.store === 'kitchenTickets').length, 0);
+
+        const valid = await t.call('POST', '/api/v1/orders/inbox', signed(t, { ...order('valid-branch'), branchId }));
+        assert.equal(valid.status, 200);
+        const acked = await t.call('POST', `/api/v1/orders/inbox/${valid.body.order.id}/ack`, {});
+        assert.equal(acked.status, 200, JSON.stringify(acked.body));
+        assert.equal(acked.body.kitchenTicketIds.length, 1);
+        const tickets = t.service.db().state({ since: 0 }).docs.filter(doc => doc.store === 'kitchenTickets').map(doc => doc.data);
+        assert.equal(tickets[0].branchId, branchId);
+    } finally { await t.stop(); }
+});

@@ -54,7 +54,7 @@ export function createEventLog({
         return { oldest: row?.oldest == null ? null : Number(row.oldest), latest: row?.latest == null ? null : Number(row.latest) };
     }
 
-    function listAfter({ afterId = 0, limit = 500, types = null, prefix = null, branchId = null } = {}) {
+    function listAfter({ afterId = 0, limit = 500, types = null, prefix = null, excludePrefix = null, branchId = null } = {}) {
         const capped = Math.max(1, Math.min(EVENT_REPLAY_LIMIT, Number(limit) || 500));
         const where = ['id > ?'];
         const args = [Number(afterId) || 0];
@@ -65,6 +65,11 @@ export function createEventLog({
         if (prefix) {
             const escaped = String(prefix).replace(/[\\%_]/g, match => `\\${match}`);
             where.push("type LIKE ? ESCAPE '\\'");
+            args.push(`${escaped}%`);
+        }
+        if (excludePrefix) {
+            const escaped = String(excludePrefix).replace(/[\\%_]/g, match => `\\${match}`);
+            where.push("type NOT LIKE ? ESCAPE '\\'");
             args.push(`${escaped}%`);
         }
         if (branchId) {

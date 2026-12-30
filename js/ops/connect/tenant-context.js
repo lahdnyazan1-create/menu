@@ -88,7 +88,11 @@ export async function connectLocalService({ baseUrl, tenantId, deviceKey, email,
             writable: me?.entitlements?.writable !== false,
             permissions: payload.user?.permissions || [],
             role: payload.user?.role || null,
-            user: { uid: payload.user?.id, name: payload.user?.name, email: payload.user?.email }
+            branchAccess: payload.user?.branchAccess || null,
+            user: {
+                uid: payload.user?.id, name: payload.user?.name, email: payload.user?.email,
+                branchAccess: payload.user?.branchAccess || null
+            }
         }
     };
 }

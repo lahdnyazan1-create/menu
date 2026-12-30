@@ -140,13 +140,20 @@ export function createPrintQueue({ db, tenantId = '' } = {}) {
         }).job;
     }
 
-    function list({ status = null, branchId = null, limit = 100, offset = 0 } = {}) {
+    function list({ status = null, branchId = null, branchIds = null, limit = 100, offset = 0 } = {}) {
         const capped = Math.max(1, Math.min(500, Number(limit) || 100));
         const skip = Math.max(0, Number(offset) || 0);
         const where = [];
         const args = [];
         if (status) { where.push('status = ?'); args.push(status); }
-        if (branchId) { where.push('branch_id = ?'); args.push(String(branchId)); }
+        if (branchId) {
+            where.push('branch_id = ?'); args.push(String(branchId));
+        } else if (Array.isArray(branchIds)) {
+            // قائمة فروع مصرّح بها من السيرفر؛ [] تعني لا صفوف، لا «كل الفروع».
+            if (!branchIds.length) return [];
+            where.push(`branch_id IN (${branchIds.map(() => '?').join(', ')})`);
+            args.push(...branchIds.map(String));
+        }
         const rows = raw.prepare(`
             SELECT * FROM kitchen_print_jobs
             ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
@@ -176,9 +183,10 @@ export function createPrintQueue({ db, tenantId = '' } = {}) {
     }
 
     function markPrinted(id, { at = nowIso() } = {}) {
+        // لا نقلب مهمة أُلغيت أو طُبعت بالفعل إلى printed من عامل متأخر.
         raw.prepare(`
             UPDATE kitchen_print_jobs SET status='printed', printed_at=?, updated_at=?, last_error=NULL
-            WHERE id=?
+            WHERE id=? AND status='printing'
         `).run(at, at, id);
         return get(id);
     }
@@ -186,6 +194,7 @@ export function createPrintQueue({ db, tenantId = '' } = {}) {
     function markFailed(id, { error = 'PRINT_FAILED', at = nowIso(), baseDelayMs = 30000 } = {}) {
         const job = get(id);
         if (!job) return null;
+        if (['printed', 'cancelled'].includes(job.status)) return job;
         const attempts = job.attempts + 1;
         const terminal = attempts >= job.maxAttempts;
         const next = terminal ? null : new Date(new Date(at).getTime() + baseDelayMs * Math.pow(2, attempts - 1)).toISOString();
@@ -262,10 +271,35 @@ export function createPrintQueue({ db, tenantId = '' } = {}) {
         return Number(result.changes) || 0;
     }
 
-    function stats({ branchId = null } = {}) {
-        const rows = branchId
-            ? raw.prepare('SELECT status, COUNT(*) AS n FROM kitchen_print_jobs WHERE branch_id = ? GROUP BY status').all(String(branchId))
-            : raw.prepare('SELECT status, COUNT(*) AS n FROM kitchen_print_jobs GROUP BY status').all();
+    /** إلغاء المهام المعلّقة لطابعة حُذفت — لا تبقى مهام معلقة بلا طابعة. */
+    function cancelByPrinter(printerId, { by = 'manager', at = nowIso(), branchId = null } = {}) {
+        // حصر الإلغاء بالفرع إن أُرسل، حتى لا تتأثر مهام فرع آخر بنفس معرّف الطابعة.
+        const result = branchId
+            ? raw.prepare(`
+                UPDATE kitchen_print_jobs
+                SET status='cancelled', last_error='PRINTER_DELETED', updated_at=?
+                WHERE printer_id = ? AND branch_id = ? AND status IN ('queued','printing')
+            `).run(at, String(printerId), String(branchId))
+            : raw.prepare(`
+                UPDATE kitchen_print_jobs
+                SET status='cancelled', last_error='PRINTER_DELETED', updated_at=?
+                WHERE printer_id = ? AND status IN ('queued','printing')
+            `).run(at, String(printerId));
+        const count = Number(result.changes) || 0;
+        if (count) db.audit({ actor: by, action: 'kitchen.print.cancel_printer', detail: `${printerId} • ${count}` });
+        return count;
+    }
+
+    function stats({ branchId = null, branchIds = null } = {}) {
+        let rows;
+        if (branchId) {
+            rows = raw.prepare('SELECT status, COUNT(*) AS n FROM kitchen_print_jobs WHERE branch_id = ? GROUP BY status').all(String(branchId));
+        } else if (Array.isArray(branchIds)) {
+            if (!branchIds.length) return { queued: 0, printing: 0, printed: 0, failed: 0, cancelled: 0 };
+            rows = raw.prepare(`SELECT status, COUNT(*) AS n FROM kitchen_print_jobs WHERE branch_id IN (${branchIds.map(() => '?').join(', ')}) GROUP BY status`).all(...branchIds.map(String));
+        } else {
+            rows = raw.prepare('SELECT status, COUNT(*) AS n FROM kitchen_print_jobs GROUP BY status').all();
+        }
         const counts = { queued: 0, printing: 0, printed: 0, failed: 0, cancelled: 0 };
         for (const row of rows) counts[row.status] = Number(row.n);
         return counts;
@@ -273,6 +307,6 @@ export function createPrintQueue({ db, tenantId = '' } = {}) {
 
     return {
         enqueueTickets, enqueueTest, list, get, claimNext, markPrinted, markFailed,
-        retry, cancel, reprint, markBrowserPrinted, recoverStale, stats
+        retry, cancel, cancelByPrinter, reprint, markBrowserPrinted, recoverStale, stats
     };
 }

@@ -1,6 +1,6 @@
 # Lamsa Menu — الحالة الحالية (CURRENT_STATE)
 
-> **الفرع:** `arena/99270195-menu` · **القاعدة:** `main` (PR #30 مفتوح — غير مدموج) · **آخر دفعة:** 6 (التقارير متعددة الأبعاد وتصدير XLSX)
+> **الفرع:** `arena/99270195-menu` (إصلاحات تدقيق 5/6) · **القاعدة:** `main` (`d36a01e`) · **آخر دفعة مدموجة:** 6 (PR #30 مدموج)
 > **التاريخ:** 2026-12-21 · **الإصدار:** V3 Local-First Hybrid
 >
 > هذا المستند يصف الكود الحالي فقط. المستندات التاريخية عن «الكتابة السحابية
@@ -28,7 +28,7 @@
 | `platform-service/sync/order-delivery-worker.mjs` | سحب الطلبات، تحقق توقيع v2، تثبيت، ACK صارم |
 | `platform-service/sync/publishing-agent.mjs` | Snapshot منقّى + SHA-256 + HMAC + history/rollback |
 | `platform-service/sync/signatures.mjs` | مرآة توقيع v2 للتطبيق المحزّم (لا يستورد `functions/`) |
-| `platform-service/migrations/001..005` | فهارس، inbox، outbox، بصمة idempotency، سجل أحداث وطابور طباعة |
+| `platform-service/migrations/001..006` | فهارس، inbox، outbox، بصمة idempotency، سجل أحداث وطابور طباعة، نطاق فروع المستخدم |
 | `functions/public-orders.js` | استقبال الطلب، إعادة تسعير، `pending_delivery`، `createdAtIso` |
 | `functions/publishing.js` | نشر موقّع إلى `menu_versions/published` |
 | `functions/order-delivery.js` | `list` مرقّم + `ack` |
@@ -66,7 +66,7 @@
 | صحة/جلسة | `GET /health`, `POST /api/auth/login`, `POST /api/local/session` | جهاز/جلسة حسب المسار |
 | قراءة | `GET /api/state`, `/api/v1/categories`, `/api/v1/products` | جلسة + صلاحية عرض |
 | بيع | `POST /api/v1/sales` | `sales.create` + ميزة + ترخيص — يثبت تذكرة مطبخ مع الفاتورة |
-| مطبخ/طباعة | `/api/v1/kitchen/printers|print-jobs|stations`, `/api/v1/events` | `kitchen.*` + ترخيص |
+| مطبخ/طباعة | `/api/v1/kitchen/printers|print-jobs|stations`, `/api/v1/events` | `kitchen.*` + ترخيص + نطاق فرع السيرفر |
 | كتالوج | `POST/PATCH /api/v1/categories|products` | صلاحية + ميزة + ترخيص |
 | نشر | `POST /api/v1/publishing/publish` | `settings.manage` + توقيع HMAC |
 | طلبات | `GET /api/v1/orders/inbox`, `POST .../sync` | `sales.view/create` |
@@ -238,3 +238,16 @@ signature = HMAC-SHA256(secret, message)
 - البوابة: **495/486/0/9**، check 15/15 · 21 شاشة، smoke 29/29، PWA 89 أصلاً `863327904cf2`.
 - **حدود:** لم يُفتح XLSX في Excel/LibreOffice فعلياً؛ الوردية تُطابق زمنياً؛ لا تصدير مجدول.
 - التفاصيل: `docs/BATCH_06_REPORTS_XLSX.md`.
+
+
+## 9) إصلاحات تدقيق الدفعتين 5 و6 (فرع مستقل)
+
+- عزل الفروع أصبح سلطة سيرفر عبر `users.branch_ids` (ترحيل `006`)، ويشمل SSE
+  ولوحة المطبخ والطابعات ومهام الطباعة وإجراءاتها. غياب `branchId` لا يعني
+  كل الفروع لغير المصرّح.
+- قناة SSE `all` لا تتلقى `kitchen.*`؛ قناة `kitchen` تتطلب `kitchen.view`
+  قبل الاشتراك وقبل الإعادة وعند كل حدث.
+- تقارير المنتجات توزّع الصافي والتكلفة بوحدات النقد الصغرى؛ مجموعها يطابق
+  الملخص، و`gross` من `item.gross`.
+- حذف طابعة يلغي مهامها المعلّقة، والمهمة الملغاة لا تتحول إلى مطبوعة.
+- التفاصيل والتحقق: `docs/BATCH_5_6_AUDIT_FIXES.md`.

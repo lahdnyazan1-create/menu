@@ -8,7 +8,7 @@
 // ============================================================
 import { CHANNELS } from './sales.js';
 import { dayKey } from '../core/dates.js';
-import { sum } from '../core/money.js';
+import { sum, allocate } from '../core/money.js';
 
 export const REPORT_DIMENSIONS = Object.freeze({
     channel: 'القناة',
@@ -175,9 +175,6 @@ function aggregate(state, sales, { from, to, shifts }) {
         shiftEntry.branchId = sale.branchId || null;
         add(shiftEntry, values);
 
-        const lineCost = sum((sale.items || []).map(item => Number(item.cost) || 0));
-        const costScale = lineCost > 0 ? cost / lineCost : 0;
-        const lineTotalSum = sum((sale.items || []).map(item => Number(item.total) || 0));
         // نجمّع سطور نفس الصنف داخل الفاتورة كي يُحتسب «عدد الفواتير» مرة واحدة.
         const productLines = new Map();
         for (const item of sale.items || []) {
@@ -188,20 +185,35 @@ function aggregate(state, sales, { from, to, shifts }) {
             entry.qty += Number(item.qty) || 0;
             entry.total += Number(item.total) || 0;
             entry.cost += Number(item.cost) || 0;
-            entry.gross += Number(item.gross) || 0;
-            entry.discount += Math.max(0, (Number(item.gross) || 0) - (Number(item.total) || 0));
+            // gross قبل خصم السطر؛ total بعده. لا نستخدم total كـ gross.
+            entry.gross += Number(item.gross) || Number(item.total) || 0;
+            entry.discount += Math.max(0, (Number(item.gross) || Number(item.total) || 0) - (Number(item.total) || 0));
             productLines.set(key, entry);
         }
-        for (const [key, entry] of productLines) {
-            // نوزّع صافي الفاتورة (بعد الضريبة والمرتجع) على الأصناف بقيمتها؛
-            // تشمل الحصة نصيبها من الخدمة/التوصيل كي تتقاطع الأبعاد مع الملخص.
-            const lineNet = lineTotalSum > 0 ? Math.round(entry.total * net / lineTotalSum) : 0;
-            const lineCostValue = Math.round(entry.cost * costScale);
-            const product = ensure(dims.product, key, entry.name);
-            add(product, {
-                orders: 1, items: entry.qty,
-                gross: entry.total, refunds: 0, net: lineNet,
-                cost: lineCostValue, tax: 0, discount: entry.discount
+        const entries = [...productLines.entries()];
+        if (!entries.length) {
+            // فاتورة بلا تفاصيل أصناف: كتلة «غير موزع» تحفظ تطابق الصافي.
+            if (net || cost) {
+                const product = ensure(dims.product, '__unallocated__', 'غير موزّع');
+                add(product, { orders: 1, items: 0, gross: 0, refunds: 0, net, cost, tax: 0, discount: 0 });
+            }
+        } else {
+            // التوزيع بوحدات النقد الصغرى (هللة/قرش) مع أكبر الكسور؛
+            // مجموعه يساوي صافي/تكلفة الفاتورة بالضبط، بلا Math.round مستقل.
+            const weights = entries.map(([, entry]) => Math.max(0, entry.total));
+            const weightSum = sum(weights);
+            const netShares = allocate(net, weightSum > 0 ? weights : entries.map(() => 1));
+            const costWeights = entries.map(([, entry]) => Math.max(0, entry.cost));
+            const costShares = allocate(cost, sum(costWeights) > 0 ? costWeights : (weightSum > 0 ? weights : entries.map(() => 1)));
+            entries.forEach(([key, entry], index) => {
+                const product = ensure(dims.product, key, entry.name);
+                add(product, {
+                    orders: 1, items: entry.qty,
+                    gross: entry.gross, refunds: 0,
+                    net: netShares[index] || 0,
+                    cost: costShares[index] || 0,
+                    tax: 0, discount: entry.discount
+                });
             });
         }
         invoices.push({

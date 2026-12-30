@@ -244,6 +244,21 @@ function moneyMinor(value) {
 
 const PAYMENT_METHODS = new Set(['cash', 'card', 'transfer', 'wallet', 'loyalty', 'gift_card']);
 
+/** سياسة قنوات SSE: القناة تحدد الصلاحية وما يُقبل من أنواع الأحداث. */
+const EVENT_CHANNELS = Object.freeze({
+    all: {
+        permission: null,
+        accepts: type => !String(type).startsWith('kitchen.')
+    },
+    kitchen: {
+        permission: 'kitchen.view',
+        accepts: type => String(type).startsWith('kitchen.')
+    }
+});
+
+/** أدوار إدارية تملك كل الفروع ما لم يُضبط لها نطاق صريح. */
+const ALL_BRANCH_ROLES = new Set(['owner', 'manager', 'accountant']);
+
 /** JSON قانوني (مفاتيح مرتبة) لبصمة الطلب — لا يعتمد على ترتيب الحقول */
 function stableStringify(value) {
     if (value === null || typeof value !== 'object') return JSON.stringify(value);
@@ -639,6 +654,71 @@ export function createLocalService({
         return currentKitchenState().kitchenPrinters || [];
     }
 
+    /**
+     * نطاق الفروع الفعلي للمستخدم على السيرفر. لا يأتي من عميل أبداً:
+     *   - owner: كل الفروع دائماً.
+     *   - branch_ids صريح: هو النطاق ([] = كل الفروع للإداريين).
+     *   - null (مستخدم قديم): يُقرأ من members بنفس البريد إن وُجد،
+     *     ثم سياسة الدور: إداري = الكل، تشغيلي = الفرع الأساسي فقط.
+     * النتيجة: { all, ids, primary, source }.
+     */
+    function resolveUserBranchScope(user) {
+        const state = currentKitchenState();
+        const allIds = (state.branches || []).map(branch => String(branch.id)).filter(Boolean);
+        const permissions = Array.isArray(user?.permissions) ? user.permissions : [];
+        const isOwner = user?.role === 'owner' || permissions.includes('*');
+        if (isOwner) return { all: true, ids: allIds, primary: allIds[0] || null, source: 'owner' };
+        let configured = Array.isArray(user?.branchIds) ? user.branchIds : null;
+        if (configured == null && user?.email) {
+            const email = String(user.email).trim().toLowerCase();
+            const member = (state.members || []).find(entry => String(entry.email || '').trim().toLowerCase() === email);
+            if (member && Array.isArray(member.branchIds)) configured = member.branchIds;
+        }
+        const valid = [...new Set((configured || []).filter(id => allIds.includes(String(id))).map(String))];
+        if (valid.length) {
+            return { all: valid.length === allIds.length, ids: valid, primary: valid[0], source: 'user' };
+        }
+        if (ALL_BRANCH_ROLES.has(user?.role)) {
+            return { all: true, ids: allIds, primary: allIds[0] || null, source: 'role' };
+        }
+        // تشغيلي بلا نطاق صريح: فرع أساسي واحد فقط، لا «كل الفروع».
+        const primary = allIds[0] || null;
+        return { all: false, ids: primary ? [primary] : [], primary, source: 'default-primary' };
+    }
+
+    function branchScopeAllows(scope, branchId) {
+        if (!scope) return false;
+        if (!branchId) return scope.all;
+        return scope.all || scope.ids.includes(String(branchId));
+    }
+
+    /** قائمة فروع للاستعلام: null = بلا قيد (كل المسموح)، [] = لا شيء. */
+    function branchIdsForQuery(scope, requested = null) {
+        if (requested) return branchScopeAllows(scope, requested) ? [String(requested)] : null;
+        return scope.all ? null : scope.ids;
+    }
+
+    function branchFromRequest(url) {
+        const raw = url.searchParams.get('branchId');
+        if (raw == null) return null;
+        const value = String(raw).trim();
+        return value || null;
+    }
+
+    /** تحقق من نطاق فروع مُرسل من إدارة الموظفين. undefined = لا تغيير. */
+    function cleanBranchScopeInput(value, knownBranchIds) {
+        if (value === undefined) return { ok: true, value: undefined };
+        if (value === null) return { ok: true, value: null };
+        if (!Array.isArray(value) || value.length > 50) {
+            return { ok: false, error: 'INVALID_BRANCH_SCOPE' };
+        }
+        const unique = [...new Set(value.map(item => String(item || '').trim()).filter(Boolean))];
+        if (unique.some(id => id.length > 80 || !knownBranchIds.includes(id))) {
+            return { ok: false, error: 'UNKNOWN_BRANCH' };
+        }
+        return { ok: true, value: unique };
+    }
+
     function createKitchenWorker() {
         try { printQueue.recoverStale(); } catch (error) { logger.warn?.('[print] recover failed', error?.message); }
         const worker = createPrintWorker({
@@ -723,11 +803,35 @@ export function createLocalService({
             ? `id: ${row.id}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`
             : `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
         for (const client of [...eventClients]) {
-            if (branchId && client.branchId && client.branchId !== branchId) continue;
-            if (client.channels === 'kitchen' && !String(type).startsWith('kitchen.')) continue;
+            const policy = EVENT_CHANNELS[client.channels];
+            if (!policy || !policy.accepts(type)) continue;
+            if (client.branchId && branchId && client.branchId !== branchId) continue;
+            // نُعيد التحقق من المستخدم عند كل حدث: تعطيل الحساب أو سحب
+            // الصلاحية يجب أن يقطع البث فوراً لا عند إعادة الاتصال.
+            let fresh = null;
+            try { fresh = db.getUser(client.userId); } catch { fresh = null; }
+            if (!fresh || !fresh.active) { closeEventClient(client); continue; }
+            if (policy.permission && !hasPermission(fresh, policy.permission)) {
+                closeEventClient(client);
+                continue;
+            }
+            // تغيير نطاق الفروع أثناء الاتصال يقطع البث بدل الاستمرار بنطاق قديم.
+            let scope = null;
+            try { scope = resolveUserBranchScope(fresh); } catch { scope = null; }
+            if (!scope
+                || (!client.branchId && !scope.all)
+                || (client.branchId && !branchScopeAllows(scope, client.branchId))) {
+                closeEventClient(client);
+                continue;
+            }
             try { client.res.write(frame); } catch { eventClients.delete(client); }
         }
         return row;
+    }
+
+    function closeEventClient(client) {
+        eventClients.delete(client);
+        try { client.res.end(); } catch { /* ignore */ }
     }
 
     function publishTicketEvent(action, ticket, actor = null) {
@@ -784,9 +888,14 @@ export function createLocalService({
         try { order = JSON.parse(row.payload || '{}'); } catch { order = null; }
         if (!order || !Array.isArray(order.items) || !order.items.length) return [];
         const current = currentKitchenState();
-        const branchId = (current.branches || []).some(branch => branch.id === order.branchId)
-            ? order.branchId
-            : (current.branches?.[0]?.id || 'main');
+        const requestedBranch = order.branchId == null ? null : String(order.branchId).trim();
+        if (requestedBranch && !(current.branches || []).some(branch => branch.id === requestedBranch)) {
+            // لا نوجّه طلباً إلى فرع افتراضي عند إرسال فرع غير معروف.
+            throw Object.assign(new Error('فرع الطلب غير معروف — الطلب ما زال معلّقاً'), {
+                status: 422, code: 'UNKNOWN_BRANCH'
+            });
+        }
+        const branchId = requestedBranch || (current.branches?.[0]?.id || 'main');
         const items = order.items.map(item => {
             const product = (current.products || []).find(entry => String(entry.id) === String(item.productId || item.id));
             const modifiers = Array.isArray(item.modifiers)
@@ -811,7 +920,11 @@ export function createLocalService({
             customerName: order.customerName || null,
             tenantId
         }, { by: actor, dedupeKey: `order:${row.cloud_id}` });
-        if (!tickets.length) return [];
+        if (!tickets.length) {
+            // سبق إنشاء التذاكر (إعادة محاولة بعد انقطاع) — نعيد الموجود فعلاً.
+            return (current.kitchenTickets || []).filter(ticket =>
+                ticket.source === 'online' && ticket.orderId === row.cloud_id);
+        }
         const ops = diffState(current, next);
         if (!ops.length) return [];
         const committed = db.applyCommit({
@@ -822,6 +935,11 @@ export function createLocalService({
         });
         if (committed.conflicts?.length) {
             throw Object.assign(new Error('تعارض أثناء إنشاء تذاكر الطلب'), { status: 409 });
+        }
+        if (committed.duplicate) {
+            // طلب متزامن/إعادة محاولة: لا تبثّ وتطبع تذاكر لم تُثبَّت في هذه المعاملة.
+            return (currentKitchenState().kitchenTickets || []).filter(ticket =>
+                ticket.source === 'online' && ticket.orderId === row.cloud_id);
         }
         db.audit({ actor, action: 'order.inbox.tickets', detail: `${row.cloud_id} • ${tickets.length}` });
         publishTickets(tickets, actor);
@@ -976,9 +1094,13 @@ export function createLocalService({
         }
     }
 
+    function hasPermission(user, permission) {
+        const list = user?.permissions || [];
+        return list.includes('*') || list.includes(permission);
+    }
+
     function requirePermission(res, user, permission) {
-        const list = user.permissions || [];
-        if (list.includes('*') || list.includes(permission)) return true;
+        if (hasPermission(user, permission)) return true;
         forbidden(res, 'PERMISSION_DENIED', 'لا تملك صلاحية لهذه العملية', { permission });
         return false;
     }
@@ -1426,8 +1548,12 @@ export function createLocalService({
                     deviceEpoch: device.keyEpoch
                 });
                 const user = db.getUser(credentials.id);
+                const branchScope = resolveUserBranchScope(user);
                 db.audit({ actor: credentialEmail(credentials), action: 'login', detail: 'تسجيل دخول ناجح' });
-                json(res, 200, { ok: true, token, expiresAt, user });
+                json(res, 200, {
+                    ok: true, token, expiresAt,
+                    user: { ...user, branchAccess: { all: branchScope.all, ids: branchScope.ids, primary: branchScope.primary } }
+                });
                 return;
             }
 
@@ -1504,21 +1630,36 @@ export function createLocalService({
 
             if (route === 'GET /api/v1/events') {
                 const channels = url.searchParams.get('channels') || 'all';
-                if (!['all', 'kitchen'].includes(channels)) {
+                const policy = EVENT_CHANNELS[channels];
+                if (!policy) {
                     json(res, 400, { ok: false, error: 'INVALID_CHANNEL' });
                     return;
                 }
-                // قناة المطبخ تتحقق من الصلاحية عند الاشتراك، لا عند كل حدث.
-                if (channels === 'kitchen' && !requirePermission(res, user, 'kitchen.view')) return;
-                const branchId = url.searchParams.get('branchId') || null;
-                if (branchId) {
-                    const branchExists = db.getDoc('branches', branchId)
-                        || db.state({ since: 0 }).docs.some(doc => doc.store === 'branches' && doc.id === branchId && !doc.deleted);
+                // قناة المطبخ خاصة: الصلاحية تُفحص قبل الاشتراك وقبل الإعادة،
+                // ثم تُعاد عند كل حدث في broadcastEvent.
+                if (policy.permission && !requirePermission(res, user, policy.permission)) return;
+
+                const requestedBranch = branchFromRequest(url);
+                const scope = resolveUserBranchScope(user);
+                if (!scope.all && !scope.ids.length) {
+                    forbidden(res, 'NO_BRANCH_ACCESS', 'لا يوجد فرع مصرّح لهذا المستخدم');
+                    return;
+                }
+                if (requestedBranch) {
+                    if (!branchScopeAllows(scope, requestedBranch)) {
+                        forbidden(res, 'BRANCH_FORBIDDEN', 'هذا الفرع خارج نطاق صلاحيتك', { branchId: requestedBranch });
+                        return;
+                    }
+                    const branchExists = db.getDoc('branches', requestedBranch)
+                        || db.state({ since: 0 }).docs.some(doc => doc.store === 'branches' && doc.id === requestedBranch && !doc.deleted);
                     if (!branchExists) {
                         json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
                         return;
                     }
                 }
+                // لا يُعامل غياب branchId كـ«كل الفروع» إلا لمن يملكها فعلاً.
+                const branchId = requestedBranch || (scope.all ? null : scope.primary);
+
                 const lastRaw = req.headers['last-event-id'] || url.searchParams.get('lastEventId');
                 let lastId = null;
                 if (lastRaw != null && String(lastRaw).trim() !== '') {
@@ -1531,6 +1672,9 @@ export function createLocalService({
                 }
                 const bounds = eventLog.bounds();
                 const latest = bounds.latest || 0;
+                // فلترة القناة: kitchen يرى kitchen.* فقط، وall لا يرى kitchen.* أبداً.
+                const prefix = channels === 'kitchen' ? 'kitchen.' : null;
+                const excludePrefix = channels === 'all' ? 'kitchen.' : null;
                 res.writeHead(200, {
                     'content-type': 'text/event-stream; charset=utf-8',
                     'cache-control': 'no-cache, no-transform',
@@ -1538,7 +1682,7 @@ export function createLocalService({
                     'x-accel-buffering': 'no'
                 });
                 res.write('retry: 3000\n');
-                const client = { res, channels, branchId, lastId: lastId ?? latest };
+                const client = { res, channels, branchId, userId: user.id, lastId: lastId ?? latest };
                 eventClients.add(client);
                 let replayed = 0;
                 let reset = false;
@@ -1552,7 +1696,8 @@ export function createLocalService({
                             const result = eventLog.listAfter({
                                 afterId: cursor,
                                 limit: 500,
-                                prefix: channels === 'kitchen' ? 'kitchen.' : null,
+                                prefix,
+                                excludePrefix,
                                 branchId
                             });
                             if (!result.events.length) break;
@@ -1565,8 +1710,7 @@ export function createLocalService({
                         }
                         const remaining = eventLog.listAfter({
                             afterId: cursor, limit: 1,
-                            prefix: channels === 'kitchen' ? 'kitchen.' : null,
-                            branchId
+                            prefix, excludePrefix, branchId
                         });
                         if (remaining.events.length) reset = true;
                         client.lastId = cursor;
@@ -1577,7 +1721,9 @@ export function createLocalService({
                     client.lastId = latest;
                 }
                 res.write(`id: ${latest}\nevent: ready\ndata: ${JSON.stringify({
-                    at: new Date().toISOString(), tenantId, channels, branchId, replayed, reset
+                    at: new Date().toISOString(), tenantId, channels, branchId,
+                    branchScope: { all: scope.all, ids: scope.ids, primary: scope.primary, source: scope.source },
+                    replayed, reset
                 })}\n\n`);
                 const timer = setInterval(() => {
                     try { res.write(`: ping ${Date.now()}\n\n`); } catch { /* ignore */ }
@@ -1592,8 +1738,10 @@ export function createLocalService({
 
             if (route === 'GET /api/me') {
                 const state = entitlements();
+                const branchScope = resolveUserBranchScope(user);
                 json(res, 200, {
-                    ok: true, user,
+                    ok: true,
+                    user: { ...user, branchAccess: { all: branchScope.all, ids: branchScope.ids, primary: branchScope.primary } },
                     entitlements: state ? {
                         license: state.ent.license,
                         features: state.ent.enabled,
@@ -3943,11 +4091,23 @@ export function createLocalService({
             if (req.method === 'GET' && url.pathname === '/api/v1/kitchen') {
                 if (!requirePermission(res, user, 'kitchen.view')) return;
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
-                const branchId = url.searchParams.get('branchId') || null;
+                const scope = resolveUserBranchScope(user);
+                const requestedBranch = branchFromRequest(url);
+                if (requestedBranch && !branchScopeAllows(scope, requestedBranch)) {
+                    forbidden(res, 'BRANCH_FORBIDDEN', 'هذا الفرع خارج نطاق صلاحيتك', { branchId: requestedBranch });
+                    return;
+                }
+                if (!scope.all && !scope.ids.length) {
+                    forbidden(res, 'NO_BRANCH_ACCESS', 'لا يوجد فرع مصرّح لهذا المستخدم');
+                    return;
+                }
+                // المشرف المقيّد لا يحصل على لوحة كل الفروع عند غياب branchId.
+                const branchId = requestedBranch || (scope.all ? null : scope.primary);
                 const station = url.searchParams.get('station') || null;
                 json(res, 200, {
                     ok: true,
                     branchId,
+                    branchScope: { all: scope.all, ids: scope.ids, primary: scope.primary },
                     station,
                     stations: current.settings?.kitchenStations || DEFAULT_KITCHEN_STATIONS,
                     board: kitchenBoard(current, { branchId, station })
@@ -4095,17 +4255,32 @@ export function createLocalService({
             if (url.pathname === '/api/v1/kitchen/printers' && req.method === 'GET') {
                 if (!requirePermission(res, user, 'kitchen.view')) return;
                 const state = currentKitchenState();
-                const branchId = String(url.searchParams.get('branchId') || '').trim() || null;
-                const jobs = printQueue.list({ branchId, limit: 200 });
+                const scope = resolveUserBranchScope(user);
+                const requestedBranch = branchFromRequest(url);
+                const branchIds = branchIdsForQuery(scope, requestedBranch);
+                if (requestedBranch && !branchIds) {
+                    forbidden(res, 'BRANCH_FORBIDDEN', 'هذا الفرع خارج نطاق صلاحيتك', { branchId: requestedBranch });
+                    return;
+                }
+                const jobs = printQueue.list({
+                    branchId: requestedBranch,
+                    branchIds: requestedBranch ? null : branchIds,
+                    limit: 200
+                });
                 const lastByPrinter = new Map();
                 for (const job of jobs) if (!lastByPrinter.has(job.printerId)) lastByPrinter.set(job.printerId, job);
                 const printers = (state.kitchenPrinters || [])
-                    .filter(printer => !branchId || printer.branchId === branchId)
+                    .filter(printer => branchScopeAllows(scope, printer.branchId))
+                    .filter(printer => !requestedBranch || printer.branchId === requestedBranch)
                     .map(printer => ({
                         ...printer,
                         lastJob: lastByPrinter.get(printer.id) || null
                     }));
-                json(res, 200, { ok: true, printers, stats: printQueue.stats({ branchId }) });
+                json(res, 200, {
+                    ok: true, printers,
+                    branchScope: { all: scope.all, ids: scope.ids, primary: scope.primary },
+                    stats: printQueue.stats({ branchId: requestedBranch, branchIds: requestedBranch ? null : branchIds })
+                });
                 return;
             }
 
@@ -4119,11 +4294,21 @@ export function createLocalService({
                 if (!requirePermission(res, user, 'kitchen.printers.manage')) return;
                 if (action === 'test' && !requirePermission(res, user, 'kitchen.print')) return;
                 const current = currentKitchenState();
+                const scope = resolveUserBranchScope(user);
                 const requestedBranch = String(body.branchId || '').trim() || null;
+                if (requestedBranch && !branchScopeAllows(scope, requestedBranch)) {
+                    forbidden(res, 'BRANCH_FORBIDDEN', 'هذا الفرع خارج نطاق صلاحيتك', { branchId: requestedBranch });
+                    return;
+                }
                 if (action === 'delete') {
                     const id = String(body.id || '').trim();
-                    if (!(current.kitchenPrinters || []).some(printer => printer.id === id && (!requestedBranch || printer.branchId === requestedBranch))) {
+                    const printer = (current.kitchenPrinters || []).find(entry => entry.id === id);
+                    if (!printer || (requestedBranch && printer.branchId !== requestedBranch)) {
                         json(res, 404, { ok: false, error: 'PRINTER_NOT_FOUND' });
+                        return;
+                    }
+                    if (!branchScopeAllows(scope, printer.branchId)) {
+                        forbidden(res, 'BRANCH_FORBIDDEN', 'هذه الطابعة في فرع خارج نطاق صلاحيتك', { branchId: printer.branchId });
                         return;
                     }
                     if (!authorizeOps(res, user, [{ store: 'kitchenPrinters', id, type: 'delete' }])) return;
@@ -4132,15 +4317,21 @@ export function createLocalService({
                         actor: user.email, atomic: true,
                         ops: [{ type: 'delete', store: 'kitchenPrinters', id }]
                     });
+                    // لا نترك مهام معلّقة تشير إلى طابعة محذوفة.
+                    const cancelledJobs = printQueue.cancelByPrinter(id, { by: user.email, branchId: printer.branchId });
                     db.audit({ actor: user.email, action: 'kitchen.printer.delete', detail: id });
-                    broadcastEvent('kitchen.printer.updated', { id, deleted: true }, { actor: user.email });
-                    json(res, 200, { ok: true, deleted: id });
+                    broadcastEvent('kitchen.printer.updated', { id, deleted: true, cancelledJobs }, { branchId: printer.branchId, actor: user.email });
+                    json(res, 200, { ok: true, deleted: id, cancelledJobs });
                     return;
                 }
                 if (action === 'test') {
                     const printer = (current.kitchenPrinters || []).find(entry => entry.id === String(body.id || '') && (!requestedBranch || entry.branchId === requestedBranch));
                     if (!printer) {
                         json(res, 404, { ok: false, error: 'PRINTER_NOT_FOUND' });
+                        return;
+                    }
+                    if (!branchScopeAllows(scope, printer.branchId)) {
+                        forbidden(res, 'BRANCH_FORBIDDEN', 'هذه الطابعة في فرع خارج نطاق صلاحيتك', { branchId: printer.branchId });
                         return;
                     }
                     const job = printQueue.enqueueTest(printer, { createdBy: user.email });
@@ -4157,6 +4348,10 @@ export function createLocalService({
                     });
                 } catch (error) {
                     json(res, error?.status || 400, { ok: false, error: error?.code || 'PRINTER_REJECTED', message: error?.message || 'بيانات الطابعة غير صالحة' });
+                    return;
+                }
+                if (!branchScopeAllows(scope, printer.branchId)) {
+                    forbidden(res, 'BRANCH_FORBIDDEN', 'لا يمكنك إدارة طابعة في فرع خارج نطاق صلاحيتك', { branchId: printer.branchId });
                     return;
                 }
                 const token = String(body.idempotencyKey || '').trim();
@@ -4199,8 +4394,23 @@ export function createLocalService({
                 }
                 const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit') || 100)));
                 const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
-                const branchId = String(url.searchParams.get('branchId') || '').trim() || null;
-                json(res, 200, { ok: true, jobs: printQueue.list({ status, branchId, limit, offset }), stats: printQueue.stats({ branchId }) });
+                const scope = resolveUserBranchScope(user);
+                const requestedBranch = branchFromRequest(url);
+                const branchIds = branchIdsForQuery(scope, requestedBranch);
+                if (requestedBranch && !branchIds) {
+                    forbidden(res, 'BRANCH_FORBIDDEN', 'هذا الفرع خارج نطاق صلاحيتك', { branchId: requestedBranch });
+                    return;
+                }
+                json(res, 200, {
+                    ok: true,
+                    jobs: printQueue.list({
+                        status, branchId: requestedBranch,
+                        branchIds: requestedBranch ? null : branchIds,
+                        limit, offset
+                    }),
+                    branchScope: { all: scope.all, ids: scope.ids, primary: scope.primary },
+                    stats: printQueue.stats({ branchId: requestedBranch, branchIds: requestedBranch ? null : branchIds })
+                });
                 return;
             }
 
@@ -4222,13 +4432,21 @@ export function createLocalService({
                     json(res, 400, { ok: false, error: 'JOB_ID_REQUIRED' });
                     return;
                 }
+                const scope = resolveUserBranchScope(user);
                 const branchId = String(body.branchId || '').trim() || null;
-                if (branchId) {
-                    const existing = printQueue.get(id);
-                    if (!existing || (existing.branchId && existing.branchId !== branchId)) {
-                        json(res, 404, { ok: false, error: 'JOB_NOT_FOUND' });
-                        return;
-                    }
+                const existing = printQueue.get(id);
+                if (!existing) {
+                    json(res, 404, { ok: false, error: 'JOB_NOT_FOUND' });
+                    return;
+                }
+                if (!branchScopeAllows(scope, existing.branchId)) {
+                    // 404 بدل 403 لا يكشف وجود مهمة فرع آخر.
+                    json(res, 404, { ok: false, error: 'JOB_NOT_FOUND' });
+                    return;
+                }
+                if (branchId && existing.branchId && existing.branchId !== branchId) {
+                    json(res, 404, { ok: false, error: 'JOB_NOT_FOUND' });
+                    return;
                 }
                 let job;
                 try {
@@ -5175,10 +5393,17 @@ export function createLocalService({
                 }
                 const explicit = Array.isArray(body.permissions) ? body.permissions : null;
                 const permissions = permissionsForRole(body.role, explicit);
+                const knownBranches = (currentKitchenState().branches || []).map(branch => String(branch.id));
+                const branchScope = cleanBranchScopeInput(body.branchIds, knownBranches);
+                if (!branchScope.ok) {
+                    json(res, 400, { ok: false, error: branchScope.error, message: 'نطاق فروع غير صالح' });
+                    return;
+                }
                 const { salt, hash } = await hashPassword(body.password);
                 const created = db.createUser({
                     email: body.email, name: body.name || body.email,
                     role: body.role, permissions,
+                    branchIds: branchScope.value === undefined ? null : branchScope.value,
                     passwordHash: hash, salt
                 });
                 json(res, 201, { ok: true, user: created });
@@ -5201,9 +5426,15 @@ export function createLocalService({
                 const permissions = body.role
                     ? permissionsForRole(body.role, body.permissions || null)
                     : (body.permissions || undefined);
+                const knownBranches = (currentKitchenState().branches || []).map(branch => String(branch.id));
+                const branchScope = cleanBranchScopeInput(body.branchIds, knownBranches);
+                if (!branchScope.ok) {
+                    json(res, 400, { ok: false, error: branchScope.error, message: 'نطاق فروع غير صالح' });
+                    return;
+                }
                 const updated = db.updateUser(body.id, {
                     name: body.name, role: body.role,
-                    permissions, active: body.active
+                    permissions, branchIds: branchScope.value, active: body.active
                 });
                 json(res, 200, { ok: true, user: updated });
                 return;
