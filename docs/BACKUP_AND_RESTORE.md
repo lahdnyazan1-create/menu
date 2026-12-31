@@ -23,26 +23,20 @@
 | `GET /api/backups` | `settings.view` | قائمة العادي/المشفّر + حالة السحابة |
 | `POST /api/backups/verify` | `settings.view` | checksum + integrity لنسخة محددة |
 | `POST /api/restore` | `settings.manage` | استعادة محلية مع نسخة `safety-*` |
-| `POST /api/backups/upload` | `settings.manage` | رفع فوري أو `queue:true` عبر outbox |
-| `POST /api/backups/download` | `settings.manage` | تنزيل `.enc`، و`restore:true` يستعيد مباشرة |
+| `POST /api/backups/upload` | `settings.manage` | **معطّل دائماً** ← `410 CLOUD_BACKUP_DISABLED` |
+| `POST /api/backups/download` | `settings.manage` | **معطّل دائماً** ← `410 CLOUD_BACKUP_DISABLED` |
 
-## 2. النسخ السحابي (معطّل افتراضياً)
+## 2. النسخ السحابي: ممنوع نهائياً
 
-بيانات المطعم لا تُرفع للسحابة افتراضياً. حتى مع ضبط العنوان والسر،
-لن يعمل الرفع/التنزيل إلا بقرار صريح `LAMSA_CLOUD_BACKUP=1`.
-
-```bash
-LAMSA_CLOUD_BACKUP=1
-LAMSA_CLOUD_BACKUP_URL=https://.../backups
-LAMSA_BACKUP_UPLOAD_SECRET=<سر>
-LAMSA_BACKUP_KEY=<مفتاح تشفير النسخ>
+قرار منتج: **لا يُرفع أي بايت من بيانات المطعم إلى السحابة، ولا حتى خلف
+متغير بيئة**. لا يوجد `LAMSA_CLOUD_BACKUP` فعّال في الخدمة أو Functions.
+المساران `/api/backups/upload` و`/api/backups/download` يعيدان دائماً:
+```json
+{ "ok": false, "error": "CLOUD_BACKUP_DISABLED" }
 ```
-
-- يُرفع **المشفّر فقط** بامتداد `.enc`؛ لا plaintext.
-- الرفع قابل للجدولة في outbox (`backup.upload`).
-- التنزيل يتحقق من الاسم `[A-Za-z0-9._-]{1,160}.enc` وHMAC.
-- بدون `LAMSA_CLOUD_BACKUP=1` ⇒ `410 CLOUD_BACKUP_DISABLED`.
-- مع الإذن وغياب العنوان/السر ⇒ `503 CLOUD_BACKUP_NOT_CONFIGURED`.
+- النسخ الاحتياطي المحلي المشفّر (`POST /api/backup {encrypt:true}`) هو
+  الطريق الوحيد، ويحتاج `LAMSA_BACKUP_KEY`.
+- `GET /api/backups/download?name=...` يبقى لتنزيل نسخة **محلية** مصرّح بها.
 - غياب `LAMSA_BACKUP_KEY` مع التشفير ⇒ `503 BACKUP_KEY_MISSING`.
 
 ## 3. الاستعادة

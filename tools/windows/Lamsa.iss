@@ -38,6 +38,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "إنشاء أيقونة على سطح المكتب"; GroupDescription: "أيقونات:"
+Name: "serverstartup"; Description: "تشغيل خدمة المطعم تلقائياً مع Windows"; GroupDescription: "الخدمة:"; Flags: checkedonce
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -46,9 +47,16 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 Name: "{group}\Lamsa Desktop"; Filename: "{app}\Lamsa Local.exe"
 Name: "{group}\مجلد بيانات Lamsa"; Filename: "%LOCALAPPDATA%\Lamsa Desktop\data"
 Name: "{autodesktop}\Lamsa Desktop"; Filename: "{app}\Lamsa Local.exe"; Tasks: desktopicon
+Name: "{userstartup}\Lamsa Server"; Filename: "{app}\Lamsa Local.exe"; Parameters: "--watchdog"; WorkingDir: "{app}"; Tasks: serverstartup
 
 [Run]
-Filename: "{app}\Lamsa Local.exe"; Description: "تشغيل Lamsa Local"; Flags: nowait postinstall skipifsilent
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Lamsa Local"" dir=in action=allow protocol=TCP localport=8787 profile=private"; Flags: runhidden; StatusMsg: "فتح منفذ Lamsa في جدار الحماية..."
+; لا نبدأ الخدمة من مثبّت مرتفع الصلاحيات: قد تعمل بحساب Administrator
+; وتكتب في مجلد بيانات مختلف. اختصار Startup لكل مستخدم يشغّلها عند الدخول.
+Filename: "{app}\Lamsa Local.exe"; Description: "تشغيل Lamsa Desktop"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
+[UninstallRun]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Lamsa Local"""; Flags: runhidden
 
 ; لا نحذف بيانات المطعم عند إلغاء التثبيت.
 ; البيانات في %LOCALAPPDATA%\Lamsa Desktop\data وتبقى للنسخ/الاستعادة.

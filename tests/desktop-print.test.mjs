@@ -27,13 +27,20 @@ test('طباعة سطح المكتب: طابعة النظام تُقبل في ا
     );
 });
 
-test('تثبيت سطح المكتب: إغلاق آمن، أيقونة، وبيانات خارج مجلد التطبيق', async () => {
+test('تثبيت سطح المكتب: خدمة خلفية مستقلة، Tray، وإغلاق آمن', async () => {
     const { readFileSync } = await import('node:fs');
     const main = readFileSync(new URL('../desktop/main.js', import.meta.url), 'utf8');
+    const host = readFileSync(new URL('../desktop/server-host.mjs', import.meta.url), 'utf8');
     assert.match(main, /before-quit[\s\S]{0,400}preventDefault/);
-    assert.match(main, /service\.close\(\)/);
+    assert.match(main, /SERVER_MODE/);
+    assert.match(main, /new Tray\(/);
+    assert.match(main, /إيقاف خدمة المطعم/);
+    assert.match(main, /host\.stop\(\)/);
     assert.match(main, /icon: path\.join\(ROOT, 'ops', 'icons', 'icon-512\.png'\)/);
-    assert.match(main, /LOCALAPPDATA/);
+    assert.match(host, /LOCALAPPDATA/);
+    assert.match(host, /server\.lock/);
+    assert.match(host, /runtime\.json/);
+    assert.match(host, /service\?\.close\(\)/);
     const iss = readFileSync(new URL('../tools/windows/Lamsa.iss', import.meta.url), 'utf8');
     assert.match(iss, /SetupIconFile=/);
     assert.match(iss, /CloseApplications=yes/);

@@ -4,7 +4,7 @@
 import { createActions, guardActions } from './actions.js';
 import { createServiceStore, stateFromDocs } from '../connect/service-store.js';
 import { createLocalTransport } from '../connect/local-transport.js';
-import { connectLocalService, applyBranding, can, hasFeature } from '../connect/tenant-context.js';
+import { connectLocalService, verifyServerIdentity, applyBranding, can, hasFeature } from '../connect/tenant-context.js';
 import { createSyncEngine, createMemorySyncStorage } from '../../platform/sync.js';
 import { createIndexedDbSyncStorage } from '../connect/local-transport.js';
 import * as ops from '../domain/operations.js';
@@ -836,6 +836,8 @@ export async function boot() {
         baseUrl: params.get('service') || persistent.get('lamsa-ops-service') || session.getItem('lamsa-ops-service') || '',
         tenantId: params.get('tenant') || persistent.get('lamsa-ops-tenant') || session.getItem('lamsa-ops-tenant') || '',
         deviceKey: params.get('deviceKey') || persistent.get('lamsa-ops-device-key') || session.getItem('lamsa-ops-device-key') || '',
+        caFingerprint: persistent.get('lamsa-ops-ca-fingerprint') || '',
+        caKey: persistent.get('lamsa-ops-ca-key') || '',
         email: persistent.get('lamsa-ops-email') || session.getItem('lamsa-ops-email') || ''
     };
 
@@ -843,14 +845,24 @@ export async function boot() {
     const savedToken = session.getItem('lamsa-ops-token');
     if (prefill.baseUrl && prefill.tenantId && prefill.deviceKey && savedToken) {
         try {
+            const loopback = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|$)/i.test(prefill.baseUrl);
+            if (!loopback) {
+                await verifyServerIdentity({
+                    baseUrl: prefill.baseUrl,
+                    expectedFingerprint: prefill.caFingerprint,
+                    expectedKey: prefill.caKey
+                });
+            }
             const transport = createLocalTransport({
                 baseUrl: prefill.baseUrl, deviceKey: prefill.deviceKey,
                 tenantId: prefill.tenantId, token: savedToken
             });
             const me = await transport.request('GET', '/api/me');
             return await startServiceApp({ transport, tenantId: prefill.tenantId, deviceKey: prefill.deviceKey, me, prefill });
-        } catch {
+        } catch (error) {
             session.removeItem('lamsa-ops-token');
+            renderConnectScreen(prefill, error?.message || String(error));
+            return null;
         }
     }
 
@@ -869,6 +881,7 @@ function renderConnectScreen(prefill = {}, error = null) {
             <div class="brand-logo" style="margin:0 auto 14px;width:64px;height:64px;font-size:1.6rem"><i class="fa-solid fa-utensils"></i></div>
             <h1>الاتصال بخدمة المطعم</h1>
             <p class="notice">تعمل نقطة البيع على بيانات المطعم الحقيقية في خدمة داخل الشبكة (SQLite). لا بيانات تجريبية ولا تخزين في المتصفح.</p>
+            <p class="notice">${prefill.caFingerprint ? 'هذا الجهاز مقرون ويتم التحقق من هوية الخادم قبل إرسال كلمة المرور.' : 'هذا الجهاز غير مقرون بأمان. استخدم QR من Tray ← إقران جهاز جديد قبل إدخال كلمة المرور.'}</p>
             ${offline ? '<div class="banner warn" style="margin-bottom:12px"><i class="fa-solid fa-wifi"></i><div>لا يوجد إنترنت، لكن التطبيق وواجهته محمّلان محلياً. خدمة المطعم قد تبقى متاحة عبر الشبكة المحلية.</div></div>' : ''}
             <label>عنوان الخدمة <input id="svc-url" dir="ltr" placeholder="https://192.168.1.20:8787" value="${esc(defaultService)}" required></label>
             <label>معرّف المطعم <input id="svc-tenant" dir="ltr" placeholder="al-sham" value="${esc(prefill.tenantId || '')}" required></label>
@@ -878,9 +891,22 @@ function renderConnectScreen(prefill = {}, error = null) {
             ${error ? `<div class="banner danger" style="margin-top:12px">${esc(error)}</div>` : ''}
             <button class="btn primary" type="submit" style="width:100%;margin-top:16px">دخول</button>
             <button class="btn ghost" type="button" id="install-app" style="width:100%;margin-top:8px"><i class="fa-solid fa-download"></i> تثبيت التطبيق على هذا الجهاز</button>
-            <p class="notice" style="margin-top:12px">لا تملك جهازاً مُصرّحاً؟ يزوّدك مالك المنصة بمفتاح الجهاز أثناء التركيب.</p>
+            ${prefill.caFingerprint || prefill.caKey ? '<button class="btn ghost" type="button" id="reset-pairing" style="width:100%;margin-top:8px"><i class="fa-solid fa-rotate"></i> مسح الثقة وإعادة الإقران</button>' : ''}
+            <p class="notice" style="margin-top:12px">لا تملك جهازاً مُصرّحاً؟ استخدم QR من Tray ← إقران جهاز جديد. لا تُدخل كلمة المرور قبل نجاح التحقق.</p>
         </form>
     </div>`;
+    document.getElementById('reset-pairing')?.addEventListener('click', () => {
+        // لا نمس بيانات المطعم؛ نمسح اعتماد الجهاز فقط لأن الخادم قد يكون
+        // جدّد CA. يجب مسح QR جديد من الخادم بدلاً من الثقة تلقائياً.
+        for (const key of ['lamsa-ops-service', 'lamsa-ops-tenant', 'lamsa-ops-device-key', 'lamsa-ops-email', 'lamsa-ops-ca-fingerprint', 'lamsa-ops-ca-key']) {
+            try { persistent.set(key, ''); } catch { /* ignore */ }
+        }
+        try {
+            session.removeItem('lamsa-ops-token');
+            session.removeItem('lamsa-ops-email');
+        } catch { /* ignore */ }
+        location.reload();
+    });
     document.getElementById('install-app')?.addEventListener('click', async event => {
         const button = event.currentTarget;
         const prompt = window.__lamsaInstallPrompt;
@@ -905,6 +931,8 @@ function renderConnectScreen(prefill = {}, error = null) {
             baseUrl: document.getElementById('svc-url').value.trim(),
             tenantId: document.getElementById('svc-tenant').value.trim(),
             deviceKey: document.getElementById('svc-key').value.trim(),
+            caFingerprint: prefill.caFingerprint || '',
+            caKey: prefill.caKey || '',
             email: document.getElementById('svc-email').value.trim(),
             password: document.getElementById('svc-password').value
         };
@@ -912,13 +940,20 @@ function renderConnectScreen(prefill = {}, error = null) {
             if (location.protocol === 'https:' && /^http:\/\//i.test(values.baseUrl)) {
                 throw new Error('صفحة HTTPS لا يمكنها الاتصال بخدمة HTTP (Mixed Content). افتح اللوحة من خدمة المطعم نفسها عبر HTTPS.');
             }
-            const connection = await connectLocalService(values);
+            const connection = await connectLocalService({
+                baseUrl: values.baseUrl, tenantId: values.tenantId, deviceKey: values.deviceKey,
+                email: values.email, password: values.password,
+                expectedFingerprint: values.caFingerprint,
+                expectedKey: values.caKey
+            });
             // بيانات الاتصال تُحفظ محلياً (اعتماد جهاز) لتسهيل الفتح بعد إعادة التشغيل؛
             // الرمز نفسه يبقى في sessionStorage فقط ولا يُحفظ على القرص.
             persistent.set('lamsa-ops-service', values.baseUrl);
             persistent.set('lamsa-ops-tenant', values.tenantId);
             persistent.set('lamsa-ops-device-key', values.deviceKey);
             persistent.set('lamsa-ops-email', values.email);
+            if (values.caFingerprint) persistent.set('lamsa-ops-ca-fingerprint', values.caFingerprint);
+            if (values.caKey) persistent.set('lamsa-ops-ca-key', values.caKey);
             session.setItem('lamsa-ops-token', connection.token);
             await startServiceApp({
                 transport: connection.transport,

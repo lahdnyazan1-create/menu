@@ -23,7 +23,7 @@ function installGlobals(window) {
 
 test('نموذج الاتصال: نجاح الدخول يفتح التطبيق ويحفظ بيانات الخدمة', async (t) => {
     const html = readFileSync(path.join(root, 'ops', 'index.html'), 'utf8');
-    const dom = new JSDOM(html, { url: 'https://192.168.14.157:8787/ops/', pretendToBeVisual: true });
+    const dom = new JSDOM(html, { url: 'https://127.0.0.1:8787/ops/', pretendToBeVisual: true });
     const { window } = dom;
     installGlobals(window);
 
@@ -49,7 +49,7 @@ test('نموذج الاتصال: نجاح الدخول يفتح التطبيق �
     const { boot } = await import(path.join(root, 'js/ops/ui/app.js'));
     await boot();
     const document = window.document;
-    document.getElementById('svc-url').value = 'https://192.168.14.157:8787';
+    document.getElementById('svc-url').value = 'https://127.0.0.1:8787';
     document.getElementById('svc-tenant').value = 'bl-lbn';
     document.getElementById('svc-key').value = 'RCSZZhjID4qyI6Jx62-3XwNLmK6_TXhYb9YnSIcqAtA';
     document.getElementById('svc-email').value = 'blbn@gmail.com';
@@ -59,6 +59,6 @@ test('نموذج الاتصال: نجاح الدخول يفتح التطبيق �
 
     assert.ok(window.__lamsaOps, 'يجب أن يبدأ التطبيق بعد نجاح الاتصال');
     assert.doesNotMatch(document.getElementById('app').textContent, /persistent is not defined/);
-    assert.equal(window.localStorage.getItem('lamsa-ops-service'), 'https://192.168.14.157:8787');
+    assert.equal(window.localStorage.getItem('lamsa-ops-service'), 'https://127.0.0.1:8787');
     assert.equal(window.localStorage.getItem('lamsa-ops-tenant'), 'bl-lbn');
 });

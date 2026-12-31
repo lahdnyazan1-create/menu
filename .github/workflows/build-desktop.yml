@@ -9,6 +9,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'ops/icons/icon.ico'
+      - 'tools/windows/**'
 
 permissions:
   contents: write
@@ -49,6 +50,46 @@ jobs:
           if (Test-Path $log) { Get-Content $log -Tail 40 }
           if ($process.ExitCode -ne 0) { throw "فشل اختبار التطبيق الحزمة (exit $($process.ExitCode))" }
 
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          # نثبّت إصداراً يحتوي Languages\Arabic.isl (أُضيف رسمياً في 6.5+).
+          choco install innosetup --version=6.7.1 --force --no-progress -y
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { throw "ISCC غير موجود بعد تثبيت Inno Setup" }
+          if (!(Test-Path "C:\Program Files (x86)\Inno Setup 6\Languages\Arabic.isl")) {
+            throw "Inno Setup المثبّت لا يحتوي Arabic.isl — ثبّت 6.7.1"
+          }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "inno-build.log"
+          try {
+            powershell -ExecutionPolicy Bypass -File tools/windows/build-installer.ps1 `
+              -SkipPackage -Version 3.0.0 -Iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" 2>&1 |
+              Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { throw "فشل ISCC بالرمز $LASTEXITCODE" }
+            if (!(Test-Path "dist/installer/Lamsa-Setup-3.0.0.exe")) { throw "لم يُنتج مثبّت Windows" }
+          } catch {
+            $detail = if (Test-Path $log) { Get-Content $log -Raw } else { "$_" }
+            $detail = ("$detail" -replace "%", "%25" -replace "`r?`n", "%0A")
+            if ($detail.Length -gt 60000) { $detail = $detail.Substring($detail.Length - 60000) }
+            Write-Host "::error title=Inno compile error::$detail"
+            Write-Host "INSTALLER_FAILED: $_"
+            exit 1
+          }
+
+      - name: Upload installer diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inno-diagnostics
+          path: |
+            dist/installer/**
+            ${{ runner.temp }}/inno-build.log
+          if-no-files-found: warn
+
       - name: Zip portable app
         shell: pwsh
         run: |
@@ -62,7 +103,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Lamsa-Local-win-x64
-          path: dist/Lamsa-Local-win-x64.zip
+          path: |
+            dist/Lamsa-Local-win-x64.zip
+            dist/installer/Lamsa-Setup-3.0.0.exe
           retention-days: 30
 
       - name: Publish release
@@ -75,3 +118,4 @@ jobs:
             gh release create desktop-v1.0.0 --repo "${{ github.repository }}" --title "Lamsa Desktop v1.0.0" --notes "تطبيق سطح مكتب بقاعدة بيانات SQLite محلية — بدون حساب أو اشتراك. حمّل الملف، فك الضغط، وشغّل Lamsa Local.exe."
           }
           gh release upload desktop-v1.0.0 "dist/Lamsa-Local-win-x64.zip" --repo "${{ github.repository }}" --clobber
+          gh release upload desktop-v1.0.0 "dist/installer/Lamsa-Setup-3.0.0.exe" --repo "${{ github.repository }}" --clobber

@@ -141,7 +141,7 @@ const CONTENT_SECURITY_POLICY = [
     "frame-ancestors 'none'"
 ].join('; ');
 
-const STATIC_PREFIXES = ['/ops/', '/js/ops/', '/js/platform/'];
+const STATIC_PREFIXES = ['/ops/', '/js/ops/', '/js/platform/', '/shared/'];
 const STATIC_FILES = new Set(['/js/ui-utils.js']);
 const STATIC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -592,7 +592,9 @@ function invalidJournal(op) {
 /**
  * opts: { tenantId, dataDir, deviceKey?, allowedOrigins?, logger?,
  *         platformPublicKey?, requireConfig?, allowedHosts?, tls?,
- *         serveOps?, staticDir?, allowInsecureNetwork? }
+ *         serveOps?, staticDir?, allowInsecureNetwork?, desktopMode?,
+ *         desktopDeviceKey?, localCaPem?, shutdownToken?, onShutdownRequest?,
+ *         startupConfig? }
  *
  * الأمان الافتراضي:
  *   - لا CORS لأي أصل خارجي (قائمة صريحة فقط).
@@ -617,6 +619,17 @@ export function createLocalService({
     allowInsecureNetwork = false,
     desktopMode = false,
     desktopDeviceKey = null,
+    // شهادة CA العامة لتنزيلها على أجهزة LAN (ليست سراً).
+    localCaPem = null,
+    localCaFingerprint = null,
+    tlsFingerprint = null,
+    identitySigner = null,
+    caPublicKeyDer = null,
+    // إيقاف صريح للخدمة من الواجهة المحلية فقط، برمز عشوائي في runtime.json.
+    shutdownToken = null,
+    onShutdownRequest = null,
+    // إعداد ترخيص محفوظ يُطبّق عند الإقلاع قبل فتح الجلسة (للعمل بلا واجهة).
+    startupConfig = null,
     allowUnsignedConfig = false,
     // اختبارات التخزين فقط: تسمح بكتابة المبيعات عبر /api/commit.
     // الخدمة الحقيقية ترفضها وتُلزم الجميع بـ /api/v1/sales.
@@ -647,12 +660,41 @@ export function createLocalService({
     const allowedHostsList = parseHosts(allowedHosts);
     const rootDir = path.resolve(staticDir);
     let db = openTenantDatabase({ dataDir, tenantId, deviceKey });
+    if (startupConfig) {
+        try {
+            if (!startupConfig || startupConfig.tenantId !== tenantId) throw new Error('إعداد لمطعم آخر');
+            if (platformPublicKey) {
+                if (!startupConfig.signature) throw new Error('الإعداد المحفوظ غير موقّع');
+                const verdict = verifyTenantConfigWithKeys(startupConfig, Array.isArray(platformPublicKey) ? platformPublicKey : [platformPublicKey]);
+                if (!verdict.ok) throw new Error(`توقيع الإعداد المحفوظ غير صالح: ${verdict.reason}`);
+            } else if (!unsignedConfigAllowed) {
+                throw new Error('مفتاح المنصة العام غير مضبوط');
+            }
+            const current = db.getConfig();
+            if (!current?.issuedAt || !startupConfig.issuedAt || new Date(startupConfig.issuedAt) >= new Date(current.issuedAt)) {
+                db.setConfig(startupConfig);
+            }
+        } catch (error) {
+            logger.warn?.(`[license] لم يُطبّق إعداد الإقلاع: ${error?.message || String(error)}`);
+        }
+    }
     if (db.deviceKeyPlain) {
         logger.warn('[lamsa] مفتاح جهاز جديد (يُعرض مرة واحدة فقط):');
         logger.warn(`         ${db.deviceKeyPlain}`);
     }
     let outbox = createOutbox({ db, logger });
-    const cloudBackupEnabled = () => process.env.LAMSA_CLOUD_BACKUP === '1';
+    // رموز إقران أجهزة الشبكة: في الذاكرة فقط، لمرة واحدة، وتنتهي تلقائياً.
+    const pairingCodes = new Map();
+    const PAIRING_TTL_MS = 10 * 60 * 1000;
+    const prunePairingCodes = () => {
+        const now = Date.now();
+        for (const [code, entry] of pairingCodes) {
+            if (!entry || entry.expiresAt <= now || entry.usedAt) pairingCodes.delete(code);
+        }
+    };
+    // قرار منتج صارم: لا نسخ احتياطي سحابي لبيانات المطعم إطلاقاً،
+    // ولا حتى خلف متغير بيئة. النسخ المحلي فقط.
+    const cloudBackupEnabled = () => false;
 
     function outboxHandlers() {
         return {
@@ -1181,6 +1223,7 @@ export function createLocalService({
         const insideAllowed = relative === 'ops' || relative.startsWith(`ops${path.sep}`)
             || relative === path.join('js', 'ops') || relative.startsWith(`js${path.sep}ops${path.sep}`)
             || relative === path.join('js', 'platform') || relative.startsWith(`js${path.sep}platform${path.sep}`)
+            || relative === 'shared' || relative.startsWith(`shared${path.sep}`)
             || relative === path.join('js', 'ui-utils.js');
         if (relative.startsWith('..') || path.isAbsolute(relative) || !insideAllowed) {
             json(res, 403, { ok: false, error: 'FORBIDDEN' });
@@ -1534,7 +1577,8 @@ export function createLocalService({
             }
 
             const url = new URL(req.url, 'http://local');
-            const isApi = url.pathname.startsWith('/api/') || url.pathname === '/health';
+            const isApi = url.pathname.startsWith('/api/') || url.pathname === '/health'
+                || (localCaPem && url.pathname === '/lamsa-ca.pem');
             if (!isApi) { serveStatic(req, res, url); return; }
 
             const origin = req.headers.origin || '';
@@ -1567,6 +1611,68 @@ export function createLocalService({
             }
 
             route = `${req.method} ${url.pathname}`;
+            if (route === 'GET /lamsa-ca.pem' && localCaPem) {
+                res.writeHead(200, {
+                    ...SECURITY_HEADERS,
+                    'content-type': 'application/x-pem-file; charset=utf-8',
+                    'content-disposition': 'inline; filename="lamsa-ca.pem"',
+                    'cache-control': 'no-store'
+                });
+                res.end(localCaPem);
+                return;
+            }
+            if (desktopEdition && route === 'GET /api/local/identity') {
+                json(res, 200, {
+                    ok: true,
+                    edition: 'desktop',
+                    tenantId: tenantSlug,
+                    caFingerprint: localCaFingerprint,
+                    caKeyFingerprint: caKeyFingerprint(),
+                    tlsFingerprint,
+                    caUrl: localCaPem ? '/lamsa-ca.pem' : null,
+                    issuedAt: new Date().toISOString()
+                });
+                return;
+            }
+            // إثبات ملكية CA: يوقّع تحدياً بمفتاح CA الخاص (لا يخرج المفتاح).
+            // يمنع خادماً مزيّفاً ينسخ شهادة CA العامة فقط.
+            if (desktopEdition && route === 'POST /api/local/identity') {
+                const challengeLimit = db.hitRateLimit({
+                    scope: 'identity-challenge', identifier: clientIp(req) || 'unknown',
+                    windowMs: 60000, max: 60, maxKeys: 2000
+                });
+                if (!challengeLimit.allowed) {
+                    json(res, 429, { ok: false, error: 'TOO_MANY_ATTEMPTS' });
+                    return;
+                }
+                const body = await readBody(req);
+                const challenge = String(body.challenge || '');
+                if (!/^[A-Za-z0-9._~-]{16,256}$/.test(challenge)) {
+                    json(res, 400, { ok: false, error: 'INVALID_CHALLENGE' });
+                    return;
+                }
+                if (typeof identitySigner !== 'function') {
+                    json(res, 503, { ok: false, error: 'IDENTITY_SIGNER_MISSING' });
+                    return;
+                }
+                let signature = null;
+                try { signature = identitySigner(challenge); } catch { /* below */ }
+                if (!signature) {
+                    json(res, 503, { ok: false, error: 'IDENTITY_SIGNER_FAILED' });
+                    return;
+                }
+                json(res, 200, {
+                    ok: true, tenantId: tenantSlug,
+                    caFingerprint: localCaFingerprint,
+                    caKeyFingerprint: caKeyFingerprint(),
+                    tlsFingerprint,
+                    challenge,
+                    algorithm: 'RSASSA-PKCS1-v1_5-SHA256',
+                    signature,
+                    caPublicKey: typeof caPublicKeyDer === 'string' ? caPublicKeyDer : null
+                });
+                return;
+            }
             if (route === 'GET /health') {
                 const state = entitlements();
                 json(res, 200, {
@@ -1580,6 +1686,28 @@ export function createLocalService({
                     cursor: db.stats().cursor,
                     time: new Date().toISOString()
                 });
+                return;
+            }
+
+            // إيقاف صريح للخدمة: loopback + رمز runtime فقط. هذا هو المسار
+            // الذي يستخدمه Tray لإغلاق SQLite بأمان بدل قتل العملية.
+            if (desktopEdition && route === 'POST /api/local/shutdown') {
+                if (!isLoopbackRequest(req)) {
+                    json(res, 403, { ok: false, error: 'LOOPBACK_ONLY', message: 'إيقاف الخدمة متاح على هذا الجهاز فقط' });
+                    return;
+                }
+                if (!shutdownToken || String(req.headers['x-lamsa-shutdown'] || '') !== shutdownToken) {
+                    json(res, 403, { ok: false, error: 'SHUTDOWN_FORBIDDEN', message: 'رمز إيقاف الخدمة غير صالح' });
+                    return;
+                }
+                if (typeof onShutdownRequest !== 'function') {
+                    json(res, 503, { ok: false, error: 'SHUTDOWN_UNAVAILABLE', message: 'لا يوجد معالج إيقاف' });
+                    return;
+                }
+                json(res, 202, { ok: true, stopping: true });
+                res.once('finish', () => setImmediate(() => {
+                    Promise.resolve().then(onShutdownRequest).catch(error => logger.error?.('[lifecycle] shutdown', error?.message));
+                }));
                 return;
             }
 
@@ -1625,6 +1753,123 @@ export function createLocalService({
                 });
                 db.audit({ actor: owner.email, action: 'login', detail: 'جلسة سطح مكتب تلقائية' });
                 json(res, 200, { ok: true, token, expiresAt, user: owner, tenantId: tenantSlug, deviceKey: key, edition: 'desktop' });
+                return;
+            }
+
+            // إقران جهاز شبكة: توليد الرمز من loopback فقط (Tray/الإعدادات).
+            // لا يُنشئ جهازاً بعد؛ الجهاز يُنشأ عند المطالبة بالرمز من LAN.
+            if (desktopEdition && route === 'POST /api/local/pair') {
+                if (!isLoopbackRequest(req)) {
+                    json(res, 403, { ok: false, error: 'LOOPBACK_ONLY', message: 'توليد رمز الإقران متاح على جهاز الخادم فقط' });
+                    return;
+                }
+                if (!shutdownToken || String(req.headers['x-lamsa-admin'] || '') !== shutdownToken) {
+                    json(res, 403, { ok: false, error: 'PAIR_FORBIDDEN', message: 'رمز إدارة الخدمة غير صالح' });
+                    return;
+                }
+                if (!db.getConfig()) {
+                    json(res, 503, { ok: false, error: 'LICENSE_REQUIRED', message: 'أكمل تفعيل الترخيص قبل إقران أجهزة' });
+                    return;
+                }
+                if (!localCaFingerprint) {
+                    json(res, 503, { ok: false, error: 'CA_FINGERPRINT_MISSING', message: 'بصمة شهادة الخادم غير متاحة' });
+                    return;
+                }
+                if (typeof identitySigner !== 'function' || !caPublicKeyDer) {
+                    json(res, 503, { ok: false, error: 'CA_IDENTITY_UNAVAILABLE', message: 'لا يمكن إثبات هوية الخادم — مفتاح CA غير متاح' });
+                    return;
+                }
+                prunePairingCodes();
+                let code = '';
+                for (let attempt = 0; attempt < 20; attempt += 1) {
+                    const candidate = String(crypto.randomInt(0, 100000000)).padStart(8, '0');
+                    if (!pairingCodes.has(candidate)) { code = candidate; break; }
+                }
+                if (!code) {
+                    json(res, 503, { ok: false, error: 'PAIR_BUSY', message: 'تعذّر توليد رمز إقران الآن' });
+                    return;
+                }
+                const expiresAt = Date.now() + PAIRING_TTL_MS;
+                pairingCodes.set(code, { code, expiresAt, createdAt: Date.now(), usedAt: null, by: clientIp(req) });
+                const scheme = tls || req.socket?.encrypted ? 'https' : 'http';
+                const service = `${scheme}://${req.headers.host}`;
+                json(res, 200, {
+                    ok: true, code, expiresIn: Math.floor(PAIRING_TTL_MS / 1000),
+                    expiresAt: new Date(expiresAt).toISOString(),
+                    tenantId: tenantSlug, service,
+                    caFingerprint: localCaFingerprint,
+                    caKeyFingerprint: caKeyFingerprint()
+                });
+                return;
+            }
+
+            // مطالبة جهاز جديد برمز إقران: من LAN، بدون كلمة مرور، لكن رمز
+            // لمرة واحدة + حد محاولات + حد أجهزة الخطة + ترخيص فعّال.
+            if (desktopEdition && route === 'POST /api/local/pair/claim') {
+                if (!db.getConfig()) {
+                    json(res, 503, { ok: false, error: 'LICENSE_REQUIRED', message: 'الخدمة غير مفعّلة بعد' });
+                    return;
+                }
+                const attempt = db.hitRateLimit({
+                    scope: 'pair-claim', identifier: clientIp(req) || 'unknown',
+                    windowMs: 10 * 60 * 1000, max: 12, maxKeys: 2000
+                });
+                if (!attempt.allowed) {
+                    json(res, 429, { ok: false, error: 'TOO_MANY_ATTEMPTS', message: 'محاولات إقران كثيرة — أعد المحاولة لاحقاً' });
+                    return;
+                }
+                const body = await readBody(req);
+                const suppliedFingerprint = String(body.caFingerprint || '').replace(/:/g, '').toLowerCase();
+                if (!localCaFingerprint || suppliedFingerprint !== localCaFingerprint.replace(/:/g, '').toLowerCase()) {
+                    json(res, 409, {
+                        ok: false, error: 'CA_FINGERPRINT_MISMATCH',
+                        message: 'بصمة شهادة الخادم لا تطابق البصمة الموثوقة في رمز الإقران — لا تتصل بهذا الخادم'
+                    });
+                    return;
+                }
+                const suppliedKeyFingerprint = String(body.caKeyFingerprint || '').replace(/:/g, '').toLowerCase();
+                if (!suppliedKeyFingerprint || suppliedKeyFingerprint !== caKeyFingerprint()) {
+                    json(res, 409, {
+                        ok: false, error: 'CA_KEY_FINGERPRINT_MISMATCH',
+                        message: 'مفتاح هوية الخادم لا يطابق المفتاح الموثوق في رمز الإقران'
+                    });
+                    return;
+                }
+                const code = String(body.code || '').replace(/\D/g, '');
+                prunePairingCodes();
+                const entry = pairingCodes.get(code);
+                if (!entry) {
+                    json(res, 404, { ok: false, error: 'PAIR_CODE_INVALID', message: 'رمز الإقران غير صالح أو منتهٍ' });
+                    return;
+                }
+                const deviceLimit = limitFor('devices');
+                const activeDevices = db.countDevices({ status: 'active' });
+                if (deviceLimit !== null && activeDevices >= deviceLimit) {
+                    json(res, 409, {
+                        ok: false, error: 'LIMIT_EXCEEDED', resource: 'devices',
+                        limit: deviceLimit, current: activeDevices,
+                        message: 'تجاوزت خطة الاشتراك حد الأجهزة — أوقف جهازاً آخر أولاً'
+                    });
+                    return;
+                }
+                const name = String(body.name || 'جهاز شبكة').trim().slice(0, 60) || 'جهاز شبكة';
+                const created = db.createDevice({
+                    name,
+                    platform: String(body.platform || 'lan-browser').slice(0, 40),
+                    actor: `pairing:${clientIp(req)}`
+                });
+                entry.usedAt = Date.now();
+                pairingCodes.delete(code);
+                const scheme = tls || req.socket?.encrypted ? 'https' : 'http';
+                const service = `${scheme}://${req.headers.host}`;
+                db.audit({ actor: 'pairing', action: 'device.pair', detail: created.device.id, meta: { name } });
+                json(res, 200, {
+                    ok: true, deviceKey: created.key, deviceId: created.device.id,
+                    tenantId: tenantSlug, service,
+                    caUrl: `${service}/lamsa-ca.pem`,
+                    caFingerprint: localCaFingerprint,
+                    caKeyFingerprint: caKeyFingerprint()
+                });
                 return;
             }
 
@@ -6163,6 +6408,31 @@ export function createLocalService({
         });
     }
 
+    function reloadTls(nextTls) {
+        if (!tls || !nextTls?.cert || !nextTls?.key) throw new Error('لا يمكن تجديد TLS بدون شهادة ومفتاح');
+        server.setSecureContext({ cert: nextTls.cert, key: nextTls.key });
+        return true;
+    }
+
+    /**
+     * تحديث هوية CA حياً بعد تدوير الشهادة. لا تُستدعى إلا من المضيف
+     * المحلي بعد توليد CA جديد؛ الأجهزة القديمة يجب أن تعيد الإقران.
+     */
+    function caKeyFingerprint() {
+        return typeof caPublicKeyDer === 'string' && caPublicKeyDer
+            ? crypto.createHash('sha256').update(Buffer.from(caPublicKeyDer, 'base64')).digest('hex')
+            : null;
+    }
+
+    function updateIdentity(next = {}) {
+        if (Object.prototype.hasOwnProperty.call(next, 'localCaPem')) localCaPem = next.localCaPem;
+        if (Object.prototype.hasOwnProperty.call(next, 'localCaFingerprint')) localCaFingerprint = next.localCaFingerprint;
+        if (Object.prototype.hasOwnProperty.call(next, 'tlsFingerprint')) tlsFingerprint = next.tlsFingerprint;
+        if (Object.prototype.hasOwnProperty.call(next, 'caPublicKeyDer')) caPublicKeyDer = next.caPublicKeyDer;
+        if (Object.prototype.hasOwnProperty.call(next, 'identitySigner')) identitySigner = next.identitySigner;
+        return { caFingerprint: localCaFingerprint, caKeyFingerprint: caKeyFingerprint(), tlsFingerprint };
+    }
+
     function close() {
         return new Promise(resolve => {
             try { deliveryWorker?.stop(); } catch { /* ignore */ }
@@ -6173,7 +6443,7 @@ export function createLocalService({
     }
 
     return {
-        server, listen, close, db: () => db, dataDir, tenantId,
+        server, listen, close, reloadTls, updateIdentity, db: () => db, dataDir, tenantId,
         deliveryWorker: getDeliveryWorker,
         outbox: () => outbox,
         licenseAgent: getLicenseAgent,

@@ -60,7 +60,7 @@ function newestConfig() {
     return found[0]?.full || null;
 }
 
-function request(url, { method = 'GET', headers = {}, body = null } = {}) {
+function request(url, { method = 'GET', headers = {}, body = null, ca = null } = {}) {
     return new Promise((resolve, reject) => {
         const parsed = new URL(url);
         const transport = parsed.protocol === 'https:' ? https : http;
@@ -70,7 +70,7 @@ function request(url, { method = 'GET', headers = {}, body = null } = {}) {
             path: parsed.pathname + parsed.search,
             method,
             headers,
-            rejectUnauthorized: false,
+            ...(ca ? { ca, rejectUnauthorized: true } : { rejectUnauthorized: false }),
             timeout: 8000
         }, res => {
             const chunks = [];
@@ -89,6 +89,9 @@ const baseUrl = getArg('url', info.baseUrl || '');
 const tenantId = getArg('tenant', info.tenantId || 'bl-lbn');
 const deviceKey = getArg('device-key', info.deviceKey || '');
 const configPath = newestConfig();
+const caFile = path.resolve(getArg('ca', path.join(dataDir, 'tls', 'ca-cert.pem')));
+const ca = fs.existsSync(caFile) ? fs.readFileSync(caFile) : null;
+if (!ca) console.warn('⚠ لا يوجد CA محلي للتحقق من TLS — يُقبل الاتصال دون تحقق. مرّر --ca لشهادة الخادم.');
 
 if (!baseUrl) {
     console.error('✖ لم أجد عنوان الخدمة. شغّل أولاً setup-windows.mjs أو مرّر --url https://IP:8787');
@@ -123,7 +126,8 @@ try {
     const response = await request(`${baseUrl}/api/platform/config`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-lamsa-client': 'ops', 'x-device-key': deviceKey },
-        body: JSON.stringify({ config })
+        body: JSON.stringify({ config }),
+        ca
     });
     let payload = null;
     try { payload = JSON.parse(response.text); } catch { /* ignore */ }

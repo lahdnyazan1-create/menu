@@ -1,184 +1,145 @@
 # مصفوفة اكتمال الميزات (Feature Completion Matrix)
 
 > **التاريخ:** 2026-12-21 · **الفرع:** `arena/99270195-menu`
-> **تعريف «مكتمل»:** موجود + موصول + له اختبار + لا يعتمد على TODO.
-> ✅ COMPLETED · 🟡 PARTIAL · ❌ NOT IMPLEMENTED · ⛔ EXTERNAL BLOCK
+> **آخر commits:** `d452416` (بصمة/توقيع الهوية) · `f3bc4cb` (تثبيت مفتاح الهوية) · `5de751d` (ترميز سكربت المثبّت)
+> **CI:** Build desktop #32 نجح (run `52992710218`) وبني `Lamsa-Setup-3.0.0.exe` (117MB) ورفعه كأثر/release.
+> **تعريف الحالات:**
+> - **Implemented** = الكود موجود وموصول، و`node --check`/الاختبارات ذات الصلة تمر.
+> - **Verified** = نُفّذ فعلياً في بيئة الاختبار (Node/HTTP/متصفح محاكى) مع دليل.
+> - **Prepared** = الملف/السكربت جاهز لكن لم يُبنَ أو يُثبَّت في بيئته الحقيقية.
+> - **Blocked** = يحتاج جهازاً/Windows/شبكة/نشراً أو موافقة، ولا يُعدّ مكتملاً.
+>
+> لا تعني ✅ في هذا الملف أن الميزة «مجرّبة إنتاجياً». كل صف يذكر الدليل والحد.
 
-## 1. المراحل
+## 1. الأنظمة الثلاثة (المعمارية الملزمة)
+
+| النظام | الحالة | ما هو موجود فعلاً | ما ينقص / الحد |
+|---|---|---|---|
+| **A. Lamsa Desktop** | 🟡 Implemented / Prepared | Electron shell + `desktop/server-host.mjs` كخدمة مستقلة، SQLite محلية، Tray، إقران QR، TLS/CA، ترخيص موقّع، نسخ محلي، إيقاف لطيف | لم يُشغّل Electron GUI (تعذّر تنزيل binary)، لم يُبنَ مثبّت Windows، لا Windows Service، لا اختبار طابعة/جهاز حقيقي |
+| **B. Lamsa Control Plane** | 🟡 Implemented / Blocked | `js/platform/*`, `functions/platform/*`, `platform/index.html`, Firebase rules، خطط/تراخيص/أجهزة/فواتير/تدقيق | لم يُنشر Firebase/Functions؛ لا بوابة دفع؛ لا staging؛ بعض شاشات الأجهزة السحابية ناقصة |
+| **C. Lamsa E-Menu** | 🟡 Implemented / Blocked | `menu-admin/`, `js/menu-admin/app.js`, `r/`, النشر/الـQR/SEO/الهوية/الساعات/اللغات | يعتمد Firebase Auth/Firestore/Storage؛ لم يُنشر؛ لا اختبار نشر حقيقي |
+| **الفصل بين A وC** | ✅ Verified (rules/tests) | المنيو المنشور فقط يصل للسحابة؛ لا مبيعات/مخزون/قيود/أجهزة تشغيلية | ربط النشر من Desktop يحتاج `LAMSA_PUBLISH_URL/SECRET` ولم يُجرّب |
+
+## 2. مراحل البناء
 
 | المرحلة | الحالة | الدليل | المتبقي |
 |---|---|---|---|
-| R0 — فحص وخط أساس | ✅ | `TEST_REPORT`، `git status` | — |
-| R1 — هوية التثبيت | ✅ | `tenant-identity` (6)، SQLite `meta.tenant_id` | — |
-| R2 — ترخيص إلزامي | ✅ | `desktop-license` (5)، `licensing-*` | — |
-| R3 — إغلاق الكتابة السحابية | ✅ | `rules-security` (11)، حذف `ops-sync` | — |
-| R4 — توقيع/ترقيم الطلبات | ✅ | `order-delivery` (7)، `order-inbox-v1` (5) | — |
-| R5 — idempotency ووكيل الترخيص | ✅ | `outbox-v1` (3)، `license-worker` (3) | — |
-| R6 — حذف مسار الكتالوج القديم | ✅ | `rules-security` R6؛ `loadMenuFromDb` محذوف | — |
-| R7 — واجهة الأجهزة | ✅ | `devices-ui`، `service-devices` (6) | UI منصة سحابية |
+| R0 — فحص وخط أساس | ✅ Verified | `TEST_REPORT`, `git status`, فحوص الجولة | — |
+| R1 — هوية التثبيت | ✅ Verified | `tenant-identity` (6)، SQLite `meta.tenant_id` | — |
+| R2 — ترخيص إلزامي | ✅ Verified (Node) | `desktop-license` (5)، `licensing-*` | تحقق على تثبيت Windows |
+| R3 — إغلاق الكتابة السحابية | ✅ Verified | `rules-security` (11)، `cloud-boundary` | — |
+| R4 — توقيع/ترقيم الطلبات | ✅ Verified | `order-delivery` (7)، `order-inbox-v1` | — |
+| R5 — idempotency ووكيل الترخيص | ✅ Verified | `outbox-v1`، `license-worker` | — |
+| R6 — حذف مسار الكتالوج القديم | ✅ Verified | `rules-security` R6 | — |
+| R7 — واجهة الأجهزة | ✅ Verified (Node/UI) | `devices-ui`, `service-devices` | لا واجهة منصة سحابية كاملة للأجهزة |
 | R8 — تكلفة صفرية | ✅ | `ZERO_COST_ARCHITECTURE` | — |
-| R9 — مثبّت ويندوز | 🟡 | `windows-packaging` (5)، CI packaged smoke | تثبيت Inno/UAC على Windows |
-| R10 — بوابات وتوثيق | ✅ | `npm test` 388/0، `check` 14/14، `smoke` 18/18 | staging |
-| R11 — طبقة SaaS والمطاعم | ✅ | `platform-saas` (8)، `platform-console-saas` (1)، `SAAS_PLATFORM` | مزامنة الفروع المحلية، بوابة دفع |
-| R12 — لوحة المنصة 13 مساراً | ✅ | `platform-console` (2)، CI emulator | staging/نشر |
+| R9 — مثبّت ويندوز | 🟡 Build Verified (CI) | `windows-packaging` (6)، CI run `52992710218` بنى `Lamsa-Setup-3.0.0.exe` | لا UAC/Defender/تثبيت/تشغيل فعلي على Windows |
+| R10 — بوابات وتوثيق | ✅ Verified | `npm test` 536/527/0/9، `check` 15/15، `smoke` 29/29 | staging |
+| R11 — SaaS والمطاعم | 🟡 Implemented / Blocked | `platform-saas`, `platform-console-saas` | لا نشر؛ لا مزامنة فروع ثنائية |
+| R12 — لوحة المنصة | 🟡 Implemented / Blocked | `platform-console`؛ Firebase emulator tests | لا staging/نشر |
 
-## 2. البيانات والتشغيل
+## 3. Desktop والتشغيل المحلي
 
-| الميزة | الحالة | الملف/الاختبار |
+| الميزة | الحالة | الدليل | الحد |
+|---|---|---|---|
+| نافذة Electron أصلية | 🟡 Prepared | `desktop/main.js` | لم تُشغّل في البيئة |
+| خدمة خلفية مستقلة عن النافذة | ✅ Verified (Node) | `desktop-background-server` (3) | ليست Windows Service |
+| بدء مع Windows | 🟡 Prepared | Startup shortcut `--watchdog` في `Lamsa.iss` | يبدأ عند تسجيل الدخول لا قبلها؛ لم يُختبر |
+| البقاء بعد إغلاق النافذة | ✅ Implemented | Tray + `window-all-closed` يبقي الخدمة | يحتاج اختبار Windows GUI |
+| إيقاف صريح «إيقاف خدمة المطعم» | ✅ Verified (Node) | `/api/local/shutdown` + `local-shutdown` | — |
+| نسخة واحدة لكل قاعدة بيانات | ✅ Verified | `server.lock`, `acquireServerLock` | — |
+| إعادة تشغيل/تعافٍ | 🟡 Implemented | مشرف `--watchdog` يعيد تشغيل العملية + watchdog الواجهة + `powerMonitor.resume` | لم يُختبر على Windows فعلياً؛ `--server` وحده بلا مشرف |
+| النوم/الاستئناف | 🟡 Implemented | `powerMonitor` يفحص ويعيد التشغيل | لم يُختبر على Windows فعلياً |
+| SQLite محلية | ✅ Verified | `platform-service/db.mjs`, `desktop-server-host` | — |
+| نسخة/استعادة محلية | ✅ Verified | `backup-v1`, `backup-cloud` (410 للسحابة) | تمرين إنتاجي |
+| ترقية تحفظ البيانات | 🟡 Prepared | Inno `[Files]` لا يمس `%LOCALAPPDATA%` | لم تُبنَ/تُجرّب ترقية فعلية |
+| أيقونة/اختصار/Start Menu | 🟡 Build Verified (CI) | `[Icons]`, `icon.ico`؛ المثبّت 117MB في Release | لم يُثبَّت على جهاز |
+| ثقة TLS/CA | ✅ Verified (Node) | `desktop-background-server`؛ `certificateFingerprint`؛ `identity` | تثبيت CA على أجهزة حقيقية غير مختبَر |
+| تجديد شهادة بعد تغيّر IP | ✅ Verified (Node) | `ensureTlsMaterial`, `reloadTls`, مراقب 30ث | لا اختبار شبكة حقيقية |
+| تدوير CA قرب الانتهاء | ✅ Verified (Node) | `caRotated` + `updateIdentity` + اختبار الإقران | إعادة إقران ميدانية |
+| إقران جهاز + بصمة + توقيع تحدٍّ | ✅ Verified | `local-pairing`, `server-identity`, `desktop-background-server` | متصفح/جهاز حقيقي |
+| حماية من خادم مزيّف | ✅ Verified | مقارنة SHA-256 للشهادة + تثبيت مفتاح الهوية (`kp`) + توقيع RSA-SHA256 + منع submit | شبكة معادية حقيقية |
+| ترخيص Ed25519 محلي | ✅ Verified | `config-signing`, `desktop-license` | مفتاح إنتاجي/نشر |
+| ترخيص منتهٍ لا يحذف البيانات | ✅ Verified | `licensing-heartbeat`, `local-service` | — |
+| حدود الخطة (أجهزة/مستخدمون/فروع…) | ✅ Verified | `service-limits`, `devices-ui` | — |
+| طابعات/أجهزة طرفية | 🟡 Implemented | `desktop-print`, `print-integrity` (محاكي) | لا طابعة/درج نقد فعلي |
+
+## 4. الأمان والحدود
+
+| الميزة | الحالة | الدليل |
 |---|---|---|
-| SQLite مصدر وحيد | ✅ | `platform-service/db.mjs` |
-| بيع خادمي v1 | ✅ | `local-sales-v1` |
-| مخزون/شراء/وصفات | ✅ | `inventory|purchasing|recipes-v1` |
-| محاسبة/ضريبة | ✅ | `accounting|vat-v1` |
-| تحصيل آجل العملاء | 🟡 | `collectReceivable` + `/api/v1/sales/{id}/collect` + `customerStatement` + `BATCH_01_CREDIT_PAYABLES` | حد ائتمان/شروط/استحقاق/توزيع دفعة/دفعات مقدمة منفّذة آلياً؛ لم تُختبر سلوكياً يدوياً، وتوزيع الدفعة قيود متعددة لا قيد واحد |
-| مستحقات الموردين وأعمارها | 🟡 | `supplierDueRows` + `supplierBalance` + `recordSupplierPrepayment` | أعمار FIFO ودفعات مقدمة ومقارنة أسعار؛ لا ربط خصم الدفعة باستلام محدد، ولم يُختبر يدوياً |
-| كتالوج v1 + idempotency | ✅ | `catalog-v1` |
-| `/api/commit` إنتاجاً 410 | ✅ | `catalog-v1` |
-| منع الكتابة السحابية | ✅ | `rules-security` |
-| فروع/إعدادات/مستخدمون | ✅ | `local-service`, `auth-*` |
-| استيراد/تصدير JSON | ✅ | `import-export` + نسخة أمان إلزامية |
+| Deny-by-default + RBAC | ✅ Verified | `service-security`, `branch-acl-sse`, `roles` |
+| نطاق الفروع من الخادم لا العميل | ✅ Verified | `branch-acl-sse`, `state-scope` |
+| جلسات/تدوير مفاتيح/إلغاء أجهزة | ✅ Verified | `service-devices`, `devices-ui` |
+| CSRF/Host/CORS/الحدود | ✅ Verified | `service-security`, `auth-rate-limit` |
+| لا بيانات تشغيلية إلى Firebase | ✅ Verified | `rules-security`, `cloud-boundary`, قواعد `allow read: false` |
+| لا نسخ سحابي إطلاقاً | ✅ Verified | `cloudBackupEnabled = () => false`; `backup-cloud` 410 |
+| المفتاح الخاص للترخيص خارج التطبيق | ✅ Verified | `config-signing`; `platform-public.pem` فقط |
+| بصمة/توقيع الهوية على LAN | ✅ Verified | `server-identity` (6), `local-pairing` (2) |
+| Rate limit لطلبات توقيع الهوية | ✅ Implemented | 60/دقيقة/IP؛ لا اختبار حِمل |
 
-## 3. النشر والمنيو
-
-| الميزة | الحالة | الاختبار |
-|---|---|---|
-| Snapshot منقّى | ✅ | `publishing-v1` |
-| SHA-256 + HMAC | ✅ | `publishing-v1` |
-| لا نشر مكرر | ✅ | `publishing-v1` |
-| history + rollback | ✅ | `publishing-v1` |
-| منيو عام من المنشور فقط | ✅ | `public-order`, `rules-security` |
-| حذف fallback القديم | ✅ | `loadMenuFromDb` غير موجود |
-| manager/admin read-only | ✅ | `rules-security` |
-| PWA عام | ✅ | `browser-smoke` |
-
-## 4. الطلبات
-
-| الميزة | الحالة | الاختبار |
-|---|---|---|
-| استقبال سحابي | ✅ | `public-order` (9) |
-| إعادة تسعير خادمية | ✅ | `public-order` |
-| idempotency طلب | ✅ | `public-order` |
-| `pending_delivery` + `createdAtIso` | ✅ | `public-order` |
-| Inbox محلي | ✅ | `order-inbox-v1` (5) |
-| Worker at-least-once | ✅ | `order-delivery` (7) |
-| توقيع v2 إلزامي | ✅ | `order-delivery` |
-| ACK صارم + تجميد المؤشر | ✅ | `order-delivery` |
-| ترقيم createdAt+id | ✅ | 26 طلباً بنفس الوقت |
-| Backfill للطلبات القديمة | ❌ | يحتاج ترحيلاً بموافقة المالك |
-
-## 5. الترخيص والأجهزة
-
-| الميزة | الحالة | الاختبار |
-|---|---|---|
-| تحقق Ed25519 | ✅ | `config-signing` |
-| Installation ID | ✅ | `tenant-identity`, `m0-foundation` |
-| Heartbeat + clock skew | ✅ | `licensing-heartbeat` |
-| تسجيل/تجديد سحابي | ✅ | `licensing-v1` (3) |
-| تسجيل تلقائي + تجديد يومي | ✅ | `license-worker` (3) |
-| إلغاء يوقف الكتابة | ✅ | `licensing-v1`, `local-service` |
-| القراءة/النسخ تبقى | ✅ | `licensing-heartbeat` |
-| Grace period | ✅ | `licensing-v1` |
-| حد الأجهزة | ✅ | `service-devices` |
-| إدارة أجهزة محلية | ✅ | `devices-ui`, `service-devices` |
-| واجهة منصة سحابية للأجهزة | ❌ | لا UI؛ الدوال موجودة |
-
-## 6. النسخ والتعافي
-
-| الميزة | الحالة | الاختبار |
-|---|---|---|
-| SQLite Backup API | ✅ | `backup-restore` |
-| AES-256-GCM | ✅ | `backup-encryption` |
-| checksum/integrity | ✅ | `backup-restore` |
-| retention/safety | ✅ | `backup-restore` |
-| استعادة محلية | ✅ | `backup-restore` |
-| رفع/تنزيل/استعادة سحابية | ✅ | `backup-cloud` (5) |
-| تمرين إنتاجي | ⛔ | يحتاج staging ومفتاحاً حقيقياً |
-
-## 7. الصادر والعمال
-
-| الميزة | الحالة | الاختبار |
-|---|---|---|
-| جدول متين | ✅ | `outbox-v1` (3) |
-| retry/backoff | ✅ | `outbox-v1` |
-| recover stale | ✅ | `outbox-v1` |
-| `payloadFingerprint` + 409 | ✅ | `outbox-v1` |
-| استئناف بعد restart | ✅ | `outbox-v1` |
-| أنواع: publish/backup.upload/license/order | ✅ | `outbox-v1` |
-
-## 8. Windows/LAN
-
-| الميزة | الحالة | الاختبار/الدليل |
-|---|---|---|
-| Electron Desktop | ✅ | `desktop-main`, `desktop-license` |
-| TLS + CA + firewall | ✅ | `make-cert`, `LOCAL_SERVICE` |
-| تعدد أجهزة | ✅ | `service-devices` |
-| Inno script | ✅ | `windows-packaging` (5) |
-| PowerShell + npm script | ✅ | `package.json` |
-| CI packaged smoke (كتابة SQLite) | ✅ | `build-desktop.yml` |
-| تثبيت Inno/UAC/Defender | ⛔ | لا Windows في البيئة |
-| ترقية فعلية | ⛔ | يحتاج جهازاً حقيقياً |
-
-## 9. التوثيق
-
-| المستند | الحالة |
-|---|---|
-| 12 مستنداً مرجعياً محدّثاً | ✅ |
-| `CURRENT_STATE` مطابق للكود | ✅ |
-| تقرير نهائي عربي | ✅ |
-| لا ادعاء نجاح مثبّت/نشر لم يُنفّذ | ✅ |
-
-## 10. الحكم
-
-- **الوظائف الأساسية:** مكتملة ومختبرة.
-- **الجاهزية الإنتاجية:** **غير مكتملة** بسبب بنود Windows/staging/backfill/
-  rules emulator/موافقة المالك.
-
-## 4. طبقة SaaS (R11–R12)
+## 5. المالية والمخزون والعمليات
 
 | الميزة | الحالة | الدليل | المتبقي |
 |---|---|---|---|
-| مطاعم متعددة | ✅ | `platform-saas`، `platformOverview` | — |
-| فروع إدارية | ✅ | `platform-saas`، `platformListBranches` | مزامنة ثنائية مع المحلي |
-| مستخدمون وأدوار | ✅ | `platform-saas`، دعوة Auth | — |
-| صلاحيات مخصّصة | ✅ | `policy.authorizeTenant` + اختبار | — |
-| اشتراكات | ✅ | `setSubscription`، حالات | تجديد تلقائي |
-| فوترة | ✅ | فواتير وحالات | بوابة دفع |
-| قوالب وهوية | ✅ | `saveTemplate`/`assignTemplate` | تطبيق على الواجهة |
-| استوديو منيو | ✅ | `getMenuExperience`/`saveMenuExperience` | نشر من التطبيق |
-| إضافات | ✅ | `setTenantAddon` + `features` | — |
-| إشعارات | ✅ | مركز + تنبيهات مشتقة | بريد/Push |
-| إصدارات | ✅ | `createRelease` + `pushUpdate` | نشر Firebase |
-| تهيئة أولى | ✅ | 8 خطوات محسوبة | — |
+| بيع خادمي v1 + idempotency | ✅ Verified | `local-sales-v1` | — |
+| مخزون/شراء/وصفات | ✅ Verified | `inventory|purchasing|recipes-v1` | جرد فعلي |
+| محاسبة/ضريبة/قيود | ✅ Verified | `accounting|vat-v1`, `ledger` | اعتماد محاسب |
+| آجل العملاء (حد/شروط/استحقاق) | 🟡 Implemented | `credit-api`, `credit-terms`, `BATCH_01` | تحقق سلوكي يدوي؛ توزيع الدفعات قيود متعددة |
+| مستحقات الموردين وأعمار FIFO | 🟡 Implemented | `purchasing-v1` | ربط الخصم باستلام محدد |
+| سلف موظفين | ✅ Verified | `advances-fees`, `advances-api` | محرك رواتب R-14 |
+| رسوم/تكاليف | ✅ Verified | `fees`, `views` | عكس مخصص R-15 |
+| تقارير/XLSX/مقارنات | ✅ Verified | `reports`, `BATCH_06` | فتح الملف في Excel فعلياً |
+| KDS/صالة/حجوزات | 🟡 Implemented | `kitchen-unified`, `tables-api` | لا realtime/طباعة محطات/شاشة لمس |
+| وردية وإيداع/سحب نقدي | 🟡 Partial | `cash-v1` | R-03 شاشة إيداع/سحب صريحة |
 
-## 11. دفعة سلف الموظفين والرسوم (2026-12-21)
+## 6. المنصة السحابية والمنيو
 
 | الميزة | الحالة | الدليل | المتبقي |
 |---|---|---|---|
-| سلف موظفين بدورة معتمدة | ✅ | `advances-fees` (5)، `advances-api` (2) | تحقق يدوي |
-| صرف كأصل `1120` لا مصروف | ✅ | قيد الصرف في الاختبار | — |
-| تسويات جزئية/متعددة | ✅ | اختبار المحرك والـAPI | — |
-| خصم راتب بلا محرك رواتب | ⚠️ | تسوية `pending` بلا قيد | محرك رواتب R-14 |
-| ملف مالي وكشف وطباعة | ✅ | `views` 32/32 | تحقق يدوي |
-| صلاحيات وتدقيق | ✅ | `roles.js` + `ACTION_PERMISSIONS` + `db.audit` | — |
-| مركز رسوم محصل/تكلفة | ✅ | `fees` + `views` | — |
-| لقطة على الفاتورة | ✅ | `sale.fees`/`journalForSale` | — |
-| منع الازدواج مع الخدمة/التوصيل | ✅ | فلترة builtin + تعريف فريد | — |
-| تقرير رسوم حسب الفرع/القناة | ✅ | `feeReport` + `#/fees` | — |
-| عكس مخصص لإيراد الرسوم | ⚠️ | صافي التقرير يعكس المسترد | R-15 |
+| مطاعم/خطط/اشتراكات | ✅ Implemented | `platform-saas`, `platform-core` | لا نشر |
+| تراخيص موقّعة/تجديد/سماح | ✅ Implemented | `licensing-v1`, `license-worker` | لا نشر Functions |
+| أجهزة (تسجيل/إلغاء/إعادة/تدوير) | ✅ Implemented | `service-devices`, `devices-ui` | UI سحابي ناقص |
+| فواتير/مدفوعات | 🟡 Implemented | `platform-saas` | لا بوابة دفع |
+| تدقيق المنصة | ✅ Implemented | `platform-console` | لا تصدير |
+| منيو مستقل (أقسام/أصناف/صور/أسعار/خيارات/أحجام) | 🟡 Implemented | `menu-admin.test` | لا نشر/اختبار Storage حقيقي |
+| ساعات/لغات/هوية/قوالب/QR/SEO | 🟡 Implemented | `js/menu-admin/app.js` | لا اختبار متصفح فعلي على دومين |
+| تحليلات منيو | 🟡 Partial | لوحة المنصة/الطلبات | لا تحليلات زيارات كاملة |
+| نشر من Desktop (بيانات منشورة فقط) | 🟡 Implemented | `publishing-agent`, `MENU_PUBLISHING` | يحتاج إعداد URL/secret |
+| منيو بلا Desktop/ترخيص | ✅ Verified (rules/design) | `rules-security`, `public-profile` | لا نشر سحابي |
 
-## 9. الدفعة 4 — الصالة والحجوزات والمطبخ
+## 7. البوابات الأخيرة
 
-| الميزة | المستوى | الدليل | الحد |
-|---|:---:|---|---|
-| مناطق وطاولات وخريطة صالة | 4 | `tables.js`, `views/tables.js`, `/api/v1/tables` | لا سحب/إفلات للطاولة (إحداثيات يدوية) |
-| فتح جلسة طاولة وأصناف | 3 | `openTableSession`, `addTableItem`, واجهة النادل | لا طلب QR عام |
-| إرسال للمطبخ وتذاكر | 4 | `sendTableToKitchen`, `kitchenTickets` | KDS بلا realtime/طباعة |
-| شاشة نادل | 3 | `views/waiter.js` | لا دفع جزئي/تقسيم مبلغ |
-| حجز طاولة ومنع تعارض | 3 | `createReservation`, `reservationConflict` | يدوي؛ لا صفحة حجز عامة |
-| نقل/دمج/تقسيم | 3 | `transferTableSession`, `mergeTableSessions`, `splitTableSession` | التقسيم للأصناف غير المرسلة فقط |
-| تسوية طاولة → فاتورة/قيد/مخزون | 4 | `settleTableSession`, `tables-api` | تحتاج وردية مفتوحة سياسياً حسب الإعداد |
-| ربط الفاتورة بالطاولة/الوردية | 4 | `sale.tableId`, `tableSessionId`, `sessionId` | — |
-| KDS | 3 | `views/kitchen.js`, `/api/v1/kitchen` | استطلاع ١٠ث، لا SSE، لا شاشة/طابعة شبكية |
-| محطة مطبخ لكل صنف | 3 | `station` في المنيو + fallback | لا إدارة محطات كاملة من الإعدادات |
+```text
+npm test          536 إجمالاً / 527 ناجح / 0 فاشل / 9 متخطى
+npm run check     15/15
+npm run smoke     29/29
+npm run pwa:build 89 أصلاً (يُعاد توليد ops/sw.js)
+```
 
-**مستوى 5 غير مطلوب الآن:** لا يمكن اعتبارها جاهزة تشغيلياً قبل جهاز/شاشة/طابعة حقيقية واختبار خدمة.
+> الأرقام أعلاه من آخر تشغيل في هذه الجولة. أي تغيير لاحق في الكود يستلزم
+> إعادة التشغيل قبل اعتمادها.
+
+## 8. ما لم يُنفَّذ أو يحتاج جهازاً/موافقة
+
+| البند | الحالة | السبب |
+|---|---|---|
+| تثبيت `Lamsa-Setup-3.0.0.exe` | 🟡 Build ✅ / ⛔ Install | CI بنى المثبّت ورفعه؛ UAC/Defender/تشغيل يحتاج جهازاً |
+| تشغيل Electron GUI/Tray فعلياً | ⛔ Blocked | تعذّر تنزيل Electron binary |
+| Windows Service قبل تسجيل الدخول | ❌ Not done | الحالي Startup shortcut فقط |
+| اختبار CA على Android/iOS/Windows حقيقي | ⛔ Blocked | يحتاج أجهزة وشبكة |
+| طابعة/درج نقد/باركود فعلي | ⛔ Blocked | محاكي فقط |
+| نشر Firebase/Functions | ⛔ Blocked | لا نشر إنتاجي بلا موافقة/خطة |
+| بوابة دفع/فواتير حقيقية | ❌ Not done | خارج النطاق |
+| Backfill فواتير آجلة تاريخية | ⛔ Blocked | يحتاج موافقة ومصالحة |
+| تعدد عمليات على نفس SQLite | ❌ Not proven | R-13 |
+| محرك رواتب كامل | ❌ Not done | R-14 |
+| فتح XLSX في Excel فعلياً | ⛔ Blocked | لا Office في البيئة |
+| اختبار حِمل/أداء على بيانات كبيرة | ❌ Not done | R-11 |
+
+## 9. الحكم
+
+- **الأنظمة الثلاثة موجودة كهيكل وكود عامل**، لكن **ليست منشورة/مثبّتة إنتاجياً**.
+- **Desktop** هو الأقرب: خدمة خلفية وSQLite وترخيص وإقران آمن ونسخ محلي مختبرة في Node.
+- **Control Plane** و**E-Menu** كود واختبارات، لكن نشرهما السحابي وStorage/Auth الحقيقي غير مختبَر.
+- **لا يمكن ادعاء «مكتمل 100%»** ما دامت بنود Windows/الأجهزة/النشر/الموافقات مفتوحة.

@@ -138,9 +138,9 @@ function secretValue(secretParam) {
 //  مزامنة السحابة ووظائف المنصة — نفس طبقة القواعد المختبَرة
 // ------------------------------------------------------------------
 export const publishMenu = createPublishHandler({ db, getSecret: () => secretValue(publishSecret), secrets: [publishSecret] });
-// النسخ السحابي معطّل افتراضياً: بيانات المطعم لا تُخزَّن في السحابة.
-// لا يُفعَّل إلا بقرار صريح من المالك (LAMSA_CLOUD_BACKUP=1) مع مفتاح سري.
-const cloudBackupEnabled = process.env.LAMSA_CLOUD_BACKUP === '1';
+// قرار منتج: لا نسخ احتياطي سحابي لبيانات المطعم إطلاقاً، ولا حتى خلف
+// متغير بيئة. تبقى الدالة معطّلة دائماً وتعود 410؛ النسخ المحلي فقط.
+const cloudBackupEnabled = false;
 export const uploadEncryptedBackup = cloudBackupEnabled
     ? createBackupUploadHandler({
         bucket: getStorage().bucket(),

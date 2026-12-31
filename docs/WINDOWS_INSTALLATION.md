@@ -43,6 +43,10 @@ powershell -ExecutionPolicy Bypass -File tools/windows/build-installer.ps1 `
 ```
 
 إذا لم يكن Inno Setup مثبتاً، يبقى مجلد التطبيق الجاهز قابلاً للتشغيل.
+كما يبني CI على `windows-latest` المثبّت تلقائياً (`build-desktop.yml`،
+Inno Setup 6.7.1 وArabic.isl) ويرفعه كأثر وكتحفة في release
+`desktop-v1.0.0`، دون تثبيته أو تشغيله على جهاز. آخر بناء ناجح:
+run `52992710218` — `Lamsa-Setup-3.0.0.exe` (117,031,157 بايت).
 
 ## 3. التثبيت
 
@@ -51,20 +55,33 @@ powershell -ExecutionPolicy Bypass -File tools/windows/build-installer.ps1 `
 3. اختياري: أيقونة سطح المكتب.
 4. عند التشغيل الأول تُنشأ قاعدة SQLite في:
    `%LOCALAPPDATA%\Lamsa Desktop\data`
-5. التطبيق يشغّل Local على `127.0.0.1` فقط ويفتح Ops.
+5. المثبّت ينشئ اختصار Startup باسم **Lamsa Server** يشغّل مشرف الخدمة
+   (`--watchdog`) عند تسجيل الدخول؛ المشرف يشغّل الخدمة الخلفية ويعيدها
+   عند التوقف غير الطبيعي. ثم يفتح نافذة Lamsa Desktop على
+   `https://127.0.0.1:8787/ops/?desktop=1`.
+   لا يبدأ المثبّت المرتفع الخدمة بنفسه (حتى لا تعمل بحساب Administrator
+   وتكتب في مجلد بيانات مختلف)؛ افتح التطبيق أو سجّل الدخول من جديد.
+6. إغلاق النافذة لا يوقف الخدمة. للإيقاف استخدم Tray ← «إيقاف خدمة المطعم…».
 
 ## 4. بيانات سطح المكتب
 
 | المسار | المحتوى |
 |---|---|
-| `...\data\desktop\tenant.db` | SQLite (WAL) |
+| `...\data\<tenantId>\tenant.db` | SQLite (WAL) |
 | `...\data\desktop-device-key.txt` | مفتاح الجهاز (صلاحيات مقيدة) |
-| `...\data\desktop.log` | سجل التشغيل |
-| `...\data\desktop\backups` | النسخ |
+| `...\data\runtime.json` | منفذ وعنوان الخدمة الحالية |
+| `...\data\server.lock` | قفل نسخة واحدة |
+| `...\data\tls\` | شهادة الخادم والـCA المحلية |
+| `...\data\desktop.log` / `server.log` | السجلات |
+| `...\data\<tenantId>\backups` | النسخ |
 
 **لا تنسخ مفتاح الجهاز إلى جهاز آخر.**
 
 ## 5. خادم LAN لعدة أجهزة
+
+> مسار الإنتاج الموصى به هو خدمة Lamsa Desktop الخلفية أعلاه. السكربت
+> `setup-windows.mjs` يبقى للتشغيل اليدوي/التشخيص. التفاصيل في
+> `docs/LAN_DEPLOYMENT.md`.
 
 ```powershell
 node platform-service/setup-windows.mjs --tenant bl-lbn --email owner@example.com --name "المالك"

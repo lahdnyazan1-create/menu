@@ -285,7 +285,7 @@ sync_failures(id, operation_key, code, message, at)
 | نشر | `LAMSA_PUBLISH_URL` | `LAMSA_PUBLISH_SECRET` |
 | طلبات | `LAMSA_DELIVERY_URL` | `LAMSA_DELIVERY_SECRET` |
 | ترخيص | `LAMSA_LICENSE_URL` | `LAMSA_LICENSE_SECRET` |
-| نسخ | `LAMSA_CLOUD_BACKUP_URL` | `LAMSA_BACKUP_UPLOAD_SECRET` |
+| نسخ سحابي | **ممنوع نهائياً** (410) | — |
 
 ## 16. ما أُزيل
 
