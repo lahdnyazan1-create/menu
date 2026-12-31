@@ -51,8 +51,9 @@ powershell -ExecutionPolicy Bypass -File tools/windows/build-installer.ps1 `
 3. اختياري: أيقونة سطح المكتب.
 4. عند التشغيل الأول تُنشأ قاعدة SQLite في:
    `%LOCALAPPDATA%\Lamsa Desktop\data`
-5. المثبّت ينشئ اختصار Startup باسم **Lamsa Server** يشغّل خدمة المطعم
-   الخلفية عند تسجيل الدخول، ويفتح نافذة Lamsa Desktop على
+5. المثبّت ينشئ اختصار Startup باسم **Lamsa Server** يشغّل مشرف الخدمة
+   (`--watchdog`) عند تسجيل الدخول؛ المشرف يشغّل الخدمة الخلفية ويعيدها
+   عند التوقف غير الطبيعي. ثم يفتح نافذة Lamsa Desktop على
    `https://127.0.0.1:8787/ops/?desktop=1`.
    لا يبدأ المثبّت المرتفع الخدمة بنفسه (حتى لا تعمل بحساب Administrator
    وتكتب في مجلد بيانات مختلف)؛ افتح التطبيق أو سجّل الدخول من جديد.

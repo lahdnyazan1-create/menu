@@ -1,7 +1,7 @@
 # مصفوفة اكتمال الميزات (Feature Completion Matrix)
 
 > **التاريخ:** 2026-12-21 · **الفرع:** `arena/99270195-menu`
-> **آخر commits:** `d452416` (بصمة/توقيع الهوية) · `c42e13e` (تدوير CA حياً)
+> **آخر commits:** `d452416` (بصمة/توقيع الهوية) · `c42e13e` (تدوير CA حياً) · `2367fef` (تحقق TLS عند تطبيق الإعداد)
 > **تعريف الحالات:**
 > - **Implemented** = الكود موجود وموصول، و`node --check`/الاختبارات ذات الصلة تمر.
 > - **Verified** = نُفّذ فعلياً في بيئة الاختبار (Node/HTTP/متصفح محاكى) مع دليل.
@@ -43,11 +43,11 @@
 |---|---|---|---|
 | نافذة Electron أصلية | 🟡 Prepared | `desktop/main.js` | لم تُشغّل في البيئة |
 | خدمة خلفية مستقلة عن النافذة | ✅ Verified (Node) | `desktop-background-server` (3) | ليست Windows Service |
-| بدء مع Windows | 🟡 Prepared | Startup shortcut `--server` في `Lamsa.iss` | يبدأ عند تسجيل الدخول لا قبلها؛ لم يُختبر |
+| بدء مع Windows | 🟡 Prepared | Startup shortcut `--watchdog` في `Lamsa.iss` | يبدأ عند تسجيل الدخول لا قبلها؛ لم يُختبر |
 | البقاء بعد إغلاق النافذة | ✅ Implemented | Tray + `window-all-closed` يبقي الخدمة | يحتاج اختبار Windows GUI |
 | إيقاف صريح «إيقاف خدمة المطعم» | ✅ Verified (Node) | `/api/local/shutdown` + `local-shutdown` | — |
 | نسخة واحدة لكل قاعدة بيانات | ✅ Verified | `server.lock`, `acquireServerLock` | — |
-| إعادة تشغيل/تعافٍ | 🟡 Implemented | watchdog في وضع الواجهة + `powerMonitor.resume` | وضع `--server` وحده بلا مشرف مستقل |
+| إعادة تشغيل/تعافٍ | 🟡 Implemented | مشرف `--watchdog` يعيد تشغيل العملية + watchdog الواجهة + `powerMonitor.resume` | لم يُختبر على Windows فعلياً؛ `--server` وحده بلا مشرف |
 | النوم/الاستئناف | 🟡 Implemented | `powerMonitor` يفحص ويعيد التشغيل | لم يُختبر على Windows فعلياً |
 | SQLite محلية | ✅ Verified | `platform-service/db.mjs`, `desktop-server-host` | — |
 | نسخة/استعادة محلية | ✅ Verified | `backup-v1`, `backup-cloud` (410 للسحابة) | تمرين إنتاجي |

@@ -21,6 +21,7 @@ const ROOT = desktopRoot;
 const dataDir = defaultDataDir();
 const logFile = path.join(dataDir, 'desktop.log');
 const SERVER_MODE = process.argv.includes('--server');
+const WATCHDOG_MODE = process.argv.includes('--watchdog');
 const SMOKE = process.argv.includes('--smoke');
 const HIDE_ON_CLOSE = process.env.LAMSA_HIDE_ON_CLOSE !== '0';
 
@@ -32,6 +33,10 @@ let quitting = false;
 let stopping = false;
 let watchdog = null;
 let restarting = false;
+let watchdogChild = null;
+let watchdogTimer = null;
+let watchdogFailures = 0;
+let watchdogStopping = false;
 
 if (SMOKE) app.disableHardwareAcceleration();
 
@@ -477,6 +482,80 @@ function buildMenu(runtime) {
     ]));
 }
 
+function scheduleWatchdogRestart() {
+    if (watchdogStopping) return;
+    watchdogFailures += 1;
+    if (watchdogFailures > 10) {
+        log('تجاوزت خدمة المطعم حد إعادة المحاولة — توقّف المشرف. افتح Lamsa Desktop لفحص السجل.');
+        app.exit(1);
+        return;
+    }
+    const delay = Math.min(30000, 2000 * (2 ** (watchdogFailures - 1)));
+    log(`إعادة تشغيل خدمة المطعم بعد ${Math.round(delay / 1000)} ثانية (محاولة ${watchdogFailures})`);
+    watchdogTimer = setTimeout(() => {
+        watchdogTimer = null;
+        launchHostChild();
+    }, delay);
+}
+
+function launchHostChild() {
+    if (watchdogStopping) return;
+    let out;
+    try {
+        fs.mkdirSync(dataDir, { recursive: true });
+        out = fs.openSync(path.join(dataDir, 'server.log'), 'a');
+    } catch (error) {
+        log('تعذّر فتح سجل خدمة المطعم', error?.message || String(error));
+        scheduleWatchdogRestart();
+        return;
+    }
+    const script = path.join(ROOT, 'desktop', 'server-host.mjs');
+    let child;
+    try {
+        child = spawn(process.execPath, [script], {
+            cwd: ROOT,
+            windowsHide: true,
+            stdio: ['ignore', out, out],
+            env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', LAMSA_DATA_DIR: dataDir }
+        });
+    } catch (error) {
+        try { fs.closeSync(out); } catch { /* ignore */ }
+        log('تعذّر إطلاق مشرف خدمة المطعم', error?.message || String(error));
+        scheduleWatchdogRestart();
+        return;
+    }
+    watchdogChild = child;
+    log(`بدأ المشرف خدمة المطعم pid=${child.pid}`);
+    child.on('error', error => log('خطأ في عملية الخدمة', error?.message || String(error)));
+    child.on('exit', (code, signal) => {
+        try { fs.closeSync(out); } catch { /* ignore */ }
+        if (watchdogChild === child) watchdogChild = null;
+        if (watchdogStopping) { app.exit(0); return; }
+        if (code === 0) {
+            // خروج طبيعي (إيقاف صريح أو نسخة قائمة بالفعل) لا يُعاد تشغيله.
+            log('خرجت خدمة المطعم بشكل طبيعي — المشرف يتوقف');
+            app.exit(0);
+            return;
+        }
+        log(`توقفت خدمة المطعم فجأة (code=${code}, signal=${signal || '-'})`);
+        scheduleWatchdogRestart();
+    });
+}
+
+function stopWatchdog() {
+    if (watchdogStopping) return;
+    watchdogStopping = true;
+    if (watchdogTimer) clearTimeout(watchdogTimer);
+    watchdogTimer = null;
+    const child = watchdogChild;
+    if (!child) { app.exit(0); return; }
+    try { child.kill('SIGTERM'); } catch { /* ignore */ }
+    setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        app.exit(0);
+    }, 5000).unref?.();
+}
+
 async function runSmoke(runtime) {
     const health = await localRequest(runtime, '/health');
     if (!health.ok || health.body?.edition !== 'desktop' || health.body?.license !== 'active') {
@@ -513,7 +592,25 @@ async function quitServerMode(code = 0) {
     app.exit(code);
 }
 
-if (SERVER_MODE) {
+if (WATCHDOG_MODE) {
+    app.disableHardwareAcceleration();
+    // ملف تعريف منفصل حتى لا يتعارض مع نافذة Lamsa Desktop التي قد تُفتح لاحقاً.
+    app.setPath('userData', path.join(dataDir, 'watchdog-profile'));
+    app.on('window-all-closed', () => { /* بلا نوافذ — يبقى المشرف */ });
+    app.on('before-quit', event => {
+        if (watchdogStopping) return;
+        event.preventDefault();
+        stopWatchdog();
+    });
+    for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => stopWatchdog());
+    app.whenReady().then(() => {
+        log(`مشرف خدمة المطعم بدأ (pid=${process.pid}) — يعيد التشغيل عند التوقف غير الطبيعي`);
+        launchHostChild();
+    }).catch(error => {
+        log('فشل تهيئة مشرف الخدمة', error?.stack || String(error));
+        app.exit(1);
+    });
+} else if (SERVER_MODE) {
     app.disableHardwareAcceleration();
     const shutdown = code => {
         if (stopping) return;

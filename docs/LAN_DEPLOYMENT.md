@@ -22,7 +22,8 @@
 ## المتطلبات
 
 1. Windows 10/11 x64 على جهاز الخادم.
-2. Lamsa Desktop مثبّت من `Lamsa-Setup-3.0.0.exe`.
+2. Lamsa Desktop مثبّت من `Lamsa-Setup-3.0.0.exe`؛ اختصار Startup يشغّل
+   مشرف الخدمة (`--watchdog`) عند الدخول، والخدمة مستقلة عن النافذة.
 3. ترخيص موقّع مستورد مرة واحدة.
 4. شبكة محلية خاصة (Private profile) — لا تُفتح الخدمة للإنترنت.
 5. عنوان IP ثابت للخادم أو حجز DHCP (DHCP reservation). إذا تغيّر IP

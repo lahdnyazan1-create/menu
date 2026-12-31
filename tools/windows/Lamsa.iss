@@ -47,7 +47,7 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 Name: "{group}\Lamsa Desktop"; Filename: "{app}\Lamsa Local.exe"
 Name: "{group}\مجلد بيانات Lamsa"; Filename: "%LOCALAPPDATA%\Lamsa Desktop\data"
 Name: "{autodesktop}\Lamsa Desktop"; Filename: "{app}\Lamsa Local.exe"; Tasks: desktopicon
-Name: "{userstartup}\Lamsa Server"; Filename: "{app}\Lamsa Local.exe"; Parameters: "--server"; WorkingDir: "{app}"; Tasks: serverstartup
+Name: "{userstartup}\Lamsa Server"; Filename: "{app}\Lamsa Local.exe"; Parameters: "--watchdog"; WorkingDir: "{app}"; Tasks: serverstartup
 
 [Run]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Lamsa Local"" dir=in action=allow protocol=TCP localport=8787 profile=private"; Flags: runhidden; StatusMsg: "فتح منفذ Lamsa في جدار الحماية..."

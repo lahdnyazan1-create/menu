@@ -16,13 +16,15 @@ test('Windows installer: ثابت AppId، تثبيت x64، ولا حذف لبي�
     assert.ok(!/\[UninstallDelete\]/.test(iss), 'إلغاء التثبيت لا يحذف بيانات');
     assert.match(iss, /serverstartup/);
     assert.match(iss, /\{userstartup\}\\Lamsa Server/);
-    assert.match(iss, /Parameters: "--server"/);
+    assert.match(iss, /Parameters: "--watchdog"/);
     assert.match(iss, /localport=8787/);
     assert.match(main, /startServerHost/);
     assert.match(main, /إقران جهاز جديد/);
     assert.match(main, /certutil/);
     assert.match(main, /-addstore/);
     assert.match(main, /powerMonitor/);
+    assert.match(main, /WATCHDOG_MODE/);
+    assert.match(main, /ELECTRON_RUN_AS_NODE/);
     const runSection = iss.split('[Run]')[1].split('[UninstallRun]')[0];
     assert.doesNotMatch(runSection, /--server/, 'المثبّت المرتفع لا يبدأ الخدمة بحساب خاطئ');
     assert.ok(!iss.includes('{app}\\resources\\app\\platform-service\\data'));
