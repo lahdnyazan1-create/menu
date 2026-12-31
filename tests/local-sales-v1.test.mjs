@@ -324,3 +324,31 @@ test('commit: القيود غير المتوازنة تُرفض قبل الكت�
         assert.equal(good.body.applied.length, 1);
     } finally { await t.stop(); }
 });
+
+test('sales v1: الحجم والإضافات تُسعّر من الكتالوج لا من العميل', async () => {
+    const t = await bootTenant();
+    try {
+        await seed(t, { price: 10, hasSizes: true, extras: [{ name: 'جبن', price: 2 }] });
+        const response = await sale(t, {
+            idempotencyKey: 'sale-key-options-1',
+            branchId: 'b1',
+            lines: [{
+                productId: 'p1', qty: 1, size: 'M', extras: ['جبن'],
+                unitPrice: 1, modifiers: [{ name: 'جبن', price: 1 }], priceOverride: 1
+            }]
+        });
+        assert.equal(response.status, 200, JSON.stringify(response.body));
+        assert.equal(response.body.sale.items[0].unitPrice, 1200, 'سعر الحجم M من الكتالوج');
+        assert.equal(response.body.sale.items[0].modifiers[0].price, 200, 'سعر الإضافة من الكتالوج');
+        assert.equal(response.body.sale.total, 1400);
+        assert.equal(response.body.sale.subtotal, 1400);
+
+        const fakeExtra = await sale(t, {
+            idempotencyKey: 'sale-key-options-2',
+            branchId: 'b1',
+            lines: [{ productId: 'p1', qty: 1, size: 'M', extras: ['ذهب'] }]
+        });
+        assert.equal(fakeExtra.status, 400);
+        assert.equal(fakeExtra.body.error, 'INVALID_EXTRA');
+    } finally { await t.stop(); }
+});

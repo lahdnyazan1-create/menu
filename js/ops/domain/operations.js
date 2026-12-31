@@ -330,6 +330,7 @@ export function createEmptyState(tenant = {}) {
         recipes: [],
         fees: [],
         employeeAdvances: [],
+        payrollRuns: [],
         financialAccounts: [],
         financialTransfers: [],
         reconciliations: [],
@@ -1703,6 +1704,9 @@ export function shiftCashMovements(state, session) {
     for (const journal of state.journals || []) {
         if (!journal || journal.status === 'void' || journal.status === 'draft') continue;
         if (['sale', 'shift'].includes(journal.refType)) continue;
+        // حركة نقدية صريحة تخص وردية أخرى لا تُحتسب في هذه الوردية حتى لو
+        // تقاطعت تواريخها (ورديتان على فرعين/أجهزة مختلفة).
+        if (journal.refType === 'shift_cash' && journal.refId && journal.refId !== session.id) continue;
         if (journal.refType === 'refund') {
             // استرداد فاتورة من نفس الوردية يُخصم أصلاً في shiftTotals من نقد
             // المبيعات؛ استرداد فاتورة قديمة أثناء الوردية يجب أن يخرج من الدرج.
@@ -1746,6 +1750,63 @@ export function shiftSummary(state, session, { useStored = true } = {}) {
         ? Number(session.expectedCash)
         : Math.max(0, totals.expectedCash + movements.cashIn - movements.cashOut);
     return { ...totals, ...movements, expectedCash, stored };
+}
+
+/**
+ * إيداع/سحب نقدي صريح داخل وردية مفتوحة.
+ * ينشئ قيداً متوازناً مرتبطاً بالوردية (`refType='shift_cash'`) ليظهر في
+ * تقرير Z ويُحتسب في النقد المتوقع، بدلاً من ترك فرق صندوق غير مبرر.
+ * الاتجاه `in` = نقد يدخل الدرج، و`out` = نقد يخرج منه (إيداع بنكي/عهدة).
+ */
+export function recordShiftCashMovement(state, {
+    sessionId, direction = 'out', amount, counterAccount = ACCOUNTS.BANK || '1020',
+    memo = '', by = 'cashier'
+}) {
+    const next = cloneState(state);
+    const session = next.sessions.find(item => item.id === sessionId);
+    if (!session) throw new Error('الوردية غير موجودة');
+    if (session.status !== 'open') throw new Error('الوردية مغلقة — لا يمكن تسجيل حركة نقدية');
+    if (!['in', 'out'].includes(direction)) throw new Error('اتجاه الحركة غير صالح');
+    const cents = Math.round(Number(amount));
+    if (!Number.isInteger(cents) || cents <= 0 || cents > 100_000_000) {
+        throw new Error('مبلغ الحركة النقدية غير صالح');
+    }
+    const code = String(counterAccount || '').trim();
+    const account = (next.accounts || []).find(entry => entry.code === code);
+    if (!account) throw new Error('الحساب المقابل غير موجود');
+    if (account.code === ACCOUNTS.CASH) throw new Error('لا يمكن استخدام حساب الصندوق كحساب مقابل');
+    if (account.active === false) throw new Error('الحساب المقابل غير مفعّل');
+    if (!String(memo || '').trim()) throw new Error('سبب الحركة النقدية مطلوب');
+
+    const note = String(memo).trim().slice(0, 240);
+    const lines = direction === 'in'
+        ? [
+            { account: ACCOUNTS.CASH, debit: cents, credit: 0, memo: note },
+            { account: code, debit: 0, credit: cents, memo: note }
+        ]
+        : [
+            { account: code, debit: cents, credit: 0, memo: note },
+            { account: ACCOUNTS.CASH, debit: 0, credit: cents, memo: note }
+        ];
+    next.counters.journal = (next.counters.journal || 0) + 1;
+    const journal = createJournal({
+        date: new Date(),
+        memo: `${direction === 'in' ? 'إيداع نقدي' : 'سحب نقدي'} — ${note}`,
+        lines,
+        refType: 'shift_cash',
+        refId: session.id,
+        branchId: session.branchId,
+        createdBy: by
+    });
+    journal.id = sequenceRef('JV', next.counters.journal, new Date().getFullYear());
+    next.journals.push(journal);
+    audit(next, {
+        action: direction === 'in' ? 'shift.cash_in' : 'shift.cash_out',
+        entity: 'session', entityId: session.id, by,
+        detail: `${cents} → ${code} • ${note}`
+    });
+    const updated = next.sessions.find(item => item.id === session.id);
+    return { state: next, journal, session: updated, totals: shiftSummary(next, updated, { useStored: false }) };
 }
 
 export function closeShift(state, { sessionId, countedCash = 0, by = 'cashier', notes = '' }) {

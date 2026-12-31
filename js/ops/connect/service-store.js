@@ -23,6 +23,7 @@ const STATE_STORES = {
     purchaseOrders: 'purchaseOrders',
     fees: 'fees',
     employeeAdvances: 'employeeAdvances',
+    payrollRuns: 'payrollRuns',
     financialAccounts: 'financialAccounts',
     financialTransfers: 'financialTransfers',
     reconciliations: 'reconciliations',
@@ -830,6 +831,23 @@ export function createServiceStore({
             return result;
         },
 
+        /** حركة نقدية صريحة داخل الوردية: السيرفر يقيّدها ويحتسبها في Z */
+        async shiftCashMove({ sessionId, direction, amount, counterAccount, memo = '', idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('حركة نقدية داخل الوردية تتطلب خدمة مطعم محلية');
+            if (!sessionId) throw new Error('الوردية مطلوبة');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `shift-cash-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/shifts/${encodeURIComponent(sessionId)}/cash`, {
+                idempotencyKey: token,
+                direction,
+                amount: Number(amount),
+                counterAccount,
+                memo
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
         async zReport(sessionId) {
             if (!transport?.request) throw new Error('تقرير Z يتطلب خدمة مطعم محلية');
             return transport.request('GET', `/api/v1/shifts/${encodeURIComponent(sessionId)}/z-report`);
@@ -971,6 +989,36 @@ export function createServiceStore({
                 || `staff-advance-cancel-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
             const result = await transport.request('POST', `/api/v1/staff/advances/${encodeURIComponent(advanceId)}/cancel`, {
                 idempotencyKey: token, ...(reason ? { reason } : {})
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async payrollPreview({ month, branchId = null } = {}) {
+            if (!transport?.request) throw new Error('الرواتب تتطلب خدمة مطعم محلية');
+            const query = new URLSearchParams();
+            if (month) query.set('month', month);
+            if (branchId) query.set('branchId', branchId);
+            return transport.request('GET', `/api/v1/payroll?${query.toString()}`);
+        },
+
+        async runPayroll({ month, branchId = null, idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('تشغيل الرواتب يتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `payroll-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', '/api/v1/payroll/run', {
+                idempotencyKey: token, month, ...(branchId ? { branchId } : {})
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
+        async payPayroll(runId, { paymentAccount = '1010', date = null, idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('صرف الرواتب يتطلب خدمة مطعم محلية');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `payroll-pay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/payroll/${encodeURIComponent(runId)}/pay`, {
+                idempotencyKey: token, paymentAccount, ...(date ? { date } : {})
             });
             await reloadState({ full: true });
             return result;

@@ -61,6 +61,7 @@ Content-Type: application/json  # للطلبات المتغيرة
 | POST | `/api/v1/inventory/items` | `inventory.items.manage` | صنف مخزون + رصيد افتتاحي | idempotent |
 | POST | `/api/v1/shifts` | `shift.manage` | فتح وردية صندوق خادمية | idempotency + وردية واحدة/فرع |
 | POST | `/api/v1/shifts/{id}/close` | `shift.manage` | إقفال الوردية + قيد الفرق | replay لا يضاعف |
+| POST | `/api/v1/shifts/{id}/cash` | `shift.manage` | إيداع/سحب نقدي صريح داخل الوردية (`direction`, `amount`, `counterAccount`, `memo`) | قيد `shift_cash` + idempotency + يظهر في Z |
 | GET | `/api/v1/shifts/{id}/z-report` | `shift.manage` | تقرير Z + إجماليات | بلا بيانات عملاء |
 | POST | `/api/commit` | `sales.create`/... حسب store | كتابة دفعة وثائق JSON | **نقطة الخطر الأساسية** |
 | GET | `/api/ops/pending` | `sync.view` | بيانات وصفية للعمليات المعلّقة | لا `payload`؛ Pagination `cursor` |
@@ -401,3 +402,19 @@ Content-Type: application/json  # للطلبات المتغيرة
 أنواع أحداث SSE: `kitchen.ticket.created|updated|cancelled|ready`,
 `kitchen.station.updated`, `kitchen.printer.updated`, `kitchen.printer.status`.
 `event: reset` يعني فجوة في السجل ويجب إعادة تحميل الحالة.
+
+## 17. الرواتب الأساسية (Basic Payroll)
+
+| المسار | الطريقة | الصلاحية | ملاحظات |
+|---|---|---|---|
+| `/api/v1/payroll?month=YYYY-MM&branchId=` | GET | `staff.payroll.view` | معاينة كشف الشهر/الفرع + آخر 24 كشفاً؛ لا كتابة |
+| `/api/v1/payroll/run` | POST | `staff.payroll.manage` | `{ month, branchId?, idempotencyKey }` — كشف واحد لكل شهر/فرع، قيد `5100/1120/2200` |
+| `/api/v1/payroll/{id}/pay` | POST | `staff.payroll.manage` | `{ paymentAccount: 1000|1010|1020, date?, idempotencyKey }` — صرف الصافي مرة واحدة، قيد `2200/حساب الصرف` |
+
+- «معاينة» تعيد `rows`, `totals`, `postedRun`, `blockedReason`؛ لا تعدّل الحالة.
+- الراتب والبدلات من `members.salaryMonthly` و`salaryAllowances` (بالقرش).
+- خصم السلف يستهلك السلف المستحقة (`1120`) حتى سقف الإجمالي، ويُلغي طلبات
+  خصم الراتب المعلّقة ويستبدلها بتسوية `payroll` مرحّلة — بلا خصم مزدوج.
+- كشف الشهر/الفرع الواحد لا يُكرّر؛ إعادة الإرسال بنفس `idempotencyKey` ترجع
+  نفس الكشف/القيد.
+- **حدود:** لا ضرائب/تأمينات/حضور/بصمة، لا صرف جزئي، لا توزيع مراكز تكلفة.

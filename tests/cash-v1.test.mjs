@@ -160,3 +160,90 @@ test('cash v1: مدخلات غير صالحة تُرفض بلا كتابة', asy
         assert.equal(report.body.session.status, 'open', 'لم تُقفل الوردية');
     } finally { await t.stop(); }
 });
+
+test('cash v1: حركة نقدية صريحة داخل الوردية تُقيّد وتُحتسب في Z بلا تكرار', async () => {
+    const t = await bootTenant();
+    try {
+        await seed(t);
+        const opened = await open(t);
+        const sessionId = opened.body.session.id;
+        await sale(t, 'cash-sale-movement-1');
+
+        const out = await t.call('POST', `/api/v1/shifts/${sessionId}/cash`, {
+            idempotencyKey: 'shift-cash-out-token-1',
+            direction: 'out', amount: 3000, counterAccount: '1020', memo: 'إيداع بنكي يومي'
+        });
+        assert.equal(out.status, 200, JSON.stringify(out.body));
+        assert.equal(out.body.journal.refType, 'shift_cash');
+        assert.equal(out.body.journal.refId, sessionId);
+        const balance = out.body.journal.lines.reduce((sum, line) => sum + (line.debit || 0) - (line.credit || 0), 0);
+        assert.equal(balance, 0, 'قيد الحركة النقدية متوازن');
+
+        const replay = await t.call('POST', `/api/v1/shifts/${sessionId}/cash`, {
+            idempotencyKey: 'shift-cash-out-token-1',
+            direction: 'out', amount: 3000, counterAccount: '1020', memo: 'إيداع بنكي يومي'
+        });
+        assert.equal(replay.status, 200);
+        assert.equal(replay.body.duplicate, true);
+        assert.equal(replay.body.journal.id, out.body.journal.id);
+
+        const cashIn = await t.call('POST', `/api/v1/shifts/${sessionId}/cash`, {
+            idempotencyKey: 'shift-cash-in-token-1',
+            direction: 'in', amount: 500, counterAccount: '3000', memo: 'إيداع مالك'
+        });
+        assert.equal(cashIn.status, 200, JSON.stringify(cashIn.body));
+
+        const report = await t.call('GET', `/api/v1/shifts/${sessionId}/z-report`);
+        assert.equal(report.status, 200, JSON.stringify(report.body));
+        assert.equal(report.body.totals.cashOut, 3000);
+        assert.equal(report.body.totals.cashIn, 500);
+        // 10000 عهدة + 2000 مبيعات نقدية - 3000 سحب + 500 إيداع
+        assert.equal(report.body.totals.expectedCash, 9500);
+
+        const state = await t.call('GET', '/api/state?since=0&limit=1000');
+        const movements = state.body.docs
+            .filter(doc => doc.store === 'journals' && !doc.deleted)
+            .map(doc => doc.data)
+            .filter(journal => journal.refType === 'shift_cash');
+        assert.equal(movements.length, 2, 'replay لا يضاعف القيد');
+
+        const closed = await t.call('POST', `/api/v1/shifts/${sessionId}/close`, { countedCash: 9500 });
+        assert.equal(closed.status, 200, JSON.stringify(closed.body));
+        assert.equal(closed.body.session.variance, 0);
+        assert.equal(closed.body.session.cashOut, 3000);
+    } finally { await t.stop(); }
+});
+
+test('cash v1: حركة نقدية ترفض حساب الصندوق/المبلغ الصفري/الوردية المقفلة', async () => {
+    const t = await bootTenant();
+    try {
+        await seed(t);
+        const opened = await open(t);
+        const sessionId = opened.body.session.id;
+        const cashAccount = await t.call('POST', `/api/v1/shifts/${sessionId}/cash`, {
+            idempotencyKey: 'shift-cash-bad-1', direction: 'out', amount: 100,
+            counterAccount: '1000', memo: 'محاولة خاطئة'
+        });
+        assert.equal(cashAccount.status, 400);
+        assert.match(cashAccount.body.message, /الصندوق/);
+        const zero = await t.call('POST', `/api/v1/shifts/${sessionId}/cash`, {
+            idempotencyKey: 'shift-cash-bad-2', direction: 'out', amount: 0,
+            counterAccount: '1020', memo: 'صفر'
+        });
+        assert.equal(zero.status, 400);
+        assert.equal(zero.body.error, 'INVALID_AMOUNT');
+        const noMemo = await t.call('POST', `/api/v1/shifts/${sessionId}/cash`, {
+            idempotencyKey: 'shift-cash-bad-3', direction: 'out', amount: 100,
+            counterAccount: '1020', memo: ''
+        });
+        assert.equal(noMemo.status, 400);
+        assert.equal(noMemo.body.error, 'INVALID_INPUT');
+        await t.call('POST', `/api/v1/shifts/${sessionId}/close`, { countedCash: 10000 });
+        const afterClose = await t.call('POST', `/api/v1/shifts/${sessionId}/cash`, {
+            idempotencyKey: 'shift-cash-bad-4', direction: 'out', amount: 100,
+            counterAccount: '1020', memo: 'بعد الإقفال'
+        });
+        assert.equal(afterClose.status, 400);
+        assert.match(afterClose.body.message, /مغلقة/);
+    } finally { await t.stop(); }
+});

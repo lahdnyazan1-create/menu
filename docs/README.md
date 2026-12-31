@@ -25,6 +25,14 @@
 | 19 | [CLOUD_PLATFORM](CLOUD_PLATFORM.md) | المنصة السحابية |
 | 20 | [SAAS_PLATFORM](SAAS_PLATFORM.md) | المطاعم والفروع والمستخدمون والاشتراكات والفوترة والقوالب والمنيو والإضافات والإشعارات |
 
+## مستندات جولة إكمال المنتج (PR #33)
+
+- [FINAL_PRODUCT_AUDIT](FINAL_PRODUCT_AUDIT.md) — تدقيق نهائي لكل نظام وفجوة.
+- [CODEBASE_CLEANUP_REPORT](CODEBASE_CLEANUP_REPORT.md) — ما نُظّف وما لم يُنظّف ولماذا.
+- [UX_POLISH_REPORT](UX_POLISH_REPORT.md) — تحسينات POS/الخيارات/الحالات/الهوية.
+- [OPERATIONAL_WORKFLOWS](OPERATIONAL_WORKFLOWS.md) — سيناريوهات البيع/النادل/الشراء/الإقفال.
+- [FINAL_DELIVERY_REPORT](FINAL_DELIVERY_REPORT.md) — تقرير التسليم مع إضافة #33.
+
 ## مستندات جولة التحسين المالي (2026-12-21)
 
 - [PRODUCT_IMPROVEMENT_LOG](PRODUCT_IMPROVEMENT_LOG.md) — سجل التغييرات.

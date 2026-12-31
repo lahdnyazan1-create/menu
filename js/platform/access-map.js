@@ -30,6 +30,7 @@ export const STORE_ACCESS = {
     users: { feature: null, permission: 'staff.manage' },
     members: { feature: null, permission: 'staff.manage' },
     employeeAdvances: { feature: 'accounting', permission: 'staff.advances.create' },
+    payrollRuns: { feature: 'accounting', permission: 'staff.payroll.manage' },
     fees: { feature: 'pos', permission: 'fees.manage' },
     roles: { feature: null, permission: 'roles.manage' },
     settings: { feature: null, permission: 'settings.manage' },

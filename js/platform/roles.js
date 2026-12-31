@@ -53,7 +53,8 @@ export const TENANT_ROLES = {
             'branches.view', 'branches.manage', 'staff.view', 'staff.manage',
             'staff.advances.view', 'staff.advances.create', 'staff.advances.approve',
             'staff.advances.pay', 'staff.advances.settle', 'staff.advances.cancel',
-            'staff.advances.report', 'fees.view', 'fees.manage', 'fees.report',
+            'staff.advances.report', 'staff.payroll.view', 'staff.payroll.manage',
+            'fees.view', 'fees.manage', 'fees.report',
             'menu.manage', 'settings.view', 'settings.manage', 'domains.manage', 'audit.view',
             'tables.view', 'tables.manage', 'tables.operate', 'reservations.view', 'reservations.manage',
             'kitchen.view', 'kitchen.update', 'kitchen.manage', 'kitchen.print',
@@ -83,6 +84,7 @@ export const TENANT_ROLES = {
             'finance.cost-centers.view', 'finance.cost-centers.manage', 'finance.reports.view',
             'staff.view', 'staff.advances.view', 'staff.advances.approve',
             'staff.advances.settle', 'staff.advances.report',
+            'staff.payroll.view', 'staff.payroll.manage',
             'fees.view', 'fees.manage', 'fees.report', 'settings.view'
         ]
     },
@@ -118,6 +120,8 @@ export const TENANT_ROLES = {
 export const PERMISSIONS = {
     'pos.use': 'استخدام نقطة البيع',
     'shift.manage': 'إدارة الورديات',
+    'staff.payroll.view': 'عرض كشوف الرواتب',
+    'staff.payroll.manage': 'تشغيل وصرف الرواتب',
     'sales.view': 'عرض المبيعات',
     'sales.create': 'إنشاء فاتورة',
     'sales.refund': 'استرداد فاتورة',

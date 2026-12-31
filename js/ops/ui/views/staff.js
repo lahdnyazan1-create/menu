@@ -8,6 +8,7 @@ import {
 import { kpiCard, panel, table, badge, button, esc, num, tabs, emptyState, avatar, exportCsv } from '../components.js';
 import { bindActs } from '../dom.js';
 import { formatDate, dayKey } from '../../core/dates.js';
+import { previewPayroll } from '../../domain/payroll.js';
 
 const ROLE_LABELS = {
     owner: 'مالك', manager: 'مدير', accountant: 'محاسب', cashier: 'كاشير',
@@ -34,7 +35,7 @@ function inPeriod(advance, period) {
 
 export default {
     title: 'الملف المالي للموظفين',
-    subtitle: 'سلف الموظفين، التسويات، كشف الحساب، والقيود المحاسبية',
+    subtitle: 'الرواتب، سلف الموظفين، التسويات، كشف الحساب، والقيود المحاسبية',
 
     render(ctx) {
         const state = ctx.state;
@@ -53,8 +54,10 @@ export default {
         const canCreate = ctx.app.can('staff.advances.create');
         const canReport = ctx.app.can('staff.advances.report') || ctx.app.can('reports.export');
 
+        const canPayroll = ctx.app.can('staff.payroll.manage');
         ctx.vs.pageActions = [
-            canCreate ? button({ label: 'سلفة جديدة', act: 'new-advance', tone: 'primary', icon: 'hand-holding-dollar' }) : '',
+            canPayroll ? button({ label: 'تشغيل الرواتب', act: 'run-payroll', tone: 'primary', icon: 'money-check-dollar' }) : '',
+            canCreate ? button({ label: 'سلفة جديدة', act: 'new-advance', tone: 'ghost', icon: 'hand-holding-dollar' }) : '',
             canReport ? button({ label: 'تصدير', act: 'export-advances', tone: 'ghost', icon: 'download' }) : '',
             canReport ? button({ label: 'طباعة كشف', act: 'print-statement', tone: 'ghost', icon: 'print' }) : ''
         ].join('');
@@ -66,7 +69,7 @@ export default {
             ${kpiCard({ label: 'الرصيد المتبقي', value: ctx.fmt(summary.outstanding), icon: 'scale-balanced', tone: summary.outstanding ? 'warn' : 'default', hint: 'ذمة على الموظفين' })}
             ${kpiCard({ label: 'متأخر', value: ctx.fmt(summary.overdue), icon: 'triangle-exclamation', tone: summary.overdue ? 'danger' : 'default', hint: `${num(summary.overdueCount)} سلفة تجاوزت الاستحقاق` })}
         </div>
-        ${pendingTotal ? `<div class="banner warn" style="margin-top:12px"><i class="fa-solid fa-clock"></i><div class="banner-text"><b>${ctx.fmt(pendingTotal)} تسويات رواتب معلّقة</b><p>لم تُرحّل قيودها لأن النظام لا يملك محرك رواتب. تبقى ظاهرة حتى تأكيد كشف الرواتب أو استبدالها بتسوية نقدية — لا خصم وهمي.</p></div></div>` : ''}
+        ${pendingTotal ? `<div class="banner warn" style="margin-top:12px"><i class="fa-solid fa-clock"></i><div class="banner-text"><b>${ctx.fmt(pendingTotal)} تسويات رواتب معلّقة</b><p>لم تُرحّل قيودها بعد. تُستبدل تلقائياً بخصم فعلي عند ترحيل كشف رواتب الشهر، أو تُلغى إذا استُبدلت بتسوية نقدية — لا خصم وهمي.</p></div></div>` : ''}
 
         ${panel({
             className: 'mt-16',
@@ -76,6 +79,7 @@ export default {
                 items: [
                     { id: 'employees', label: 'الموظفون', count: members.length, icon: 'users' },
                     { id: 'advances', label: 'السلف', count: filtered.length, icon: 'file-invoice-dollar' },
+                    { id: 'payroll', label: 'الرواتب', count: (state.payrollRuns || []).length, icon: 'money-check-dollar' },
                     { id: 'settlements', label: 'التسويات', count: allAdvances.reduce((t, a) => t + (a.settlements || []).length, 0), icon: 'money-bill-transfer' }
                 ],
                 active: tab,
@@ -102,7 +106,11 @@ export default {
         });
 
         bindActs(root, {
+            tab: el => { ctx.vs.tab = el.dataset.tab; ctx.app.rerender(); },
             'new-advance': () => openNewAdvance(ctx, ctx.vs.memberFilter !== 'all' ? ctx.vs.memberFilter : ''),
+            'run-payroll': () => openRunPayroll(ctx),
+            'pay-payroll': el => openPayPayroll(ctx, el.dataset.id),
+            'payroll-month': el => { ctx.vs.payrollMonth = el.value; ctx.app.rerender(); },
             'export-advances': () => exportAdvances(ctx),
             'print-statement': () => printStatement(ctx, ctx.vs.memberFilter !== 'all' ? ctx.vs.memberFilter : null),
             'open-file': el => openEmployeeFile(ctx, el.dataset.id),
@@ -398,7 +406,153 @@ export default {
     }
 };
 
+function payrollContext(ctx) {
+    const state = ctx.state;
+    const month = ctx.vs.payrollMonth || new Date().toISOString().slice(0, 7);
+    const branchId = ctx.branchId === 'all' ? (state.branches?.[0]?.id || null) : ctx.branchId;
+    let preview = null;
+    try {
+        preview = previewPayroll(state, { month, branchId });
+    } catch (error) {
+        preview = { error: error.message, month, branchId, rows: [], totals: { gross: 0, allowances: 0, advanceDeduction: 0, net: 0 } };
+    }
+    const runs = (state.payrollRuns || [])
+        .filter(run => run.month === month && (!branchId || run.branchId === branchId))
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    return { month, branchId, preview, runs };
+}
+
+function payrollTab(ctx) {
+    const { month, branchId, preview, runs } = payrollContext(ctx);
+    if (preview.error) return `<div class="banner danger"><i class="fa-solid fa-triangle-exclamation"></i><div class="banner-text"><b>تعذّر حساب الكشف</b><p>${esc(preview.error)}</p></div></div>`;
+    const branch = (ctx.state.branches || []).find(entry => entry.id === branchId);
+    const canManage = ctx.app.can('staff.payroll.manage');
+    const rows = (preview.rows || []).map(row => ({
+        ...row,
+        member: (ctx.state.members || []).find(member => member.id === row.memberId)
+    }));
+    return `<div class="stack">
+        <div class="row between" style="gap:10px;flex-wrap:wrap">
+            <div class="row" style="gap:8px;align-items:center">
+                <label class="field" style="margin:0"><span class="field-label">شهر الكشف</span>
+                    <input type="month" name="payrollMonth" value="${esc(month)}" data-act-change="payroll-month"></label>
+                <span class="badge">${esc(branch?.name || 'كل الفروع')}</span>
+            </div>
+            ${canManage ? `<button class="btn primary" data-act="run-payroll" ${rows.length && !preview.blockedReason ? '' : 'disabled'}><i class="fa-solid fa-money-check-dollar"></i> ترحيل الكشف</button>` : ''}
+        </div>
+        ${preview.blockedReason ? `<div class="banner info"><i class="fa-solid fa-circle-info"></i><div class="banner-text"><b>الشهر مرحّل</b><p>${esc(preview.blockedReason)}</p></div></div>` : ''}
+        <div class="grid grid-4">
+            ${kpiCard({ label: 'إجمالي الرواتب', value: ctx.fmt(preview.totals.gross), icon: 'money-check-dollar', hint: `${num(rows.length)} موظف` })}
+            ${kpiCard({ label: 'البدلات', value: ctx.fmt(preview.totals.allowances), icon: 'plus', tone: 'info' })}
+            ${kpiCard({ label: 'خصم السلف', value: ctx.fmt(preview.totals.advanceDeduction), icon: 'hand-holding-dollar', tone: preview.totals.advanceDeduction ? 'warn' : 'default' })}
+            ${kpiCard({ label: 'الصافي المستحق', value: ctx.fmt(preview.totals.net), icon: 'wallet', tone: 'ok' })}
+        </div>
+        ${rows.length ? table({
+            columns: [
+                { label: 'الموظف', render: row => `<div class="cell-main">${esc(row.memberName)}</div><span class="cell-sub">${esc(ROLE_LABELS[row.role] || row.role || '')}</span>` },
+                { label: 'الراتب', align: 'num', render: row => `<span class="mono">${ctx.fmt(row.salary)}</span>` },
+                { label: 'بدلات', align: 'num', render: row => `<span class="mono">${ctx.fmt(row.allowances)}</span>` },
+                { label: 'إجمالي', align: 'num', render: row => `<b class="mono">${ctx.fmt(row.gross)}</b>` },
+                { label: 'سلف مستحقة', align: 'num', render: row => row.advanceOutstanding ? badge(ctx.fmt(row.advanceOutstanding), 'info') : '—' },
+                { label: 'خصم الكشف', align: 'num', render: row => row.advanceDeduction ? `<span class="mono text-warn">− ${ctx.fmt(row.advanceDeduction)}</span>` : '—' },
+                { label: 'الصافي', align: 'num', render: row => `<b class="mono">${ctx.fmt(row.net)}</b>` }
+            ],
+            rows,
+            emptyText: 'لا يوجد موظفون نشطون لهم راتب شهري — أضف الراتب من الإعدادات'
+        }) : emptyState('money-check-dollar', 'لا كشف لهذا الشهر', 'أضف راتباً شهرياً لعضو فريق نشط، ثم أعد المحاولة.')}
+        <div class="notice">هذا محرك رواتب أساسي: يقيّد مصروف الرواتب والبدلات ويخصم السلف المستحقة ويصرف الصافي. لا يحتسب ضرائب/تأمينات — تحتاج إعداداً واعتماداً محاسبياً.</div>
+        ${runs.length ? `<div class="panel"><div class="panel-head"><h3>كشوف مرحّلة</h3></div><div class="panel-body">${table({
+            columns: [
+                { label: 'الكشف', render: run => `<div class="cell-main mono">${esc(run.number)}</div><span class="cell-sub">${esc(run.createdBy || '')}</span>` },
+                { label: 'الإجمالي', align: 'num', render: run => ctx.fmt(run.totals?.gross || 0) },
+                { label: 'الصافي', align: 'num', render: run => `<b class="mono">${ctx.fmt(run.totals?.net || 0)}</b>` },
+                { label: 'المدفوع', align: 'num', render: run => ctx.fmt(run.paidAmount || 0) },
+                { label: 'الحالة', render: run => badge(run.status === 'paid' ? 'مصروف' : 'مرحّل', run.status === 'paid' ? 'ok' : 'info') },
+                { label: 'القيد', render: run => run.journalId ? `<span class="cell-sub mono">${esc(run.journalId)}</span>` : '—' },
+                { label: 'إجراء', render: run => run.status === 'posted' && canManage ? `<button class="btn sm primary" data-act="pay-payroll" data-id="${esc(run.id)}">صرف الصافي</button>` : '—' }
+            ],
+            rows: runs,
+            emptyText: 'لا كشوف بعد'
+        })}</div></div>` : ''}
+    </div>`;
+}
+
+function openRunPayroll(ctx) {
+    const { month, branchId, preview } = payrollContext(ctx);
+    if (preview.error) return ctx.app.toast(preview.error, 'danger');
+    if (preview.blockedReason) return ctx.app.toast(preview.blockedReason, 'warn');
+    if (!preview.rows.length) return ctx.app.toast('لا يوجد موظفون لهم راتب شهري', 'warn');
+    const idempotencyKey = globalThis.crypto?.randomUUID?.()
+        || `payroll-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    ctx.app.openModal({
+        title: `ترحيل رواتب ${month}`,
+        body: `<div class="stack">
+            <div class="notice">سيُنشأ قيد واحد: مدين رواتب وأجور ${ctx.fmt(preview.totals.gross)}، دائن سلف الموظفين ${ctx.fmt(preview.totals.advanceDeduction)}، ودائن رواتب مستحقة ${ctx.fmt(preview.totals.net)}. لا يُصرف نقداً في هذه الخطوة.</div>
+            <dl class="kv">
+                <div><dt>الموظفون</dt><dd>${num(preview.rows.length)}</dd></div>
+                <div><dt>إجمالي الرواتب</dt><dd>${ctx.fmt(preview.totals.gross)}</dd></div>
+                <div><dt>خصم السلف</dt><dd>${ctx.fmt(preview.totals.advanceDeduction)}</dd></div>
+                <div><dt>الصافي المستحق</dt><dd><b>${ctx.fmt(preview.totals.net)}</b></dd></div>
+            </dl>
+            <div class="notice">لا يمكن التراجع بحذف القيد؛ التصحيح بقيد عكسي. التأكد من صحة الرواتب مسؤولية المستخدم.</div>
+        </div>`,
+        footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="confirm">ترحيل الكشف</button>`,
+        onMount(modalRoot) {
+            bindActs(modalRoot, {
+                confirm: async () => {
+                    const result = await ctx.actions.runPayroll({ month, branchId, idempotencyKey });
+                    if (!result) return;
+                    ctx.app.closeModal();
+                }
+            });
+        }
+    });
+}
+
+function openPayPayroll(ctx, runId) {
+    const run = (ctx.state.payrollRuns || []).find(entry => entry.id === runId);
+    if (!run) return ctx.app.toast('كشف الرواتب غير موجود', 'danger');
+    const remaining = Math.max(0, Number(run.remaining ?? run.totals?.net) || 0);
+    if (remaining <= 0) return ctx.app.toast('لا يوجد صافٍ للصرف', 'warn');
+    const idempotencyKey = globalThis.crypto?.randomUUID?.()
+        || `payroll-pay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    ctx.app.openModal({
+        title: `صرف رواتب ${run.number}`,
+        size: 'narrow',
+        body: `<div class="stack">
+            <dl class="kv">
+                <div><dt>الصافي المستحق</dt><dd><b>${ctx.fmt(remaining)}</b></dd></div>
+                <div><dt>الشهر</dt><dd>${esc(run.month)}</dd></div>
+            </dl>
+            <label class="field"><span class="field-label">حساب الصرف</span>
+                <select name="paymentAccount">
+                    <option value="1000">النقدية في الصندوق</option>
+                    <option value="1010" selected>البنك</option>
+                    <option value="1020">محافظ الدفع الإلكتروني</option>
+                </select></label>
+            <label class="field"><span class="field-label">تاريخ الصرف</span><input type="date" name="payDate" value="${new Date().toISOString().slice(0, 10)}"></label>
+            <div class="notice">قيد الصرف: مدين رواتب مستحقة / دائن حساب الصرف. لا يُعاد الاعتراف بالمصروف.</div>
+        </div>`,
+        footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="confirm">تأكيد الصرف</button>`,
+        onMount(modalRoot) {
+            bindActs(modalRoot, {
+                confirm: async () => {
+                    const paymentAccount = modalRoot.querySelector('[name=paymentAccount]').value;
+                    const date = modalRoot.querySelector('[name=payDate]').value || null;
+                    const result = await ctx.actions.payPayroll(run.id, { paymentAccount, date, idempotencyKey });
+                    if (!result) return;
+                    ctx.app.closeModal();
+                }
+            });
+        }
+    });
+}
+
 function renderTab(ctx, { tab, members, advances, allAdvances, statusFilter, memberFilter }) {
+    if (tab === 'payroll') {
+        return payrollTab(ctx);
+    }
+
     if (tab === 'employees') {
         const rows = members.map(member => {
             const summary = employeeAdvanceSummary(ctx.state, member.id);

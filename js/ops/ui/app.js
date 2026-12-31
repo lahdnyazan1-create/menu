@@ -594,8 +594,15 @@ export function paintRoute(app) {
 }
 
 function paintModal(app, { keepScroll = false } = {}) {
-    const root = document.getElementById('modal-root');
-    if (!root || !app.modal) return;
+    const previous = document.getElementById('modal-root');
+    if (!app.modal) return;
+    // كل نافذة تحصل على عنصر جذر جديد: bindActs يربط مستمعات على الجذر نفسه،
+    // وإعادة استخدامه كانت تُبقي مستمعات النوافذ السابقة وتنفّذها على النافذة
+    // الجديدة (نقر «تأكيد» في الدفع كان يستدعي تأكيد نافذة التعليق السابقة).
+    const root = document.createElement('div');
+    root.id = 'modal-root';
+    if (previous) previous.replaceWith(root);
+    else document.body.appendChild(root);
     const m = app.modal;
     root.className = `modal-root open`;
     root.innerHTML = `

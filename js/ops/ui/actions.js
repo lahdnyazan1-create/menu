@@ -15,6 +15,7 @@ import { newId, normalizeHostname, isValidHostname } from '../core/id.js';
 import { pct } from '../core/money.js';
 import { createEmployeeAdvance, updateEmployeeAdvance, approveEmployeeAdvance, payEmployeeAdvance, settleEmployeeAdvance, cancelEmployeeAdvance } from '../domain/employee-advances.js';
 import { normalizeFee } from '../domain/fees.js';
+import { previewPayroll, commitPayrollRun, payPayrollRun, normalizePayrollMonth } from '../domain/payroll.js';
 import {
     createFinancialAccount, updateFinancialAccount, toggleFinancialAccount, createTransfer,
     approveTransfer, cancelTransfer, recordWalletFee, assertGlAccountActive, assertPaymentMethodActive
@@ -1068,6 +1069,31 @@ export function createActions(app) {
             );
         },
 
+        async shiftCashMove({ sessionId, direction, amount, counterAccount, memo = '', idempotencyKey = null }) {
+            if (app.store.mode === 'service' && app.store.shiftCashMove) {
+                try {
+                    const result = await app.store.shiftCashMove({ sessionId, direction, amount, counterAccount, memo, idempotencyKey });
+                    ok(result?.duplicate ? 'الحركة النقدية مسجلة مسبقاً' : 'تم تسجيل الحركة النقدية وترحيل القيد');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
+            return perform(
+                () => {
+                    const result = ops.recordShiftCashMovement(get(), {
+                        sessionId, direction, amount, counterAccount, memo,
+                        by: app.user?.name || 'cashier'
+                    });
+                    set(result.state);
+                    return result;
+                },
+                'تم تسجيل الحركة النقدية وترحيل القيد'
+            );
+        },
+
         // ---------------- التوصيل ----------------
         assignDelivery(deliveryId, driverId) {
             return perform(
@@ -1395,9 +1421,20 @@ export function createActions(app) {
                     const current = get();
                     const existing = draft.id ? (current.products || []).find(product => product.id === draft.id) : null;
                     const price = Number(draft.price);
-                    const prices = { ...(existing?.prices || {}) };
-                    if (Number.isFinite(price) && price >= 0) prices['عادي'] = price;
+                    const parsedPrices = draft.prices && typeof draft.prices === 'object' && !Array.isArray(draft.prices)
+                        ? Object.fromEntries(Object.entries(draft.prices)
+                            .map(([name, value]) => [String(name).trim().slice(0, 40), Number(value)])
+                            .filter(([name, value]) => name && Number.isFinite(value) && value >= 0))
+                        : {};
+                    const prices = Object.keys(parsedPrices).length ? parsedPrices : { ...(existing?.prices || {}) };
+                    if (!Object.keys(parsedPrices).length && Number.isFinite(price) && price >= 0) prices['عادي'] = price;
                     if (!Object.keys(prices).length) throw new Error('سعر الصنف مطلوب');
+                    const extras = Array.isArray(draft.extras)
+                        ? draft.extras.map(extra => ({
+                            name: String(extra?.name || '').trim().slice(0, 60),
+                            price: Number(extra?.price) || 0
+                        })).filter(extra => extra.name && Number.isFinite(extra.price) && extra.price >= 0)
+                        : (existing?.extras || []);
                     const result = await app.store.saveProduct({
                         ...(draft.id ? { id: draft.id } : {}),
                         name: draft.name,
@@ -1407,8 +1444,8 @@ export function createActions(app) {
                         img: draft.img,
                         active: draft.active !== false,
                         station: draft.station || '',
-                        hasSizes: Boolean(existing?.hasSizes),
-                        extras: existing?.extras || []
+                        hasSizes: draft.hasSizes !== undefined ? draft.hasSizes === true : Boolean(existing?.hasSizes),
+                        extras
                     });
                     ok(draft.id ? 'تم تحديث الصنف على السيرفر' : 'تمت إضافة الصنف على السيرفر');
                     app.rerender();
@@ -1422,21 +1459,37 @@ export function createActions(app) {
                 const name = String(draft.name || '').trim();
                 if (!name) throw new Error('اسم الصنف مطلوب');
                 const price = Number(draft.price);
-                if (!Number.isFinite(price) || price < 0) throw new Error('سعر الصنف غير صالح');
+                const parsedPrices = draft.prices && typeof draft.prices === 'object' && !Array.isArray(draft.prices)
+                    ? Object.fromEntries(Object.entries(draft.prices)
+                        .map(([name, value]) => [String(name).trim().slice(0, 40), Number(value)])
+                        .filter(([name, value]) => name && Number.isFinite(value) && value >= 0))
+                    : {};
+                if (!Object.keys(parsedPrices).length && (!Number.isFinite(price) || price < 0)) {
+                    throw new Error('سعر الصنف غير صالح');
+                }
                 const category = String(draft.cat || '').trim();
                 if (!category) throw new Error('التصنيف مطلوب');
                 set(state => {
                     const products = [...(state.products || [])];
                     const index = draft.id ? products.findIndex(p => p.id === draft.id) : -1;
                     const existing = index >= 0 ? products[index] : null;
+                    const extras = Array.isArray(draft.extras)
+                        ? draft.extras.map(extra => ({
+                            name: String(extra?.name || '').trim().slice(0, 60),
+                            price: Number(extra?.price) || 0
+                        })).filter(extra => extra.name && Number.isFinite(extra.price) && extra.price >= 0)
+                        : (existing?.extras || []);
                     const product = {
                         ...(existing || {}),
                         id: existing?.id || newId('prod'),
                         name,
                         cat: category,
-                        prices: { ...(existing?.prices || {}), 'عادي': Math.round(price * 100) / 100 },
-                        hasSizes: Boolean(existing?.hasSizes),
-                        hasExtras: Boolean(existing?.hasExtras),
+                        prices: Object.keys(parsedPrices).length
+                            ? parsedPrices
+                            : { ...(existing?.prices || {}), 'عادي': Math.round(price * 100) / 100 },
+                        hasSizes: draft.hasSizes !== undefined ? draft.hasSizes === true : Boolean(existing?.hasSizes),
+                        extras,
+                        hasExtras: extras.length > 0,
                         desc: String(draft.desc || '').trim(),
                         img: String(draft.img || '').trim(),
                         popularity: Number(existing?.popularity) || 5,
@@ -1621,6 +1674,81 @@ export function createActions(app) {
                     members: state.members.map(m => m.id === memberId ? { ...m, active: m.active === false } : m)
                 }));
             }, 'تم تحديث حالة العضو');
+        },
+
+        // ---------------- الرواتب ----------------
+        async previewPayroll({ month = null, branchId = null } = {}) {
+            let monthKey;
+            try {
+                monthKey = normalizePayrollMonth(month || new Date().toISOString().slice(0, 7));
+            } catch (err) { fail(err); return null; }
+            if (app.store.mode === 'service' && app.store.payrollPreview) {
+                try {
+                    return await app.store.payrollPreview({ month: monthKey, branchId });
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
+            try {
+                return previewPayroll(get(), { month: monthKey, branchId });
+            } catch (err) {
+                fail(err);
+                return null;
+            }
+        },
+
+        async runPayroll({ month = null, branchId = null, idempotencyKey = null } = {}) {
+            let monthKey;
+            try {
+                monthKey = normalizePayrollMonth(month || new Date().toISOString().slice(0, 7));
+            } catch (err) { fail(err); return null; }
+            if (app.store.mode === 'service' && app.store.runPayroll) {
+                try {
+                    const result = await app.store.runPayroll({ month: monthKey, branchId, idempotencyKey });
+                    ok(result?.duplicate ? 'كشف الرواتب مرحّل مسبقاً' : 'تم ترحيل كشف الرواتب');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
+            return perform(
+                () => {
+                    const result = commitPayrollRun(get(), {
+                        month: monthKey, branchId, by: app.user?.name || 'manager',
+                        token: idempotencyKey
+                    });
+                    set(result.state);
+                    return result;
+                },
+                'تم ترحيل كشف الرواتب'
+            );
+        },
+
+        async payPayroll(runId, { paymentAccount = '1010', date = null, idempotencyKey = null } = {}) {
+            if (app.store.mode === 'service' && app.store.payPayroll) {
+                try {
+                    const result = await app.store.payPayroll(runId, { paymentAccount, date, idempotencyKey });
+                    ok(result?.duplicate ? 'صرف الرواتب مسجل مسبقاً' : 'تم صرف الرواتب');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
+            return perform(
+                () => {
+                    const result = payPayrollRun(get(), runId, {
+                        paymentAccount, date, by: app.user?.name || 'manager', token: idempotencyKey
+                    });
+                    set(result.state);
+                    return result;
+                },
+                'تم صرف الرواتب'
+            );
         },
 
         // ---------------- سلف الموظفين ----------------
@@ -1962,6 +2090,7 @@ const ACTION_PERMISSIONS = {
     settleVat: 'accounting.vat',
     openShift: 'shift.manage',
     closeShift: 'shift.manage',
+    shiftCashMove: 'shift.manage',
     assignDelivery: 'delivery.assign',
     updateDeliveryStatus: 'delivery.status',
     settleDriverCash: 'driver.settle',
@@ -1984,6 +2113,9 @@ const ACTION_PERMISSIONS = {
     changePlan: 'settings.manage',
     saveMember: 'staff.manage',
     toggleMember: 'staff.manage',
+    previewPayroll: 'staff.payroll.view',
+    runPayroll: 'staff.payroll.manage',
+    payPayroll: 'staff.payroll.manage',
     createStaffAdvance: 'staff.advances.create',
     updateStaffAdvance: 'staff.advances.create',
     approveStaffAdvance: 'staff.advances.approve',

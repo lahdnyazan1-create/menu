@@ -22,7 +22,7 @@ const COLLECTIONS = [
     'branches', 'members', 'categories', 'products', 'inventoryItems', 'stockLevels',
     'stockMoves', 'suppliers', 'purchaseOrders', 'recipes', 'accounts', 'journals',
     'sales', 'payments', 'refunds', 'customers', 'coupons', 'drivers', 'deliveries',
-    'sessions', 'zones', 'domains', 'auditLog', 'fees', 'employeeAdvances',
+    'sessions', 'zones', 'domains', 'auditLog', 'fees', 'employeeAdvances', 'payrollRuns',
     'financialAccounts', 'financialTransfers', 'reconciliations', 'financialPeriods',
     'costCenters', 'costAllocations'
 ];
