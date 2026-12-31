@@ -7,6 +7,30 @@ import { kpiCard, panel, table, badge, button, esc, num, emptyState, toolbar, se
 import { DEFAULT_KITCHEN_STATIONS } from '../../domain/tables.js';
 import { bindActs } from '../dom.js';
 
+// أسعار الأحجام والإضافات تُدخل كأسطر «اسم=سعر» بالعملة الأساسية.
+function parseNamedPrices(text) {
+    const out = {};
+    for (const raw of String(text || '').split(/[\n,،]+/)) {
+        const line = raw.trim();
+        if (!line) continue;
+        const match = line.match(/^(.+?)\s*[=:]\s*([\d.]+)$/);
+        if (!match) continue;
+        const name = match[1].trim().slice(0, 40);
+        const price = Number(match[2]);
+        if (!name || !Number.isFinite(price) || price < 0 || price > 1_000_000) continue;
+        out[name] = price;
+    }
+    return out;
+}
+
+function priceLines(prices) {
+    return Object.entries(prices || {}).map(([name, price]) => `${name}=${price}`).join('\n');
+}
+
+function extrasLines(extras) {
+    return (extras || []).map(extra => `${extra.name}=${Number(extra.price) || 0}`).join('\n');
+}
+
 export default {
     title: 'المنيو',
     subtitle: 'الأصناف، التصنيفات، الأسعار، وحالة التوفر — كل ما يظهر في نقطة البيع',
@@ -116,8 +140,12 @@ export default {
                     <label class="field"><span class="field-label">التصنيف</span><select name="cat">
                         ${categories.map(c => `<option value="${esc(c.id)}" ${product?.cat === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
                     </select></label>
-                    <label class="field"><span class="field-label">السعر (${esc(ctx.currency)})</span><input name="price" type="number" min="0" step="0.5" value="${product ? productPrice(product).toFixed(2) : ''}"></label>
+                    <label class="field"><span class="field-label">السعر العادي (${esc(ctx.currency)})</span><input name="price" type="number" min="0" step="0.5" value="${product && !product.hasSizes ? productPrice(product).toFixed(2) : ''}" placeholder="10"></label>
                     <label class="field"><span class="field-label">رابط صورة (اختياري)</span><input name="img" dir="ltr" value="${esc(product?.img || '')}" placeholder="https://..."></label>
+                    <label class="field" style="grid-column:span 2"><span class="field-label">الأحجام والأسعار (اختياري — سطر لكل حجم: S=10)</span>
+                        <textarea name="sizes" rows="3" dir="ltr" placeholder="S=10\nM=14\nL=18">${esc(product?.hasSizes ? priceLines(product.prices) : '')}</textarea></label>
+                    <label class="field" style="grid-column:span 2"><span class="field-label">الإضافات (اختياري — سطر لكل إضافة: جبن=2)</span>
+                        <textarea name="extras" rows="3" placeholder="جبن=2\nبصل=1">${esc(extrasLines(product?.extras))}</textarea></label>
                     <label class="field"><span class="field-label">محطة المطبخ</span><select name="station">
                         ${['', ...(current.settings?.kitchenStations || DEFAULT_KITCHEN_STATIONS).map(station => station.id)].map(id => `<option value="${esc(id)}" ${(product?.station || '') === id ? 'selected' : ''}>${id ? esc((current.settings?.kitchenStations || DEFAULT_KITCHEN_STATIONS).find(station => station.id === id)?.name || id) : 'تلقائي حسب التصنيف'}</option>`).join('')}
                     </select></label>
@@ -133,11 +161,21 @@ export default {
                     bindActs(modalRoot, {
                         save: async () => {
                             const read = name => modalRoot.querySelector(`[name="${name}"]`)?.value || '';
+                            const sizes = parseNamedPrices(read('sizes'));
+                            const extras = Object.entries(parseNamedPrices(read('extras')))
+                                .map(([name, price]) => ({ name, price }));
+                            const basePrice = Number(read('price'));
+                            if (!Object.keys(sizes).length && (!Number.isFinite(basePrice) || basePrice < 0)) {
+                                return ctx.app.toast('أدخل سعراً صالحاً أو حجماً واحداً على الأقل', 'warn');
+                            }
                             const saved = await ctx.actions.saveProduct({
                                 id: product?.id,
                                 name: read('name'),
                                 cat: read('cat'),
                                 price: read('price'),
+                                prices: Object.keys(sizes).length ? sizes : { 'عادي': basePrice },
+                                hasSizes: Object.keys(sizes).length > 0,
+                                extras,
                                 img: read('img'),
                                 desc: read('desc'),
                                 station: read('station'),

@@ -1420,9 +1420,20 @@ export function createActions(app) {
                     const current = get();
                     const existing = draft.id ? (current.products || []).find(product => product.id === draft.id) : null;
                     const price = Number(draft.price);
-                    const prices = { ...(existing?.prices || {}) };
-                    if (Number.isFinite(price) && price >= 0) prices['عادي'] = price;
+                    const parsedPrices = draft.prices && typeof draft.prices === 'object' && !Array.isArray(draft.prices)
+                        ? Object.fromEntries(Object.entries(draft.prices)
+                            .map(([name, value]) => [String(name).trim().slice(0, 40), Number(value)])
+                            .filter(([name, value]) => name && Number.isFinite(value) && value >= 0))
+                        : {};
+                    const prices = Object.keys(parsedPrices).length ? parsedPrices : { ...(existing?.prices || {}) };
+                    if (!Object.keys(parsedPrices).length && Number.isFinite(price) && price >= 0) prices['عادي'] = price;
                     if (!Object.keys(prices).length) throw new Error('سعر الصنف مطلوب');
+                    const extras = Array.isArray(draft.extras)
+                        ? draft.extras.map(extra => ({
+                            name: String(extra?.name || '').trim().slice(0, 60),
+                            price: Number(extra?.price) || 0
+                        })).filter(extra => extra.name && Number.isFinite(extra.price) && extra.price >= 0)
+                        : (existing?.extras || []);
                     const result = await app.store.saveProduct({
                         ...(draft.id ? { id: draft.id } : {}),
                         name: draft.name,
@@ -1432,8 +1443,8 @@ export function createActions(app) {
                         img: draft.img,
                         active: draft.active !== false,
                         station: draft.station || '',
-                        hasSizes: Boolean(existing?.hasSizes),
-                        extras: existing?.extras || []
+                        hasSizes: draft.hasSizes !== undefined ? draft.hasSizes === true : Boolean(existing?.hasSizes),
+                        extras
                     });
                     ok(draft.id ? 'تم تحديث الصنف على السيرفر' : 'تمت إضافة الصنف على السيرفر');
                     app.rerender();
@@ -1447,21 +1458,37 @@ export function createActions(app) {
                 const name = String(draft.name || '').trim();
                 if (!name) throw new Error('اسم الصنف مطلوب');
                 const price = Number(draft.price);
-                if (!Number.isFinite(price) || price < 0) throw new Error('سعر الصنف غير صالح');
+                const parsedPrices = draft.prices && typeof draft.prices === 'object' && !Array.isArray(draft.prices)
+                    ? Object.fromEntries(Object.entries(draft.prices)
+                        .map(([name, value]) => [String(name).trim().slice(0, 40), Number(value)])
+                        .filter(([name, value]) => name && Number.isFinite(value) && value >= 0))
+                    : {};
+                if (!Object.keys(parsedPrices).length && (!Number.isFinite(price) || price < 0)) {
+                    throw new Error('سعر الصنف غير صالح');
+                }
                 const category = String(draft.cat || '').trim();
                 if (!category) throw new Error('التصنيف مطلوب');
                 set(state => {
                     const products = [...(state.products || [])];
                     const index = draft.id ? products.findIndex(p => p.id === draft.id) : -1;
                     const existing = index >= 0 ? products[index] : null;
+                    const extras = Array.isArray(draft.extras)
+                        ? draft.extras.map(extra => ({
+                            name: String(extra?.name || '').trim().slice(0, 60),
+                            price: Number(extra?.price) || 0
+                        })).filter(extra => extra.name && Number.isFinite(extra.price) && extra.price >= 0)
+                        : (existing?.extras || []);
                     const product = {
                         ...(existing || {}),
                         id: existing?.id || newId('prod'),
                         name,
                         cat: category,
-                        prices: { ...(existing?.prices || {}), 'عادي': Math.round(price * 100) / 100 },
-                        hasSizes: Boolean(existing?.hasSizes),
-                        hasExtras: Boolean(existing?.hasExtras),
+                        prices: Object.keys(parsedPrices).length
+                            ? parsedPrices
+                            : { ...(existing?.prices || {}), 'عادي': Math.round(price * 100) / 100 },
+                        hasSizes: draft.hasSizes !== undefined ? draft.hasSizes === true : Boolean(existing?.hasSizes),
+                        extras,
+                        hasExtras: extras.length > 0,
                         desc: String(draft.desc || '').trim(),
                         img: String(draft.img || '').trim(),
                         popularity: Number(existing?.popularity) || 5,

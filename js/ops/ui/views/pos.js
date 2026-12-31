@@ -367,8 +367,8 @@ export default {
         function openHoldModal() {
             const cart = ensureCart(ctx);
             if (!cart.lines.length) return ctx.app.toast('السلة فارغة — لا شيء لتعليقه', 'warn');
-            const branchId = branchId();
-            const { totals } = pricingFor(ctx, branchId);
+            const targetBranchId = branchId();
+            const { totals } = pricingFor(ctx, targetBranchId);
             const defaultLabel = `فاتورة ${new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}`;
             ctx.app.openModal({
                 title: 'تعليق الفاتورة',
@@ -389,22 +389,22 @@ export default {
                         confirm: () => {
                             const label = String(modalRoot.querySelector('[name=holdLabel]').value || '').trim();
                             if (label.length < 2) return ctx.app.toast('اكتب اسماً أو مرجعاً للفاتورة المعلّقة', 'warn');
-                            const holds = readHeldCarts(ctx, branchId);
+                            const holds = readHeldCarts(ctx, targetBranchId);
                             if (holds.length >= HOLD_LIMIT) {
                                 return ctx.app.toast(`وصلت للحد الأقصى (${HOLD_LIMIT}) — استأنف أو احذف فاتورة معلّقة أولاً`, 'danger');
                             }
-                            const session = (state().sessions || []).find(entry => entry.status === 'open' && entry.branchId === branchId);
+                            const session = (state().sessions || []).find(entry => entry.status === 'open' && entry.branchId === targetBranchId);
                             const hold = {
                                 id: `hold_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
                                 label,
                                 at: new Date().toISOString(),
-                                branchId,
+                                branchId: targetBranchId,
                                 sessionId: session?.id || null,
                                 cashier: ctx.app.user?.name || ctx.app.user?.email || 'cashier',
                                 total: totals.total,
                                 cart: JSON.parse(JSON.stringify(cart))
                             };
-                            if (!writeHeldCarts(ctx, branchId, [hold, ...holds])) {
+                            if (!writeHeldCarts(ctx, targetBranchId, [hold, ...holds])) {
                                 return ctx.app.toast('تعذّر حفظ المسودة على هذا الجهاز — تحقق من مساحة التخزين', 'danger');
                             }
                             const keep = { channel: cart.channel, deliveryZone: cart.deliveryZone, distanceKm: cart.distanceKm };
@@ -419,8 +419,8 @@ export default {
         }
 
         function openHeldCarts() {
-            const branchId = branchId();
-            const holds = readHeldCarts(ctx, branchId);
+            const targetBranchId = branchId();
+            const holds = readHeldCarts(ctx, targetBranchId);
             const rows = holds.map(hold => `
                 <div class="row between" style="gap:10px;padding:10px 0;border-bottom:1px solid var(--line);align-items:flex-start">
                     <div style="min-width:0">
@@ -440,8 +440,8 @@ export default {
                     bindActs(modalRoot, {
                         'recall-hold': el => recallHeldCart(el.dataset.id),
                         'drop-hold': el => {
-                            const remaining = readHeldCarts(ctx, branchId).filter(hold => hold.id !== el.dataset.id);
-                            writeHeldCarts(ctx, branchId, remaining);
+                            const remaining = readHeldCarts(ctx, targetBranchId).filter(hold => hold.id !== el.dataset.id);
+                            writeHeldCarts(ctx, targetBranchId, remaining);
                             ctx.app.closeModal();
                             ctx.app.toast('حُذفت المسودة المعلّقة', 'ok');
                             ctx.app.rerender();
@@ -452,11 +452,11 @@ export default {
         }
 
         function recallHeldCart(holdId) {
-            const branchId = branchId();
+            const targetBranchId = branchId();
             if (ensureCart(ctx).lines.length) {
                 return ctx.app.toast('السلة الحالية غير فارغة — علّقها أو امسحها قبل استئناف أخرى', 'warn');
             }
-            const holds = readHeldCarts(ctx, branchId);
+            const holds = readHeldCarts(ctx, targetBranchId);
             const hold = holds.find(entry => entry.id === holdId);
             if (!hold) {
                 ctx.app.closeModal();
@@ -501,13 +501,13 @@ export default {
                 waivedFeeCodes: Array.isArray(hold.cart.waivedFeeCodes) ? hold.cart.waivedFeeCodes : []
             };
             ctx.vs.cart = restored;
-            writeHeldCarts(ctx, branchId, holds.filter(entry => entry.id !== holdId));
+            writeHeldCarts(ctx, targetBranchId, holds.filter(entry => entry.id !== holdId));
             ctx.app.closeModal();
             ctx.vs.creditIntent = false;
             ctx.app.toast(dropped.length
                 ? `أُعيدت الفاتورة مع استبعاد ${dropped.length} صنف غير متاح`
                 : 'أُعيدت الفاتورة المعلّقة — أعد مراجعة الإجمالي قبل الدفع', dropped.length ? 'warn' : 'ok');
-            const openSession = (current.sessions || []).find(entry => entry.status === 'open' && entry.branchId === branchId);
+            const openSession = (current.sessions || []).find(entry => entry.status === 'open' && entry.branchId === targetBranchId);
             if (hold.sessionId && openSession && hold.sessionId !== openSession.id) {
                 ctx.app.toast('هذه المسودة من وردية سابقة — ستُربط بالوردية المفتوحة الحالية عند الدفع', 'info');
             }
@@ -739,6 +739,10 @@ function cartPanel(ctx, branchId, totals, warnings) {
             <button class="btn primary lg block" data-act="pay" ${cart.lines.length ? '' : 'disabled'}>
                 <i class="fa-solid fa-money-bill-wave"></i> الدفع ${ctx.fmt(totals.total)}
             </button>
+            <div class="row" style="gap:6px">
+                <button class="btn sm ghost" data-act="hold-cart" ${cart.lines.length ? '' : 'disabled'}><i class="fa-solid fa-pause"></i> تعليق</button>
+                ${readHeldCarts(ctx, branchId).length ? `<button class="btn sm ghost" data-act="held-carts"><i class="fa-solid fa-clock-rotate-left"></i> المعلّقة (${num(readHeldCarts(ctx, branchId).length)})</button>` : ''}
+            </div>
             <div class="row" style="gap:6px">
                 <span class="notice" style="flex:1">${isDelivery ? `توصيل ${zone ? esc(zone.name) : ''} • ETA ${cart.channel === 'delivery' ? (quoteDelivery({ zone, distanceKm: cart.distanceKm }).eta || '—') : '—'} دقيقة` : 'صالة / سفري'}</span>
                 <span class="badge ${totals.costTotal && totals.total && (totals.total - totals.costTotal) / totals.total > 0.5 ? 'ok' : 'warn'}">

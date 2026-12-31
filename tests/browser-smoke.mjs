@@ -20,6 +20,7 @@ for (const key of ['window', 'document', 'localStorage', 'location', 'history', 
 }
 try { Object.defineProperty(globalThis, 'navigator', { value: window.navigator, configurable: true }); } catch { /* ignore */ }
 globalThis.requestAnimationFrame = window.requestAnimationFrame?.bind(window) || (fn => setTimeout(fn, 0));
+globalThis.cancelAnimationFrame = window.cancelAnimationFrame?.bind(window) || clearTimeout;
 globalThis.matchMedia ||= () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} });
 window.print = () => {};
 globalThis.print = () => {};
@@ -86,7 +87,40 @@ else {
     if (payBtn?.disabled) fail('سلة نقطة البيع', 'زر الدفع معطّل بعد إضافة أصناف');
     else pass('سلة نقطة البيع', 'أُضيف صنفان');
 
-    payBtn?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    // ---------- تعليق/استئناف الفاتورة ----------
+    const holdBtn = app.querySelector('#posCart [data-act="hold-cart"]');
+    if (!holdBtn) fail('تعليق الفاتورة', 'لا يوجد زر تعليق داخل السلة');
+    else {
+        holdBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        await wait(120);
+        const holdConfirm = doc.getElementById('modal-root').querySelector('[data-act="confirm"]');
+        holdConfirm?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        await wait(180);
+        const stored = Object.keys(localStorage).filter(key => key.startsWith('lamsa-pos-holds-v1:'));
+        if (!stored.length) fail('تعليق الفاتورة', 'لم تُحفظ المسودة محلياً');
+        else {
+            pass('تعليق الفاتورة', 'حُفظت المسودة وأُفرغت السلة');
+            const heldBtn = app.querySelector('#posCart [data-act="held-carts"]');
+            if (!heldBtn) fail('استئناف الفاتورة', 'لا يوجد زر للمعلّقة');
+            else {
+                heldBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+                await wait(120);
+                const recall = doc.getElementById('modal-root').querySelector('[data-act="recall-hold"]');
+                if (!recall) fail('استئناف الفاتورة', 'لا توجد مسودة قابلة للاستئناف');
+                else {
+                    recall.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+                    await wait(220);
+                    const count = app.querySelectorAll('#posCart .cart-line').length;
+                    if (count < 1) fail('استئناف الفاتورة', 'السلة فارغة بعد الاستئناف');
+                    else pass('استئناف الفاتورة', `${count} سطراً في السلة`);
+                }
+            }
+        }
+    }
+
+    const payButton = app.querySelector('#posCart [data-act="pay"]');
+    if (!payButton) fail('مودال الدفع', 'زر الدفع غير موجود بعد الاستئناف');
+    payButton?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
     await wait(150);
     const modalRoot = doc.getElementById('modal-root');
     const confirm = modalRoot.querySelector('[data-act="confirm"]');

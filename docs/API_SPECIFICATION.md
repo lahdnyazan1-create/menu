@@ -61,6 +61,7 @@ Content-Type: application/json  # للطلبات المتغيرة
 | POST | `/api/v1/inventory/items` | `inventory.items.manage` | صنف مخزون + رصيد افتتاحي | idempotent |
 | POST | `/api/v1/shifts` | `shift.manage` | فتح وردية صندوق خادمية | idempotency + وردية واحدة/فرع |
 | POST | `/api/v1/shifts/{id}/close` | `shift.manage` | إقفال الوردية + قيد الفرق | replay لا يضاعف |
+| POST | `/api/v1/shifts/{id}/cash` | `shift.manage` | إيداع/سحب نقدي صريح داخل الوردية (`direction`, `amount`, `counterAccount`, `memo`) | قيد `shift_cash` + idempotency + يظهر في Z |
 | GET | `/api/v1/shifts/{id}/z-report` | `shift.manage` | تقرير Z + إجماليات | بلا بيانات عملاء |
 | POST | `/api/commit` | `sales.create`/... حسب store | كتابة دفعة وثائق JSON | **نقطة الخطر الأساسية** |
 | GET | `/api/ops/pending` | `sync.view` | بيانات وصفية للعمليات المعلّقة | لا `payload`؛ Pagination `cursor` |
