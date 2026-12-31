@@ -14,7 +14,9 @@
    لبيانات المطعم (رفع النسخ السحابي معطّل افتراضياً).
 3. **المنيو العام** `r/` يقرأ `menu_versions/published` فقط. لا fallback إلى
    `categories/products` الحية.
-4. **لوحات admin/manager** للقراءة فقط في V3؛ التحرير من Local/Desktop.
+4. **لوحات admin/manager** للقراءة فقط في V3؛ تحرير بيانات التشغيل من
+   Local/Desktop، وتحرير المنيو الإلكتروني من `menu-admin/` المستقلة أو من
+   Desktop ثم النشر.
 5. **الترخيص** إعداد Ed25519 موقّع؛ غيابه يمنع التشغيل، والإلغاء يمنع
    الكتابات الجديدة مع إبقاء القراءة والنسخ.
 
@@ -57,7 +59,7 @@
 | `js/ops/domain/reports.js` | تجميع تقارير التشغيل بالأبعاد الخمسة + مقارنة الفترة السابقة |
 | `js/ops/core/xlsx.js` | كاتب XLSX/OOXML + ZIP/CRC32 بلا اعتماديات |
 | `js/ops/ui/views/reports.js` | شاشة التقارير والرسوم ومقارنة الفترات وتصدير XLSX/CSV |
-| `desktop/main.js` | Electron: خدمة 127.0.0.1، جلسة محلية، smoke، ترخيص إلزامي، إغلاق آمن |
+| `desktop/main.js` | Electron: خدمة 127.0.0.1، جلسة محلية، smoke، ترخيص إلزامي، حد أجهزة، إغلاق آمن |
 | `tools/windows/Lamsa.iss` | مثبّت Inno Setup (لا يحذف بيانات المستخدم، أيقونة + اختصارات) |
 | `menu-admin/` | لوحة المنيو الإلكتروني المستقلة (سحابة فقط، بلا Desktop/ترخيص) |
 | `functions/menu-admin-service.js` | منطق get/save/publish/versions مع تحقق عضوية `menu.manage` (مُختبَر بلا Firebase) |
