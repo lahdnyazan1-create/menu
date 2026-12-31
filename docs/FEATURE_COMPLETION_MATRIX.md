@@ -1,7 +1,8 @@
 # مصفوفة اكتمال الميزات (Feature Completion Matrix)
 
 > **التاريخ:** 2026-12-21 · **الفرع:** `arena/99270195-menu`
-> **آخر commits:** `d452416` (بصمة/توقيع الهوية) · `c42e13e` (تدوير CA حياً) · `61aae77` (مشرف بدء Windows)
+> **آخر commits:** `d452416` (بصمة/توقيع الهوية) · `f3bc4cb` (تثبيت مفتاح الهوية) · `5de751d` (ترميز سكربت المثبّت)
+> **CI:** Build desktop #32 نجح (run `52992710218`) وبني `Lamsa-Setup-3.0.0.exe` (117MB) ورفعه كأثر/release.
 > **تعريف الحالات:**
 > - **Implemented** = الكود موجود وموصول، و`node --check`/الاختبارات ذات الصلة تمر.
 > - **Verified** = نُفّذ فعلياً في بيئة الاختبار (Node/HTTP/متصفح محاكى) مع دليل.
@@ -32,7 +33,7 @@
 | R6 — حذف مسار الكتالوج القديم | ✅ Verified | `rules-security` R6 | — |
 | R7 — واجهة الأجهزة | ✅ Verified (Node/UI) | `devices-ui`, `service-devices` | لا واجهة منصة سحابية كاملة للأجهزة |
 | R8 — تكلفة صفرية | ✅ | `ZERO_COST_ARCHITECTURE` | — |
-| R9 — مثبّت ويندوز | 🟡 Prepared / CI build | `windows-packaging` (6)، `Lamsa.iss`, `build-installer.ps1`، CI يثبّت Inno ويبني `Lamsa-Setup` | لا UAC/Defender/تثبيت فعلي في البيئة |
+| R9 — مثبّت ويندوز | 🟡 Build Verified (CI) | `windows-packaging` (6)، CI run `52992710218` بنى `Lamsa-Setup-3.0.0.exe` | لا UAC/Defender/تثبيت/تشغيل فعلي على Windows |
 | R10 — بوابات وتوثيق | ✅ Verified | `npm test` 536/527/0/9، `check` 15/15، `smoke` 29/29 | staging |
 | R11 — SaaS والمطاعم | 🟡 Implemented / Blocked | `platform-saas`, `platform-console-saas` | لا نشر؛ لا مزامنة فروع ثنائية |
 | R12 — لوحة المنصة | 🟡 Implemented / Blocked | `platform-console`؛ Firebase emulator tests | لا staging/نشر |
@@ -52,7 +53,7 @@
 | SQLite محلية | ✅ Verified | `platform-service/db.mjs`, `desktop-server-host` | — |
 | نسخة/استعادة محلية | ✅ Verified | `backup-v1`, `backup-cloud` (410 للسحابة) | تمرين إنتاجي |
 | ترقية تحفظ البيانات | 🟡 Prepared | Inno `[Files]` لا يمس `%LOCALAPPDATA%` | لم تُبنَ/تُجرّب ترقية فعلية |
-| أيقونة/اختصار/Start Menu | 🟡 Prepared | `[Icons]`, `icon.ico` | CI يبني المثبّت؛ لم يُثبَّت على جهاز |
+| أيقونة/اختصار/Start Menu | 🟡 Build Verified (CI) | `[Icons]`, `icon.ico`؛ المثبّت 117MB في Release | لم يُثبَّت على جهاز |
 | ثقة TLS/CA | ✅ Verified (Node) | `desktop-background-server`؛ `certificateFingerprint`؛ `identity` | تثبيت CA على أجهزة حقيقية غير مختبَر |
 | تجديد شهادة بعد تغيّر IP | ✅ Verified (Node) | `ensureTlsMaterial`, `reloadTls`, مراقب 30ث | لا اختبار شبكة حقيقية |
 | تدوير CA قرب الانتهاء | ✅ Verified (Node) | `caRotated` + `updateIdentity` + اختبار الإقران | إعادة إقران ميدانية |
@@ -123,7 +124,7 @@ npm run pwa:build 89 أصلاً (يُعاد توليد ops/sw.js)
 
 | البند | الحالة | السبب |
 |---|---|---|
-| بناء/تثبيت `Lamsa-Setup-3.0.0.exe` | 🟡 CI build / ⛔ install | CI Windows يبني المثبّت؛ التثبيت/UAC/Defender يحتاج جهازاً |
+| تثبيت `Lamsa-Setup-3.0.0.exe` | 🟡 Build ✅ / ⛔ Install | CI بنى المثبّت ورفعه؛ UAC/Defender/تشغيل يحتاج جهازاً |
 | تشغيل Electron GUI/Tray فعلياً | ⛔ Blocked | تعذّر تنزيل Electron binary |
 | Windows Service قبل تسجيل الدخول | ❌ Not done | الحالي Startup shortcut فقط |
 | اختبار CA على Android/iOS/Windows حقيقي | ⛔ Blocked | يحتاج أجهزة وشبكة |

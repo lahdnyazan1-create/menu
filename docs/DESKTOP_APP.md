@@ -64,9 +64,10 @@ powershell -File tools/windows/build-installer.ps1 -Version 3.0.0
 ```
 
 `build-installer.ps1` يحتاج Windows + Inno Setup 6. المخرج:
-`dist\installer\Lamsa-Setup-3.0.0.exe`. أصبح CI على Windows يثبّت Inno
-Setup ويبني المثبّت ويرفعه كأثر (workflow `build-desktop.yml`)، لكن لم
-يُثبَّت أو يُشغَّل على جهاز Windows حقيقي بعد، ولا يُنشر تلقائياً.
+`dist\installer\Lamsa-Setup-3.0.0.exe`. CI على Windows يثبّت Inno Setup
+6.7.1 (مع Arabic.isl) ويبني المثبّت ويرفعه كأثر (run `52992710218`:
+`Lamsa-Setup-3.0.0.exe` بحجم 117MB)، لكنه لم يُثبَّت أو يُشغَّل على جهاز
+Windows حقيقي بعد.
 
 ### البنية
 

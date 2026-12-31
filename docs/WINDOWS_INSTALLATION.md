@@ -43,8 +43,10 @@ powershell -ExecutionPolicy Bypass -File tools/windows/build-installer.ps1 `
 ```
 
 إذا لم يكن Inno Setup مثبتاً، يبقى مجلد التطبيق الجاهز قابلاً للتشغيل.
-كما يبني CI على `windows-latest` المثبّت تلقائياً (`build-desktop.yml`) ويرفعه
-كأثر، دون تثبيته أو تشغيله.
+كما يبني CI على `windows-latest` المثبّت تلقائياً (`build-desktop.yml`،
+Inno Setup 6.7.1 وArabic.isl) ويرفعه كأثر وكتحفة في release
+`desktop-v1.0.0`، دون تثبيته أو تشغيله على جهاز. آخر بناء ناجح:
+run `52992710218` — `Lamsa-Setup-3.0.0.exe` (117,031,157 بايت).
 
 ## 3. التثبيت
 
