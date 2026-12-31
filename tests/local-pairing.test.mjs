@@ -23,6 +23,7 @@ test('إقران جهاز LAN: رمز لمرة واحدة من loopback، وجه
         assert.match(generated.body.code, /^\d{8}$/);
         assert.equal(generated.body.tenantId, 'test-restaurant');
         assert.equal(generated.body.caFingerprint, caFingerprint);
+        assert.match(generated.body.caKeyFingerprint, /^[a-f0-9]{64}$/);
         assert.ok(generated.body.expiresIn >= 60);
 
         const mismatch = await t.rawCall('POST', '/api/local/pair/claim', {
@@ -31,9 +32,16 @@ test('إقران جهاز LAN: رمز لمرة واحدة من loopback، وجه
         assert.equal(mismatch.status, 409);
         assert.equal(mismatch.body.error, 'CA_FINGERPRINT_MISMATCH');
 
+        const keyOnlyMismatch = await t.rawCall('POST', '/api/local/pair', {}, { 'x-lamsa-admin': 'admin-test-token' });
+        const keyMismatch = await t.rawCall('POST', '/api/local/pair/claim', {
+            code: keyOnlyMismatch.body.code, caFingerprint, caKeyFingerprint: 'ff'.repeat(32)
+        });
+        assert.equal(keyMismatch.status, 409);
+        assert.equal(keyMismatch.body.error, 'CA_KEY_FINGERPRINT_MISMATCH');
+
         const claim = await t.rawCall('POST', '/api/local/pair/claim', {
             code: generated.body.code, name: 'تابلت النادل', platform: 'tablet',
-            caFingerprint
+            caFingerprint, caKeyFingerprint: generated.body.caKeyFingerprint
         });
         assert.equal(claim.status, 200);
         assert.ok(claim.body.deviceKey && claim.body.deviceKey.length >= 16);
@@ -46,13 +54,17 @@ test('إقران جهاز LAN: رمز لمرة واحدة من loopback، وجه
         assert.ok(paired, 'الجهاز المُقرن مسجل في SQLite');
         assert.equal(paired.status, 'active');
 
-        const replay = await t.rawCall('POST', '/api/local/pair/claim', { code: generated.body.code, caFingerprint });
+        const replay = await t.rawCall('POST', '/api/local/pair/claim', {
+            code: generated.body.code, caFingerprint,
+            caKeyFingerprint: generated.body.caKeyFingerprint
+        });
         assert.equal(replay.status, 404);
         assert.equal(replay.body.error, 'PAIR_CODE_INVALID');
 
         const identity = await t.rawCall('GET', '/api/local/identity');
         assert.equal(identity.status, 200);
         assert.equal(identity.body.caFingerprint, caFingerprint);
+        assert.equal(identity.body.caKeyFingerprint, generated.body.caKeyFingerprint);
         assert.equal(identity.body.edition, 'desktop');
 
         const challenge = 'c0ffee1234567890';
@@ -70,6 +82,25 @@ test('إقران جهاز LAN: رمز لمرة واحدة من loopback، وجه
         const invalid = await t.rawCall('POST', '/api/local/identity', { challenge: 'short' });
         assert.equal(invalid.status, 400);
         assert.equal(invalid.body.error, 'INVALID_CHALLENGE');
+    } finally {
+        await t.stop();
+    }
+});
+
+test('إقران آمن: لا يُصدر رمزاً إذا تعذّر إثبات هوية الخادم', async () => {
+    const t = await bootTenant({
+        tenantId: 'no-ca-identity',
+        serviceOptions: {
+            desktopMode: true, shutdownToken: 'admin-test-token',
+            localCaFingerprint: 'ab'.repeat(32),
+            identitySigner: null,
+            caPublicKeyDer: null
+        }
+    });
+    try {
+        const generated = await t.rawCall('POST', '/api/local/pair', {}, { 'x-lamsa-admin': 'admin-test-token' });
+        assert.equal(generated.status, 503);
+        assert.equal(generated.body.error, 'CA_IDENTITY_UNAVAILABLE');
     } finally {
         await t.stop();
     }

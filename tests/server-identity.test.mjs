@@ -6,6 +6,7 @@ import { verifyServerIdentity } from '../js/ops/connect/tenant-context.js';
 const fingerprint = 'ab'.repeat(32);
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const publicKeyDer = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+const keyFingerprint = crypto.createHash('sha256').update(Buffer.from(publicKeyDer, 'base64')).digest('hex');
 
 function identityFetch({ sign = true, caFingerprint = fingerprint, status = 200 } = {}) {
     return async (url, options = {}) => {
@@ -17,7 +18,7 @@ function identityFetch({ sign = true, caFingerprint = fingerprint, status = 200 
         return {
             ok: status === 200, status,
             json: async () => ({
-                ok: true, tenantId: 'rest-a', caFingerprint,
+                ok: true, tenantId: 'rest-a', caFingerprint, caKeyFingerprint: keyFingerprint,
                 algorithm: 'RSASSA-PKCS1-v1_5-SHA256', signature, caPublicKey: publicKeyDer
             })
         };
@@ -25,29 +26,40 @@ function identityFetch({ sign = true, caFingerprint = fingerprint, status = 200 
 }
 
 test('هوية الخادم: توقيع CA صالح يثبت هوية الخادم', async () => {
-    const result = await verifyServerIdentity({ baseUrl: 'https://192.168.1.20:8787', expectedFingerprint: fingerprint, fetchImpl: identityFetch() });
+    const result = await verifyServerIdentity({ baseUrl: 'https://192.168.1.20:8787', expectedFingerprint: fingerprint, expectedKey: publicKeyDer, fetchImpl: identityFetch() });
     assert.equal(result.caFingerprint, fingerprint);
     assert.equal(result.tenantId, 'rest-a');
 });
 
 test('هوية الخادم: بصمة مختلفة تُرفض قبل قبول التوقيع', async () => {
     await assert.rejects(
-        verifyServerIdentity({ baseUrl: 'https://192.168.1.20:8787', expectedFingerprint: fingerprint, fetchImpl: identityFetch({ caFingerprint: 'cd'.repeat(32) }) }),
+        verifyServerIdentity({ baseUrl: 'https://192.168.1.20:8787', expectedFingerprint: fingerprint, expectedKey: publicKeyDer, fetchImpl: identityFetch({ caFingerprint: 'cd'.repeat(32) }) }),
         /بصمة شهادة الخادم لا تطابق/
     );
 });
 
 test('هوية الخادم: توقيع غير صالح يُرفض', async () => {
     await assert.rejects(
-        verifyServerIdentity({ baseUrl: 'https://192.168.1.20:8787', expectedFingerprint: fingerprint, fetchImpl: identityFetch({ sign: false }) }),
+        verifyServerIdentity({ baseUrl: 'https://192.168.1.20:8787', expectedFingerprint: fingerprint, expectedKey: publicKeyDer, fetchImpl: identityFetch({ sign: false }) }),
         /توقيع هوية الخادم غير صالح/
     );
 });
 
 test('هوية الخادم: الجهاز غير المقرون يُرفض على خادم Desktop', async () => {
     await assert.rejects(
-        verifyServerIdentity({ baseUrl: 'https://192.168.1.20:8787', expectedFingerprint: '', fetchImpl: identityFetch() }),
+        verifyServerIdentity({ baseUrl: 'https://192.168.1.20:8787', expectedFingerprint: '', expectedKey: '', fetchImpl: identityFetch() }),
         /غير مقرون بأمان/
+    );
+});
+
+test('هوية الخادم: مفتاح مثبت مختلف يُرفض حتى لو صحّ التوقيع', async () => {
+    await assert.rejects(
+        verifyServerIdentity({
+            baseUrl: 'https://192.168.1.20:8787', expectedFingerprint: fingerprint,
+            expectedKey: crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+            fetchImpl: identityFetch()
+        }),
+        /مفتاح توقيع الخادم لا يطابق/
     );
 });
 

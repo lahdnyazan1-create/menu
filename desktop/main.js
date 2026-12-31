@@ -322,10 +322,11 @@ async function showPairing(runtime) {
         const base = runtime.primaryLan || runtime.loopback;
         const code = response.body.code;
         const caFingerprint = String(response.body.caFingerprint || '').replace(/:/g, '').toLowerCase();
-        if (!caFingerprint) throw new Error('الخدمة لم تُرجع بصمة شهادة CA — لا يمكن إقران آمن');
-        const pairPage = `${base}/ops/pair.html?code=${encodeURIComponent(code)}&fp=${encodeURIComponent(caFingerprint)}`;
+        const caKeyFingerprint = String(response.body.caKeyFingerprint || '').replace(/:/g, '').toLowerCase();
+        if (!caFingerprint || !caKeyFingerprint) throw new Error('الخدمة لم تُرجع بصمة CA/مفتاح الهوية — لا يمكن إقران آمن');
+        const pairPage = `${base}/ops/pair.html?code=${encodeURIComponent(code)}&fp=${encodeURIComponent(caFingerprint)}&kp=${encodeURIComponent(caKeyFingerprint)}`;
         try { clipboard.writeText(`${pairPage}\n${code}`); } catch { /* ignore */ }
-        const source = `${runtime.loopback}/ops/pair-code.html?code=${encodeURIComponent(code)}&service=${encodeURIComponent(base)}&fp=${encodeURIComponent(caFingerprint)}`;
+        const source = `${runtime.loopback}/ops/pair-code.html?code=${encodeURIComponent(code)}&service=${encodeURIComponent(base)}&fp=${encodeURIComponent(caFingerprint)}&kp=${encodeURIComponent(caKeyFingerprint)}`;
         if (pairWindow && !pairWindow.isDestroyed()) pairWindow.close();
         pairWindow = new BrowserWindow({
             width: 480,

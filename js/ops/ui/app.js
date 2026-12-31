@@ -837,6 +837,7 @@ export async function boot() {
         tenantId: params.get('tenant') || persistent.get('lamsa-ops-tenant') || session.getItem('lamsa-ops-tenant') || '',
         deviceKey: params.get('deviceKey') || persistent.get('lamsa-ops-device-key') || session.getItem('lamsa-ops-device-key') || '',
         caFingerprint: persistent.get('lamsa-ops-ca-fingerprint') || '',
+        caKey: persistent.get('lamsa-ops-ca-key') || '',
         email: persistent.get('lamsa-ops-email') || session.getItem('lamsa-ops-email') || ''
     };
 
@@ -845,7 +846,13 @@ export async function boot() {
     if (prefill.baseUrl && prefill.tenantId && prefill.deviceKey && savedToken) {
         try {
             const loopback = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|$)/i.test(prefill.baseUrl);
-            if (!loopback) await verifyServerIdentity({ baseUrl: prefill.baseUrl, expectedFingerprint: prefill.caFingerprint });
+            if (!loopback) {
+                await verifyServerIdentity({
+                    baseUrl: prefill.baseUrl,
+                    expectedFingerprint: prefill.caFingerprint,
+                    expectedKey: prefill.caKey
+                });
+            }
             const transport = createLocalTransport({
                 baseUrl: prefill.baseUrl, deviceKey: prefill.deviceKey,
                 tenantId: prefill.tenantId, token: savedToken
@@ -884,14 +891,14 @@ function renderConnectScreen(prefill = {}, error = null) {
             ${error ? `<div class="banner danger" style="margin-top:12px">${esc(error)}</div>` : ''}
             <button class="btn primary" type="submit" style="width:100%;margin-top:16px">دخول</button>
             <button class="btn ghost" type="button" id="install-app" style="width:100%;margin-top:8px"><i class="fa-solid fa-download"></i> تثبيت التطبيق على هذا الجهاز</button>
-            ${prefill.caFingerprint ? '<button class="btn ghost" type="button" id="reset-pairing" style="width:100%;margin-top:8px"><i class="fa-solid fa-rotate"></i> مسح الثقة وإعادة الإقران</button>' : ''}
+            ${prefill.caFingerprint || prefill.caKey ? '<button class="btn ghost" type="button" id="reset-pairing" style="width:100%;margin-top:8px"><i class="fa-solid fa-rotate"></i> مسح الثقة وإعادة الإقران</button>' : ''}
             <p class="notice" style="margin-top:12px">لا تملك جهازاً مُصرّحاً؟ استخدم QR من Tray ← إقران جهاز جديد. لا تُدخل كلمة المرور قبل نجاح التحقق.</p>
         </form>
     </div>`;
     document.getElementById('reset-pairing')?.addEventListener('click', () => {
         // لا نمس بيانات المطعم؛ نمسح اعتماد الجهاز فقط لأن الخادم قد يكون
         // جدّد CA. يجب مسح QR جديد من الخادم بدلاً من الثقة تلقائياً.
-        for (const key of ['lamsa-ops-service', 'lamsa-ops-tenant', 'lamsa-ops-device-key', 'lamsa-ops-email', 'lamsa-ops-ca-fingerprint']) {
+        for (const key of ['lamsa-ops-service', 'lamsa-ops-tenant', 'lamsa-ops-device-key', 'lamsa-ops-email', 'lamsa-ops-ca-fingerprint', 'lamsa-ops-ca-key']) {
             try { persistent.set(key, ''); } catch { /* ignore */ }
         }
         try {
@@ -925,6 +932,7 @@ function renderConnectScreen(prefill = {}, error = null) {
             tenantId: document.getElementById('svc-tenant').value.trim(),
             deviceKey: document.getElementById('svc-key').value.trim(),
             caFingerprint: prefill.caFingerprint || '',
+            caKey: prefill.caKey || '',
             email: document.getElementById('svc-email').value.trim(),
             password: document.getElementById('svc-password').value
         };
@@ -935,7 +943,8 @@ function renderConnectScreen(prefill = {}, error = null) {
             const connection = await connectLocalService({
                 baseUrl: values.baseUrl, tenantId: values.tenantId, deviceKey: values.deviceKey,
                 email: values.email, password: values.password,
-                expectedFingerprint: values.caFingerprint
+                expectedFingerprint: values.caFingerprint,
+                expectedKey: values.caKey
             });
             // بيانات الاتصال تُحفظ محلياً (اعتماد جهاز) لتسهيل الفتح بعد إعادة التشغيل؛
             // الرمز نفسه يبقى في sessionStorage فقط ولا يُحفظ على القرص.
@@ -944,6 +953,7 @@ function renderConnectScreen(prefill = {}, error = null) {
             persistent.set('lamsa-ops-device-key', values.deviceKey);
             persistent.set('lamsa-ops-email', values.email);
             if (values.caFingerprint) persistent.set('lamsa-ops-ca-fingerprint', values.caFingerprint);
+            if (values.caKey) persistent.set('lamsa-ops-ca-key', values.caKey);
             session.setItem('lamsa-ops-token', connection.token);
             await startServiceApp({
                 transport: connection.transport,

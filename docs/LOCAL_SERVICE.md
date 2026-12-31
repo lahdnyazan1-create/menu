@@ -28,7 +28,7 @@ node platform-service/server.mjs --tenant rest-a --host 0.0.0.0 \
 > مجلد البيانات؛ `server.lock` يمنعها. راجع `docs/LAN_DEPLOYMENT.md`.
 >
 > نقاط إضافية في وضع سطح المكتب: `GET /lamsa-ca.pem` (الشهادة العامة)،
-> `GET /api/local/identity` (البصمات)، `POST /api/local/identity`
+> `GET /api/local/identity` (بصمات الشهادة والمفتاح)، `POST /api/local/identity`
 > (`{challenge}` → توقيع RSA-SHA256 بمفتاح CA؛ معدّل الطلبات 60/دقيقة/IP)،
 > `POST /api/local/session` (loopback فقط)، `POST /api/local/pair`
 > (يتطلب `caFingerprint`)، `POST /api/local/pair/claim` (يرفض بصمة غير

@@ -1,7 +1,7 @@
 # مصفوفة اكتمال الميزات (Feature Completion Matrix)
 
 > **التاريخ:** 2026-12-21 · **الفرع:** `arena/99270195-menu`
-> **آخر commits:** `d452416` (بصمة/توقيع الهوية) · `c42e13e` (تدوير CA حياً) · `2367fef` (تحقق TLS عند تطبيق الإعداد)
+> **آخر commits:** `d452416` (بصمة/توقيع الهوية) · `c42e13e` (تدوير CA حياً) · `61aae77` (مشرف بدء Windows)
 > **تعريف الحالات:**
 > - **Implemented** = الكود موجود وموصول، و`node --check`/الاختبارات ذات الصلة تمر.
 > - **Verified** = نُفّذ فعلياً في بيئة الاختبار (Node/HTTP/متصفح محاكى) مع دليل.
@@ -33,7 +33,7 @@
 | R7 — واجهة الأجهزة | ✅ Verified (Node/UI) | `devices-ui`, `service-devices` | لا واجهة منصة سحابية كاملة للأجهزة |
 | R8 — تكلفة صفرية | ✅ | `ZERO_COST_ARCHITECTURE` | — |
 | R9 — مثبّت ويندوز | 🟡 Prepared / Blocked | `windows-packaging` (5)، `Lamsa.iss`, `build-installer.ps1` | لا Inno/Windows/UAC/Defender في البيئة |
-| R10 — بوابات وتوثيق | ✅ Verified | `npm test` 534/525/0/9، `check` 15/15، `smoke` 29/29 | staging |
+| R10 — بوابات وتوثيق | ✅ Verified | `npm test` 536/527/0/9، `check` 15/15، `smoke` 29/29 | staging |
 | R11 — SaaS والمطاعم | 🟡 Implemented / Blocked | `platform-saas`, `platform-console-saas` | لا نشر؛ لا مزامنة فروع ثنائية |
 | R12 — لوحة المنصة | 🟡 Implemented / Blocked | `platform-console`؛ Firebase emulator tests | لا staging/نشر |
 
@@ -57,7 +57,7 @@
 | تجديد شهادة بعد تغيّر IP | ✅ Verified (Node) | `ensureTlsMaterial`, `reloadTls`, مراقب 30ث | لا اختبار شبكة حقيقية |
 | تدوير CA قرب الانتهاء | ✅ Verified (Node) | `caRotated` + `updateIdentity` + اختبار الإقران | إعادة إقران ميدانية |
 | إقران جهاز + بصمة + توقيع تحدٍّ | ✅ Verified | `local-pairing`, `server-identity`, `desktop-background-server` | متصفح/جهاز حقيقي |
-| حماية من خادم مزيّف | ✅ Verified | مقارنة SHA-256 + توقيع RSA-SHA256 + منع submit | شبكة معادية حقيقية |
+| حماية من خادم مزيّف | ✅ Verified | مقارنة SHA-256 للشهادة + تثبيت مفتاح الهوية (`kp`) + توقيع RSA-SHA256 + منع submit | شبكة معادية حقيقية |
 | ترخيص Ed25519 محلي | ✅ Verified | `config-signing`, `desktop-license` | مفتاح إنتاجي/نشر |
 | ترخيص منتهٍ لا يحذف البيانات | ✅ Verified | `licensing-heartbeat`, `local-service` | — |
 | حدود الخطة (أجهزة/مستخدمون/فروع…) | ✅ Verified | `service-limits`, `devices-ui` | — |
@@ -74,7 +74,7 @@
 | لا بيانات تشغيلية إلى Firebase | ✅ Verified | `rules-security`, `cloud-boundary`, قواعد `allow read: false` |
 | لا نسخ سحابي إطلاقاً | ✅ Verified | `cloudBackupEnabled = () => false`; `backup-cloud` 410 |
 | المفتاح الخاص للترخيص خارج التطبيق | ✅ Verified | `config-signing`; `platform-public.pem` فقط |
-| بصمة/توقيع الهوية على LAN | ✅ Verified | `server-identity` (5), `local-pairing` |
+| بصمة/توقيع الهوية على LAN | ✅ Verified | `server-identity` (6), `local-pairing` (2) |
 | Rate limit لطلبات توقيع الهوية | ✅ Implemented | 60/دقيقة/IP؛ لا اختبار حِمل |
 
 ## 5. المالية والمخزون والعمليات
@@ -110,7 +110,7 @@
 ## 7. البوابات الأخيرة
 
 ```text
-npm test          534 إجمالاً / 525 ناجح / 0 فاشل / 9 متخطى
+npm test          536 إجمالاً / 527 ناجح / 0 فاشل / 9 متخطى
 npm run check     15/15
 npm run smoke     29/29
 npm run pwa:build 89 أصلاً (يُعاد توليد ops/sw.js)

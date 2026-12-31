@@ -1627,6 +1627,7 @@ export function createLocalService({
                     edition: 'desktop',
                     tenantId: tenantSlug,
                     caFingerprint: localCaFingerprint,
+                    caKeyFingerprint: caKeyFingerprint(),
                     tlsFingerprint,
                     caUrl: localCaPem ? '/lamsa-ca.pem' : null,
                     issuedAt: new Date().toISOString()
@@ -1663,6 +1664,7 @@ export function createLocalService({
                 json(res, 200, {
                     ok: true, tenantId: tenantSlug,
                     caFingerprint: localCaFingerprint,
+                    caKeyFingerprint: caKeyFingerprint(),
                     tlsFingerprint,
                     challenge,
                     algorithm: 'RSASSA-PKCS1-v1_5-SHA256',
@@ -1795,7 +1797,8 @@ export function createLocalService({
                     ok: true, code, expiresIn: Math.floor(PAIRING_TTL_MS / 1000),
                     expiresAt: new Date(expiresAt).toISOString(),
                     tenantId: tenantSlug, service,
-                    caFingerprint: localCaFingerprint
+                    caFingerprint: localCaFingerprint,
+                    caKeyFingerprint: caKeyFingerprint()
                 });
                 return;
             }
@@ -1821,6 +1824,14 @@ export function createLocalService({
                     json(res, 409, {
                         ok: false, error: 'CA_FINGERPRINT_MISMATCH',
                         message: 'بصمة شهادة الخادم لا تطابق البصمة الموثوقة في رمز الإقران — لا تتصل بهذا الخادم'
+                    });
+                    return;
+                }
+                const suppliedKeyFingerprint = String(body.caKeyFingerprint || '').replace(/:/g, '').toLowerCase();
+                if (!suppliedKeyFingerprint || suppliedKeyFingerprint !== caKeyFingerprint()) {
+                    json(res, 409, {
+                        ok: false, error: 'CA_KEY_FINGERPRINT_MISMATCH',
+                        message: 'مفتاح هوية الخادم لا يطابق المفتاح الموثوق في رمز الإقران'
                     });
                     return;
                 }
@@ -1856,7 +1867,8 @@ export function createLocalService({
                     ok: true, deviceKey: created.key, deviceId: created.device.id,
                     tenantId: tenantSlug, service,
                     caUrl: `${service}/lamsa-ca.pem`,
-                    caFingerprint: localCaFingerprint
+                    caFingerprint: localCaFingerprint,
+                    caKeyFingerprint: caKeyFingerprint()
                 });
                 return;
             }
@@ -6406,13 +6418,19 @@ export function createLocalService({
      * تحديث هوية CA حياً بعد تدوير الشهادة. لا تُستدعى إلا من المضيف
      * المحلي بعد توليد CA جديد؛ الأجهزة القديمة يجب أن تعيد الإقران.
      */
+    function caKeyFingerprint() {
+        return typeof caPublicKeyDer === 'string' && caPublicKeyDer
+            ? crypto.createHash('sha256').update(Buffer.from(caPublicKeyDer, 'base64')).digest('hex')
+            : null;
+    }
+
     function updateIdentity(next = {}) {
         if (Object.prototype.hasOwnProperty.call(next, 'localCaPem')) localCaPem = next.localCaPem;
         if (Object.prototype.hasOwnProperty.call(next, 'localCaFingerprint')) localCaFingerprint = next.localCaFingerprint;
         if (Object.prototype.hasOwnProperty.call(next, 'tlsFingerprint')) tlsFingerprint = next.tlsFingerprint;
         if (Object.prototype.hasOwnProperty.call(next, 'caPublicKeyDer')) caPublicKeyDer = next.caPublicKeyDer;
         if (Object.prototype.hasOwnProperty.call(next, 'identitySigner')) identitySigner = next.identitySigner;
-        return { caFingerprint: localCaFingerprint, tlsFingerprint };
+        return { caFingerprint: localCaFingerprint, caKeyFingerprint: caKeyFingerprint(), tlsFingerprint };
     }
 
     function close() {

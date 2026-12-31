@@ -8,6 +8,7 @@
     const trustBox = document.getElementById('trust');
     const expectedEl = document.getElementById('expected');
     const actualEl = document.getElementById('actual');
+    const expectedKeyEl = document.getElementById('expected-key');
     const trustMessage = document.getElementById('trust-message');
 
     const params = new URLSearchParams(location.search);
@@ -16,7 +17,10 @@
 
     const normalize = value => String(value || '').replace(/:/g, '').replace(/\s+/g, '').toLowerCase();
     const expectedFingerprint = normalize(params.get('fp'));
+    const expectedKeyFingerprint = normalize(params.get('kp'));
     let actualFingerprint = '';
+    let actualKeyFingerprint = '';
+    let actualPublicKey = '';
     let trusted = false;
 
     function showError(message) {
@@ -31,14 +35,17 @@
         button.disabled = !ok;
     }
 
+    async function sha256Hex(bytes) {
+        const digest = await crypto.subtle.digest('SHA-256', bytes);
+        return Array.from(new Uint8Array(digest)).map(byte => byte.toString(16).padStart(2, '0')).join('');
+    }
+
     async function sha256Pem(pem) {
         const base64 = String(pem)
             .replace(/-----BEGIN CERTIFICATE-----/g, '')
             .replace(/-----END CERTIFICATE-----/g, '')
             .replace(/\s+/g, '');
-        const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
-        const digest = await crypto.subtle.digest('SHA-256', bytes);
-        return Array.from(new Uint8Array(digest)).map(byte => byte.toString(16).padStart(2, '0')).join('');
+        return sha256Hex(Uint8Array.from(atob(base64), character => character.charCodeAt(0)));
     }
 
     function base64Bytes(value) {
@@ -49,9 +56,12 @@
         expectedEl.textContent = expectedFingerprint
             ? expectedFingerprint.match(/.{1,4}/g).join(' ')
             : 'غير موجود في الرابط';
-        if (!expectedFingerprint) {
+        expectedKeyEl.textContent = expectedKeyFingerprint
+            ? expectedKeyFingerprint.match(/.{1,4}/g).join(' ')
+            : 'غير موجود في الرابط';
+        if (!expectedFingerprint || !expectedKeyFingerprint) {
             actualEl.textContent = '—';
-            markTrusted(false, 'افتح هذه الصفحة من رمز QR الظاهر على جهاز الخادم، وليس برابط مكتوب يدوياً.');
+            markTrusted(false, 'رابط الإقران ناقص بصمة الشهادة أو مفتاح الهوية. افتح الصفحة من رمز QR جديد على جهاز الخادم.');
             return;
         }
         if (!window.crypto?.subtle) {
@@ -88,11 +98,18 @@
                 markTrusted(false, 'خطر: الخادم قدّم بصمة CA مختلفة عن البصمة الموجودة في QR.');
                 return;
             }
+            const keyBytes = base64Bytes(identity.caPublicKey);
+            actualPublicKey = String(identity.caPublicKey || '');
+            actualKeyFingerprint = await sha256Hex(keyBytes);
+            if (actualKeyFingerprint !== expectedKeyFingerprint || normalize(identity.caKeyFingerprint) !== expectedKeyFingerprint) {
+                markTrusted(false, 'خطر: مفتاح هوية الخادم لا يطابق المفتاح الموثوق في QR. لا تتابع.');
+                return;
+            }
             if (identity.algorithm !== 'RSASSA-PKCS1-v1_5-SHA256') {
                 throw new Error('خوارزمية إثبات الهوية غير مدعومة');
             }
             const publicKey = await crypto.subtle.importKey(
-                'spki', base64Bytes(identity.caPublicKey),
+                'spki', keyBytes,
                 { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']
             );
             const signatureOk = await crypto.subtle.verify(
@@ -103,7 +120,7 @@
                 markTrusted(false, 'خطر: توقيع هوية الخادم غير صالح. لا تتابع.');
                 return;
             }
-            markTrusted(true, 'الخادم موثوق: بصمة CA مطابقة وتوقيع ملكية المفتاح صالح. ثبّت CA على الجهاز ثم أكمل.');
+            markTrusted(true, 'الخادم موثوق: بصمة CA ومفتاح الهوية مطابقان، وتوقيع الملكية صالح. ثبّت CA على الجهاز ثم أكمل.');
         } catch (error) {
             actualEl.textContent = actualFingerprint
                 ? actualFingerprint.match(/.{1,4}/g).join(' ')
@@ -135,7 +152,8 @@
                 body: JSON.stringify({
                     code,
                     name: nameInput.value.trim() || 'جهاز شبكة',
-                    caFingerprint: actualFingerprint
+                    caFingerprint: actualFingerprint,
+                    caKeyFingerprint: actualKeyFingerprint
                 })
             });
             const result = await response.json().catch(() => ({}));
@@ -147,6 +165,7 @@
                 localStorage.setItem('lamsa-ops-tenant', String(result.tenantId || ''));
                 localStorage.setItem('lamsa-ops-device-key', String(result.deviceKey));
                 localStorage.setItem('lamsa-ops-ca-fingerprint', String(result.caFingerprint || actualFingerprint));
+                localStorage.setItem('lamsa-ops-ca-key', actualPublicKey);
                 localStorage.removeItem('lamsa-ops-email');
             } catch {
                 throw new Error('المتصفح يمنع التخزين المحلي؛ اسمح به ثم أعد المحاولة.');

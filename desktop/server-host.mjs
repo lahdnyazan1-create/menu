@@ -385,7 +385,7 @@ export function ensureTlsMaterial({ dataDir, root = ROOT, autoGenerate = true, s
     };
 }
 
-export function buildRuntime({ tenantId, pid, port, protocol, secure, dataDir, shutdownToken = null, caFingerprint = null, tlsFingerprint = null, startedAt = new Date().toISOString(), addresses = lanAddresses() }) {
+export function buildRuntime({ tenantId, pid, port, protocol, secure, dataDir, shutdownToken = null, caFingerprint = null, caKeyFingerprint = null, tlsFingerprint = null, startedAt = new Date().toISOString(), addresses = lanAddresses() }) {
     const base = `${protocol}://127.0.0.1:${port}`;
     const lan = addresses.map(address => `${protocol}://${address}:${port}`);
     return {
@@ -403,6 +403,7 @@ export function buildRuntime({ tenantId, pid, port, protocol, secure, dataDir, s
         caUrl: `${base}/lamsa-ca.pem`,
         lanCaUrl: lan[0] ? `${lan[0]}/lamsa-ca.pem` : null,
         caFingerprint,
+        caKeyFingerprint,
         tlsFingerprint,
         shutdownToken,
         dataDir,
@@ -467,6 +468,9 @@ export async function startServerHost({
         const caPublicKeyDer = caPem
             ? new crypto.X509Certificate(caPem).publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
             : null;
+        const caKeyFingerprint = caPublicKeyDer
+            ? crypto.createHash('sha256').update(Buffer.from(caPublicKeyDer, 'base64')).digest('hex')
+            : null;
         const signChallenge = challenge => crypto.sign(
             'sha256', Buffer.from(String(challenge)), fs.readFileSync(caKeyFile)
         ).toString('base64');
@@ -511,6 +515,7 @@ export async function startServerHost({
             dataDir,
             shutdownToken,
             caFingerprint,
+            caKeyFingerprint,
             tlsFingerprint
         });
         writeRuntime(dataDir, { ...runtime, caFile: material.caFile || null });
@@ -559,6 +564,13 @@ export async function startServerHost({
                     caFingerprint: material.caFile && fs.existsSync(material.caFile)
                         ? certificateFingerprint(fs.readFileSync(material.caFile, 'utf8'))
                         : runtime.caFingerprint,
+                    caKeyFingerprint: material.caFile && fs.existsSync(material.caFile)
+                        ? (() => {
+                            const pem = fs.readFileSync(material.caFile, 'utf8');
+                            const der = new crypto.X509Certificate(pem).publicKey.export({ type: 'spki', format: 'der' });
+                            return crypto.createHash('sha256').update(der).digest('hex');
+                        })()
+                        : runtime.caKeyFingerprint,
                     tlsFingerprint: material.certFile && fs.existsSync(material.certFile)
                         ? certificateFingerprint(fs.readFileSync(material.certFile, 'utf8'))
                         : runtime.tlsFingerprint
