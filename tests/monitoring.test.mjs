@@ -38,7 +38,8 @@ test('monitoring: الحمولة بلا PII وتوقيعها متحقق', () => 
         assert.equal(payload[field], undefined, `تسريب حقل ${field}`);
     }
     assert.equal(payload.tenantId, 'rest-a');
-    assert.equal(payload.health.pendingOps, 2);
+    assert.equal(payload.health.pendingOps, undefined, 'لا تُرسل طوابير تشغيل');
+    assert.equal(payload.health.salesToday, undefined, 'لا تُرسل مبيعات');
     const signature = monitoringSignature(payload, SECRET);
     assert.equal(verifyMonitoringSignature(payload, signature, SECRET), true);
     assert.equal(verifyMonitoringSignature(payload, signature, 'wrong'), false);
@@ -59,6 +60,8 @@ test('monitoring: heartbeat يرسل حمولة موقعة ويحفظ آخر ح�
         assert.equal(payload.customerName, undefined);
         assert.equal(payload.license.writable, true);
         assert.ok(payload.health.databaseBytes > 0);
+        assert.equal(payload.health.salesToday, undefined);
+        assert.equal(payload.health.pendingOps, undefined);
 
         const status = await t.call('GET', '/api/v1/monitoring/status');
         assert.equal(status.body.configured, true);

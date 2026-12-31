@@ -10,6 +10,7 @@ import { newId } from '../core/id.js';
 export const PRINTER_TYPES = Object.freeze({
     network: 'شبكة (ESC/POS)',
     file: 'ملف محلي',
+    system: 'طابعة النظام (USB/محلي)',
     browser: 'متصفح (يدوي من KDS)'
 });
 
@@ -47,6 +48,7 @@ export function normalizeKitchenPrinter(input = {}, { state = {}, now = new Date
     if (!(state.branches || []).some(branch => branch.id === printer.branchId)) throw new Error('الفرع غير موجود');
     if (printer.connectionType === 'network' && !printer.host) throw new Error('عنوان IP للطابعة مطلوب');
     if (printer.connectionType === 'file' && !printer.host) throw new Error('مسار ملف الطباعة مطلوب');
+    if (printer.connectionType === 'system' && !printer.host) throw new Error('اسم طابعة النظام مطلوب');
     const duplicateName = (state.kitchenPrinters || []).find(entry => entry.id !== printer.id
         && entry.branchId === printer.branchId && String(entry.name).trim() === printer.name);
     if (duplicateName) throw new Error('اسم الطابعة مستخدم في هذا الفرع');

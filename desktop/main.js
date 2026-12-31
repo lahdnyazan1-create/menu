@@ -24,6 +24,7 @@ const logFile = path.join(dataDir, 'desktop.log');
 const SMOKE = process.argv.includes('--smoke');
 let service = null;
 let mainWindow = null;
+let shutdownPromise = null;
 
 if (SMOKE) app.disableHardwareAcceleration();
 
@@ -56,8 +57,13 @@ async function ensureOwner(deviceKey, tenantId) {
             await provisionOwner({ db, email: 'owner@desktop.local', name: 'مالك المطعم', password });
             log('تم إنشاء حساب المالك المحلي');
         }
-        if (!db.verifyDeviceKey(deviceKey)) {
+        const existingDevice = db.deviceByKey(deviceKey);
+        if (!existingDevice) {
             db.createDevice({ name: 'جهاز سطح المكتب', key: deviceKey, platform: 'desktop', actor: 'desktop' });
+        } else if (existingDevice.status !== 'active') {
+            // لا نعيد إنشاء جهاز أُلغي من المنصة (تكرار المفتاح مرفوض)؛
+            // إعادة التفعيل تتم من لوحة المنصة لا بتجاوز محلي.
+            throw new Error('تم إلغاء جهاز سطح المكتب من المنصة — يلزم إعادة تفعيله من لوحة المطعم');
         }
         if (!db.getDoc('tenant', 'ops')) {
             db.applyCommit({
@@ -249,6 +255,7 @@ async function createWindow(port) {
         minWidth: 1024,
         minHeight: 680,
         title: 'Lamsa Desktop',
+        icon: path.join(ROOT, 'ops', 'icons', 'icon-512.png'),
         backgroundColor: '#121a21',
         show: false,
         webPreferences: {
@@ -320,10 +327,20 @@ if (!app.requestSingleInstanceLock()) {
         if (process.platform !== 'darwin') app.quit();
     });
 
-    app.on('before-quit', async () => {
-        if (service) {
-            try { await service.close(); } catch { /* ignore */ }
-            service = null;
-        }
+    // إغلاق آمن: أوقف الخدمة وأغلق SQLite قبل خروج العملية.
+    // before-quit لا ينتظر معالجاً async، لذلك نمنع الخروج مرة واحدة ثم نستأنفه.
+    app.on('before-quit', event => {
+        if (!service || shutdownPromise) return;
+        event.preventDefault();
+        shutdownPromise = service.close()
+            .catch(error => log('تعذّر إغلاق الخدمة بأمان', error?.message || String(error)))
+            .finally(() => {
+                service = null;
+                app.quit();
+            });
     });
+
+    for (const signal of ['SIGINT', 'SIGTERM']) {
+        process.on(signal, () => app.quit());
+    }
 }

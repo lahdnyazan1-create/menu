@@ -154,6 +154,7 @@ export function createLocalTransport({
         async devices() { return request('GET', '/api/devices'); },
         async createDevice(payload) { return request('POST', '/api/devices', payload); },
         async revokeDevice(id, reason = '') { return request('PATCH', '/api/devices', { id, revoke: true, reason }); },
+        async reactivateDevice(id) { return request('PATCH', '/api/devices', { id, reactivate: true }); },
         async renameDevice(id, name) { return request('PATCH', '/api/devices', { id, name }); },
         async rotateDeviceKey() { return request('POST', '/api/devices/rotate', {}); },
         async backup({ encrypt = false } = {}) {

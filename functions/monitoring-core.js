@@ -34,10 +34,10 @@ export function buildMonitoringPayload(input = {}) {
             state: String(license.state || 'unknown').slice(0, 20),
             writable: license.writable !== false
         },
+        // حدود البيانات السحابية: لا مبيعات ولا حجم تشغيل ولا قائمة انتظار.
+        // المسموح: إصدار، حالة ترخيص، حجم قاعدة (حد تخزين تجاري)، عدد أجهزة.
         health: {
             databaseBytes: Number(input.health?.databaseBytes) || 0,
-            pendingOps: Number(input.health?.pendingOps) || 0,
-            salesToday: Number(input.health?.salesToday) || 0,
             devicesActive: Number(input.health?.devicesActive) || 0
         },
         alerts: Array.isArray(input.alerts) ? input.alerts.map(alert => String(alert).slice(0, 120)).slice(0, 20) : []

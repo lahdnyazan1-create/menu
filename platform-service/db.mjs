@@ -46,6 +46,8 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
     db.exec('PRAGMA journal_mode = WAL;');
     db.exec('PRAGMA synchronous = FULL;');
     db.exec('PRAGMA foreign_keys = ON;');
+    // انتظار قصير بدل فشل فوري إذا كان نسخ احتياطي/عملية أخرى تقرأ الملف.
+    db.exec('PRAGMA busy_timeout = 5000;');
     db.exec(`
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS docs (
@@ -121,6 +123,21 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         );
         CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start);
     `);
+    // نسخة أمان قبل أي ترقية مخطط — الترقية لا تحذف بيانات، لكن النسخة
+    // تضمن إمكانية الرجوع إذا فشل ترحيل على جهاز قديم.
+    const previousSchema = Number(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value || 0);
+    if (!created && previousSchema > 0 && previousSchema < SCHEMA_VERSION) {
+        try {
+            db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+            const safety = `${file}.pre-v${previousSchema}-${new Date().toISOString().replace(/[:.]/g, '-')}.bak`;
+            copyFileSync(file, safety);
+            const old = readdirSync(dir)
+                .filter(name => /^tenant\.db\.pre-v\d+-.*\.bak$/.test(name))
+                .sort()
+                .slice(0, -3);
+            for (const name of old) rmSync(path.join(dir, name), { force: true });
+        } catch { /* لا نمنع الترقية إن تعذّر النسخ؛ الترحيلات نفسها ذرّية */ }
+    }
     // ترحيلات البنية: فهارس قراءة من docs مع Triggers تحفظ التطابق (M1.11)
     runMigrations(db);
 
@@ -268,6 +285,15 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         db.prepare("UPDATE devices SET status = 'revoked', revoked_at = ?, revoked_by = ?, revoked_reason = ? WHERE id = ?")
             .run(new Date().toISOString(), String(actor), String(reason).slice(0, 200), id);
         audit({ actor, action: 'device.revoke', detail: id, meta: { reason } });
+        return getDevice(id);
+    }
+
+    function reactivateDevice(id, { actor = 'system' } = {}) {
+        const row = db.prepare('SELECT * FROM devices WHERE id = ?').get(id);
+        if (!row) throw Object.assign(new Error('الجهاز غير موجود'), { status: 404 });
+        db.prepare("UPDATE devices SET status = 'active', revoked_at = NULL, revoked_by = NULL, revoked_reason = NULL WHERE id = ?")
+            .run(id);
+        audit({ actor, action: 'device.reactivate', detail: id });
         return getDevice(id);
     }
 
@@ -1023,6 +1049,7 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         countDevices,
         touchDevice,
         revokeDevice,
+        reactivateDevice,
         rotateDeviceKey,
         renameDevice,
         sessionEpoch,

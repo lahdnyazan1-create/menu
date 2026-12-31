@@ -1,6 +1,6 @@
 {
     "name": "lamsa-menu",
-    "version": "1.0.0",
+    "version": "3.0.0",
     "private": true,
     "type": "module",
     "scripts": {
@@ -18,7 +18,7 @@
         "pwa:check": "node tools/build-pwa.mjs --check",
         "platform:cert": "node platform-service/make-cert.mjs",
         "desktop": "electron .",
-        "desktop:pack:win": "electron-packager . \"Lamsa Local\" --platform=win32 --arch=x64 --out=dist --overwrite --asar=false --icon=ops/icons/icon.ico --app-version=1.0.0 --ignore=\"^/(node_modules|functions|tests|docs|platform|r|local|tools|dist|desktop-build|\\.git|\\.github)(/|$)\" --ignore=\"\\.md$\" --ignore=\"^/(admin.html|run-tests.mjs|project_context.txt)$\"",
+        "desktop:pack:win": "electron-packager . \"Lamsa Local\" --platform=win32 --arch=x64 --out=dist --overwrite --icon=ops/icons/icon.ico --app-version=3.0.0 --ignore=\"^/(node_modules|functions|tests|docs|platform|r|local|tools|dist|desktop-build|\\.git|\\.github)(/|$)\" --ignore=\"\\.md$\" --ignore=\"^/(admin.html|run-tests.mjs|project_context.txt|menu-admin)(/|$)\" --ignore=\"^/js/menu-admin(/|$)\"",
         "test:rules": "node --test tests/rules-emulator.test.mjs",
         "desktop:installer:win": "powershell -ExecutionPolicy Bypass -File tools/windows/build-installer.ps1"
     },

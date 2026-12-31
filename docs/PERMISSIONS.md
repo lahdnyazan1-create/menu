@@ -162,3 +162,36 @@
   لا يوجد مسار API جديد في هذه الدفعة، لذا لا يمكن الاعتماد على الواجهة وحدها
   لمنع الوصول إلى بيانات موجودة أصلاً في حالة الجهاز.
 - XLSX يُبنى في المتصفح من نفس التقرير المعروض؛ لا يُرسل الملف إلى أي خدمة خارجية.
+
+## 10) قراءة الحالة `/api/state` والمنيو المستقل (الدفعات A/G)
+
+`GET /api/state` لم يعد يعيد كل المستندات:
+
+- لكل مخزن سياسة في `STATE_STORE_POLICIES` داخل `platform-service/server.mjs`.
+  المخزن غير المذكور = **مرفوض افتراضياً**.
+- مخازن أساسية لكل مستخدم: `tenant`, `settings`, `branches` (بالفرع),
+  `products`, `categories`, `fees`.
+- المخازن التشغيلية تتطلب صلاحية عرض مناسبة: `sales.view`, `inventory.view`,
+  `purchasing.view`, `accounting.view`, `tables.view`, `kitchen.view`,
+  `delivery.view`, `staff.view`, `audit.view`... إلخ.
+- كل مخزن مرتبط بالفرع يُرشَّح بـ`users.branch_ids` على السيرفر؛
+  `products` قد تكون عامة أو لفرع محدد.
+- حقول التكلفة/الهامش في المبيعات تُحذف من الاستجابة لمن لا يملك
+  `reports.view` أو `accounting.view` أو `accounting.journal` أو `finance.reports.view`.
+
+المنيو الإلكتروني المستقل:
+
+- لا يستخدم صلاحيات POS ولا ترخيص المطعم.
+- يتحقق من Firebase Auth + عضوية `tenants/{slug}/members/{uid}` + دور
+  owner/manager أو صلاحية `menu.manage`.
+- لوحة `menu-admin/` تنشر فقط `menu_versions/published` و`public/profile`
+  و`branding/published`؛ لا تقرأ/تكتب أي مخزن تشغيلي.
+
+## 11) الأجهزة — إعادة التفعيل
+
+- `PATCH /api/devices` مع `{ id, reactivate: true }` يعيد الجهاز الملغى إلى `active`.
+- يتطلب `devices.manage` ويفرض حد الأجهزة في الخطة (`409 LIMIT_EXCEEDED` عند التجاوز).
+- المفتاح السابق يبقى صالحاً بعد إعادة التفعيل (بصمة SHA-256 فقط محفوظة)؛
+  إن كان المفتاح مسروقاً فيجب تدويره بعد التفعيل.
+- `CURRENT_DEVICE` يمنع إلغاء الجهاز المستخدم الآن؛ إعادة تفعيل جهاز فعّال no-op.
+- كل إلغاء/إعادة تفعيل يُسجَّل في `audit_log` ويظهر في سجل شاشة الأجهزة.

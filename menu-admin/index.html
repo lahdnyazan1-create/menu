@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <meta name="theme-color" content="#121a21">
+    <link rel="icon" type="image/svg+xml" href="/r/icon.svg">
+    <title>Lamsa E-Menu — إدارة المنيو الإلكتروني</title>
+    <link rel="stylesheet" href="/ops/vendor/cairo/cairo.css">
+    <link rel="stylesheet" href="/ops/vendor/fa/all.min.css">
+    <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+    <div id="boot" class="boot"><div class="boot-card"><h1>Lamsa E-Menu</h1><p>جارٍ التحميل…</p></div></div>
+
+    <div id="login-view" class="login" hidden>
+        <form id="login-form" class="login-card">
+            <div class="logo"><i class="fa-solid fa-book-open"></i></div>
+            <h1>إدارة المنيو الإلكتروني</h1>
+            <p class="sub">خدمة مستقلة عن Lamsa Desktop وعن التراخيص. تعمل بحساب المطعم فقط.</p>
+            <label for="slug">معرّف المطعم (slug)</label>
+            <input id="slug" name="slug" required dir="ltr" placeholder="my-restaurant" autocomplete="organization">
+            <label for="email">البريد الإلكتروني</label>
+            <input id="email" name="email" type="email" required dir="ltr" autocomplete="username">
+            <label for="password">كلمة المرور</label>
+            <input id="password" name="password" type="password" required dir="ltr" autocomplete="current-password">
+            <button type="submit" class="btn primary" id="login-btn">دخول</button>
+            <div id="login-err" class="err" hidden></div>
+        </form>
+    </div>
+
+    <div id="app-view" class="app" hidden>
+        <aside class="sidebar">
+            <div class="brand"><span class="brand-badge"><i class="fa-solid fa-book-open"></i></span><div><strong>E-Menu</strong><small>منيو إلكتروني مستقل</small></div></div>
+            <div class="tenant-chip" id="tenant-chip"></div>
+            <nav id="nav">
+                <button data-tab="overview" class="active"><i class="fa-solid fa-gauge-high"></i> نظرة عامة</button>
+                <button data-tab="categories"><i class="fa-solid fa-layer-group"></i> الأقسام</button>
+                <button data-tab="items"><i class="fa-solid fa-utensils"></i> الأصناف</button>
+                <button data-tab="branding"><i class="fa-solid fa-palette"></i> الهوية والقالب</button>
+                <button data-tab="hours"><i class="fa-solid fa-clock"></i> الساعات واللغات</button>
+                <button data-tab="seo"><i class="fa-solid fa-magnifying-glass"></i> SEO والنطاق</button>
+                <button data-tab="publish"><i class="fa-solid fa-cloud-arrow-up"></i> النشر و QR</button>
+            </nav>
+            <div class="sidebar-foot"><div id="who" class="who"></div><button id="logout" class="btn ghost small"><i class="fa-solid fa-arrow-right-from-bracket"></i> خروج</button></div>
+        </aside>
+        <main class="main">
+            <header class="topbar">
+                <div><h2 id="page-title">نظرة عامة</h2><p id="page-sub">منيو إلكتروني يعمل بلا Desktop</p></div>
+                <div class="toolbar">
+                    <button id="save-draft" class="btn ghost"><i class="fa-solid fa-floppy-disk"></i> حفظ المسودة</button>
+                    <button id="publish" class="btn primary"><i class="fa-solid fa-cloud-arrow-up"></i> نشر</button>
+                </div>
+            </header>
+            <div id="status" class="status" hidden></div>
+            <div id="main"></div>
+        </main>
+    </div>
+
+    <script src="/shared/vendor/qrcode-generator.js"></script>
+    <script src="/shared/qrcode-lite.js"></script>
+    <script type="module" src="../js/menu-admin/app.js"></script>
+</body>
+</html>

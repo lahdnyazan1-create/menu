@@ -96,7 +96,8 @@ node platform-service/server.mjs --tenant rest-a --host 0.0.0.0 \
 | `LAMSA_PUBLISH_URL/SECRET` | النشر |
 | `LAMSA_DELIVERY_URL/SECRET` | تسليم الطلبات |
 | `LAMSA_LICENSE_URL/SECRET` | الترخيص |
-| `LAMSA_CLOUD_BACKUP_URL` | النسخ السحابي |
+| `LAMSA_CLOUD_BACKUP=1` | إذن صريح بالنسخ السحابي (معطّل افتراضياً) |
+| `LAMSA_CLOUD_BACKUP_URL` | عنوان النسخ السحابي |
 | `LAMSA_BACKUP_UPLOAD_SECRET` | توقيع النسخ |
 | `LAMSA_BACKUP_KEY` | تشفير النسخ (لا يُسجَّل) |
 

@@ -259,6 +259,63 @@ const EVENT_CHANNELS = Object.freeze({
 /** أدوار إدارية تملك كل الفروع ما لم يُضبط لها نطاق صريح. */
 const ALL_BRANCH_ROLES = new Set(['owner', 'manager', 'accountant']);
 
+/**
+ * سياسة قراءة /api/state لكل مخزن. Deny by default لمخزن غير معروف.
+ * permissions: أي واحدة تكفي. any:true = كل مستخدم مسجل (بيانات تشغيل أساسية).
+ * branch: نوع ربط الفرع للتصفية.
+ */
+const STATE_STORE_POLICIES = Object.freeze({
+    tenant: { any: true },
+    settings: { any: true },
+    branches: { any: true, branch: 'self' },
+    products: { any: true, branch: 'optionalBranchId' },
+    categories: { any: true },
+    fees: { any: true },
+    members: { permissions: ['staff.view', 'staff.manage'], branch: 'branchIds' },
+    sales: {
+        permissions: ['sales.view', 'reports.view', 'accounting.view', 'accounting.journal', 'finance.reports.view'],
+        branch: 'branchId'
+    },
+    payments: { permissions: ['sales.view', 'reports.view', 'accounting.view'], branch: 'branchId' },
+    refunds: { permissions: ['sales.view', 'sales.refund', 'reports.view', 'accounting.view'], branch: 'branchId' },
+    sessions: { permissions: ['shift.manage', 'pos.use', 'reports.view'], branch: 'branchId' },
+    customers: { permissions: ['customers.view', 'customers.manage', 'sales.create', 'reports.view'] },
+    coupons: { permissions: ['loyalty.manage', 'customers.view', 'reports.view'] },
+    items: { permissions: ['inventory.view', 'inventory.items.manage', 'inventory.receive', 'inventory.count', 'inventory.waste'] },
+    levels: { permissions: ['inventory.view', 'inventory.count'] },
+    stockMoves: { permissions: ['inventory.view', 'inventory.receive', 'inventory.count', 'inventory.waste'], branch: 'branchId' },
+    suppliers: { permissions: ['purchasing.view', 'purchasing.manage'] },
+    purchaseOrders: { permissions: ['purchasing.view', 'purchasing.manage'], branch: 'branchId' },
+    recipes: { permissions: ['recipes.view', 'recipes.manage'] },
+    accounts: { permissions: ['accounting.view', 'accounting.journal', 'finance.accounts.view', 'finance.accounts.manage', 'reports.view'] },
+    journals: { permissions: ['accounting.view', 'accounting.journal', 'reports.view'], branch: 'branchId' },
+    expenses: { permissions: ['accounting.view', 'accounting.journal', 'reports.view'], branch: 'branchId' },
+    financialAccounts: { permissions: ['finance.accounts.view', 'finance.accounts.manage', 'accounting.view'], branch: 'optionalBranchId' },
+    financialTransfers: { permissions: ['finance.transfers.create', 'finance.transfers.approve', 'finance.accounts.view'], branch: 'branchId' },
+    reconciliations: { permissions: ['finance.reconciliation.view', 'finance.reconciliation.manage'], branch: 'branchId' },
+    financialPeriods: { permissions: ['finance.periods.view', 'finance.periods.close', 'finance.periods.reopen'], branch: 'branchId' },
+    costCenters: { permissions: ['finance.cost-centers.view', 'finance.cost-centers.manage'] },
+    costAllocations: { permissions: ['finance.cost-centers.view', 'finance.cost-centers.manage'], branch: 'branchId' },
+    employeeAdvances: { permissions: ['staff.advances.view', 'staff.advances.create', 'staff.advances.approve', 'staff.advances.pay', 'staff.advances.settle'], branch: 'branchId' },
+    drivers: { permissions: ['delivery.view', 'delivery.assign', 'delivery.status'] },
+    deliveries: { permissions: ['delivery.view', 'delivery.assign', 'delivery.status', 'sales.view', 'reports.view'], branch: 'branchId' },
+    diningZones: { permissions: ['tables.view', 'tables.manage', 'tables.operate'], branch: 'branchId' },
+    diningTables: { permissions: ['tables.view', 'tables.manage', 'tables.operate'], branch: 'branchId' },
+    tableSessions: { permissions: ['tables.view', 'tables.operate', 'reports.view'], branch: 'branchId' },
+    reservations: { permissions: ['reservations.view', 'reservations.manage', 'tables.view'], branch: 'branchId' },
+    kitchenTickets: { permissions: ['kitchen.view', 'kitchen.update', 'kitchen.manage'], branch: 'branchId' },
+    kitchenPrinters: { permissions: ['kitchen.view', 'kitchen.printers.manage', 'kitchen.print'], branch: 'branchId' },
+    domains: { permissions: ['domains.manage', 'settings.view', 'settings.manage'] },
+    forecasts: { permissions: ['reports.view', 'reports.export'] },
+    auditLog: { permissions: ['audit.view'] }
+});
+
+function anyPermission(user, permissions = []) {
+    const list = user?.permissions || [];
+    if (list.includes('*')) return true;
+    return permissions.some(permission => list.includes(permission));
+}
+
 /** JSON قانوني (مفاتيح مرتبة) لبصمة الطلب — لا يعتمد على ترتيب الحقول */
 function stableStringify(value) {
     if (value === null || typeof value !== 'object') return JSON.stringify(value);
@@ -595,6 +652,8 @@ export function createLocalService({
         logger.warn(`         ${db.deviceKeyPlain}`);
     }
     let outbox = createOutbox({ db, logger });
+    const cloudBackupEnabled = () => process.env.LAMSA_CLOUD_BACKUP === '1';
+
     function outboxHandlers() {
         return {
             'menu.publish': async payload => {
@@ -606,6 +665,7 @@ export function createLocalService({
                 });
             },
             'backup.upload': async payload => {
+                if (!cloudBackupEnabled()) throw Object.assign(new Error('النسخ السحابي معطّل بقرار صريح'), { code: 'CLOUD_BACKUP_DISABLED' });
                 const endpoint = process.env.LAMSA_CLOUD_BACKUP_URL || null;
                 const secret = process.env.LAMSA_BACKUP_UPLOAD_SECRET || null;
                 if (!endpoint || !secret) throw Object.assign(new Error('رفع النسخ غير مهيأ'), { code: 'CLOUD_BACKUP_NOT_CONFIGURED' });
@@ -692,6 +752,27 @@ export function createLocalService({
         return scope.all || scope.ids.includes(String(branchId));
     }
 
+    /** طلب صندوق بلا فرع لا يظهر لمستخدم مقيّد بفرع. */
+    function inboxOrderVisible(scope, order) {
+        const branchId = order?.branchId || order?.branch || null;
+        if (!branchId) return Boolean(scope?.all);
+        return branchScopeAllows(scope, branchId);
+    }
+
+    /** فرع استعلام مقيّد: null = كل المسموح، أو {error} عند طلب خارج النطاق. */
+    function scopedBranchQuery(user, url) {
+        const scope = resolveUserBranchScope(user);
+        const requested = url.searchParams.get('branchId');
+        if (requested === 'all') return scope.all ? { branchId: null } : { error: 'BRANCH_FORBIDDEN' };
+        if (requested) {
+            return branchScopeAllows(scope, requested)
+                ? { branchId: requested }
+                : { error: 'BRANCH_FORBIDDEN' };
+        }
+        if (!scope.all && !scope.primary) return { error: 'NO_BRANCH_ACCESS' };
+        return { branchId: scope.all ? null : scope.primary };
+    }
+
     /** قائمة فروع للاستعلام: null = بلا قيد (كل المسموح)، [] = لا شيء. */
     function branchIdsForQuery(scope, requested = null) {
         if (requested) return branchScopeAllows(scope, requested) ? [String(requested)] : null;
@@ -703,6 +784,104 @@ export function createLocalService({
         if (raw == null) return null;
         const value = String(raw).trim();
         return value || null;
+    }
+
+    function canReadStateStore(user, store) {
+        if (!store) return false;
+        if ((user?.permissions || []).includes('*')) return true;
+        const policy = STATE_STORE_POLICIES[store];
+        if (!policy) return false; // Deny by default لأي مخزن غير مصرّح به.
+        if (policy.any === true) return true;
+        return anyPermission(user, policy.permissions || []);
+    }
+
+    function stateDocBranchAllowed(store, id, data, scope) {
+        if (!scope || scope.all) return true;
+        const policy = STATE_STORE_POLICIES[store];
+        if (!policy?.branch) return true;
+        if (policy.branch === 'self') return scope.ids.includes(String(id));
+        if (policy.branch === 'branchId') {
+            const branchId = data?.branchId == null ? null : String(data.branchId);
+            return Boolean(branchId) && scope.ids.includes(branchId);
+        }
+        if (policy.branch === 'optionalBranchId') {
+            const branchId = data?.branchId == null ? null : String(data.branchId);
+            return !branchId || scope.ids.includes(branchId);
+        }
+        if (policy.branch === 'branchIds') {
+            const ids = Array.isArray(data?.branchIds) ? data.branchIds.map(String) : [];
+            if (!ids.length) return false;
+            return ids.some(branchId => scope.ids.includes(branchId));
+        }
+        return false;
+    }
+
+    /** إخفاء التكلفة/الربح عمن لا يملك تقارير أو محاسبة، مع إبقاء بيانات البيع. */
+    function redactStateDoc(user, doc) {
+        if (!doc?.data || typeof doc.data !== 'object') return doc;
+        if (!['sales', 'refunds', 'payments'].includes(doc.store)) return doc;
+        if (anyPermission(user, ['reports.view', 'accounting.view', 'accounting.journal', 'finance.reports.view'])) return doc;
+        const clone = { ...doc.data };
+        for (const key of ['costTotal', 'cost', 'profit', 'grossProfit', 'margin', 'marginPct', 'costFees', 'costFeeTotal']) {
+            delete clone[key];
+        }
+        if (Array.isArray(clone.items)) {
+            clone.items = clone.items.map(item => {
+                if (!item || typeof item !== 'object') return item;
+                const line = { ...item };
+                for (const key of ['cost', 'costTotal', 'recipeCost', 'profit', 'margin']) delete line[key];
+                return line;
+            });
+        }
+        return { ...doc, data: clone };
+    }
+
+    function projectStateDoc(user, doc, scope) {
+        if (!doc || !canReadStateStore(user, doc.store)) return null;
+        if (!stateDocBranchAllowed(doc.store, doc.id, doc.data, scope)) return null;
+        return redactStateDoc(user, doc);
+    }
+
+    /** كتابة قديمة: نرفض أي تغيير صريح على فرع خارج النطاق. */
+    function findLegacyBranchViolation(scope, ops, current) {
+        if (!scope || scope.all) return null;
+        for (const op of ops || []) {
+            const store = String(op.store || '');
+            if (store === 'branches') {
+                if (!scope.ids.includes(String(op.id))) return { store, id: op.id };
+                continue;
+            }
+            const policy = STATE_STORE_POLICIES[store];
+            if (!policy?.branch || policy.branch === 'self') continue;
+            const data = op.type === 'delete'
+                ? (current?.[store] || []).find(doc => String(doc.id) === String(op.id))
+                : op.payload;
+            if (!data || typeof data !== 'object') continue;
+            if (policy.branch === 'branchIds') {
+                const ids = Array.isArray(data.branchIds) ? data.branchIds.map(String) : [];
+                if (ids.length && !ids.some(branchId => scope.ids.includes(branchId))) return { store, id: op.id };
+                continue;
+            }
+            const branchId = data.branchId == null ? null : String(data.branchId);
+            if (branchId && !scope.ids.includes(branchId)) return { store, id: op.id };
+        }
+        return null;
+    }
+
+    /** أي تغيير في مخزن مرتبط بالفرع يجب أن يقع داخل نطاق المستخدم. */
+    function findOutOfScopeChange(scope, changes, current) {
+        if (!scope || scope.all) return null;
+        for (const change of changes || []) {
+            const policy = STATE_STORE_POLICIES[change.store];
+            if (!policy?.branch) continue;
+            const data = change.type === 'delete'
+                ? (current?.[change.store] || []).find(doc => String(doc.id) === String(change.id))
+                : change.payload;
+            if (!stateDocBranchAllowed(change.store, change.id, data, scope)) {
+                return { store: change.store, id: change.id };
+            }
+        }
+        return null;
     }
 
     /** تحقق من نطاق فروع مُرسل من إدارة الموظفين. undefined = لا تغيير. */
@@ -724,7 +903,7 @@ export function createLocalService({
         const worker = createPrintWorker({
             queue: printQueue,
             getPrinters: currentPrinters,
-            adapter: createPrintAdapter(),
+            adapter: createPrintAdapter({ allowSystem: Boolean(desktopMode) }),
             intervalMs: 3000,
             onJob: ({ job, ok }) => {
                 if (!job) return;
@@ -1300,6 +1479,11 @@ export function createLocalService({
         // قيود المحاسبة والمخزون نظامية وتُنتج عن البيع نفسه.
         if (Array.isArray(authorizeStores)) gateOps = gateOps.filter(op => authorizeStores.includes(op.store));
         if (gateOps.length && !authorizeOps(res, user, gateOps)) return true;
+        const outOfScope = findOutOfScopeChange(resolveUserBranchScope(user), ops, current);
+        if (outOfScope) {
+            json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'العملية تمس فرعاً خارج نطاقك', store: outOfScope.store });
+            return true;
+        }
         const fingerprint = sha256(stableStringify({ ...body, idempotencyKey: undefined }));
         const key = `finance:${action}:${token}:${fingerprint.slice(0, 16)}`;
         // فرق مهم: db.applyCommit يكتب سطر _commit بالمفتاح الكامل، وسطراً
@@ -1421,6 +1605,17 @@ export function createLocalService({
                     return;
                 }
                 const device = db.getDevice(row.id);
+                // الجلسة التلقائية لا تتجاوز حد الأجهزة في خطة الاشتراك.
+                const deviceLimit = limitFor('devices');
+                const activeDevices = db.countDevices({ status: 'active' });
+                if (deviceLimit !== null && activeDevices > deviceLimit) {
+                    json(res, 403, {
+                        ok: false, error: 'LIMIT_EXCEEDED', resource: 'devices',
+                        limit: deviceLimit, current: activeDevices,
+                        message: 'تجاوزت خطة الاشتراك حد الأجهزة — أوقف جهازاً آخر أولاً'
+                    });
+                    return;
+                }
                 const { token, expiresAt } = issueToken({
                     uid: owner.id,
                     secret: db.serviceSecret(),
@@ -1587,16 +1782,14 @@ export function createLocalService({
                     return;
                 }
                 const state = entitlements();
-                const stats = db.stats();
                 const payload = buildMonitoringPayload({
                     tenantId,
                     installationId: db.installationId(),
                     version: String(req.headers['x-app-version'] || ''),
                     license: { state: state?.ent?.license?.state || 'unknown', writable: state?.ent?.writable !== false },
                     health: {
+                        // لا تُرسل مبيعات/طوابير تشغيل إلى السحابة — حدود البيانات.
                         databaseBytes: db.databaseBytes(),
-                        pendingOps: stats.pending,
-                        salesToday: db.countMonthlySales ? db.countMonthlySales() : 0,
                         devicesActive: db.countDevices ? db.countDevices() : 0
                     },
                     alerts: state?.ent?.writable === false ? ['license_read_only'] : []
@@ -2177,6 +2370,12 @@ export function createLocalService({
                         json(res, 404, { ok: false, error: 'ORDER_NOT_FOUND', message: 'الطلب غير موجود في الصندوق' });
                         return;
                     }
+                    let inboxOrder = {};
+                    try { inboxOrder = JSON.parse(row.payload) || {}; } catch { inboxOrder = {}; }
+                    if (!inboxOrderVisible(resolveUserBranchScope(user), inboxOrder)) {
+                        json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'الطلب يتبع فرعاً خارج نطاقك' });
+                        return;
+                    }
                     if (row.status === 'acked') {
                         json(res, 200, { ok: true, duplicate: true, order: { id: row.id, cloudId: row.cloud_id, status: row.status, ackAt: row.ack_at } });
                         return;
@@ -2224,18 +2423,27 @@ export function createLocalService({
                     const cursor = Number(rawCursor || 0);
                     const where = status === 'all' ? '' : 'WHERE status = ?';
                     const params = status === 'all' ? [] : [status];
-                    const total = Number(db.raw.prepare(`SELECT COUNT(*) AS n FROM online_order_inbox ${where}`).get(...params).n);
-                    const rows = db.raw.prepare(`SELECT * FROM online_order_inbox ${where} ORDER BY received_at DESC, id DESC LIMIT ? OFFSET ?`)
-                        .all(...params, limit, cursor)
-                        .map(row => ({
-                            id: row.id, cloudId: row.cloud_id, source: row.source, status: row.status,
-                            receivedAt: row.received_at, ackAt: row.ack_at, ackBy: row.ack_by,
-                            order: JSON.parse(row.payload)
-                        }));
+                    const inboxScope = resolveUserBranchScope(user);
+                    // الترشيح بالفرع يسبق الترقيم: total/hasMore/nextCursor
+                    // يجب أن تصف الصفوف المسموح بها فقط، لا كل صفوف القاعدة.
+                    const permitted = db.raw.prepare(`SELECT * FROM online_order_inbox ${where} ORDER BY received_at DESC, id DESC LIMIT 10000`)
+                        .all(...params)
+                        .map(row => {
+                            let order = {};
+                            try { order = JSON.parse(row.payload) || {}; } catch { order = {}; }
+                            return {
+                                id: row.id, cloudId: row.cloud_id, source: row.source, status: row.status,
+                                receivedAt: row.received_at, ackAt: row.ack_at, ackBy: row.ack_by,
+                                order
+                            };
+                        })
+                        .filter(row => inboxOrderVisible(inboxScope, row.order));
+                    const total = permitted.length;
+                    const rows = permitted.slice(cursor, cursor + limit);
+                    const hasMore = cursor + limit < total;
                     json(res, 200, {
-                        ok: true, rows, total,
-                        hasMore: cursor + limit < total,
-                        nextCursor: cursor + limit < total ? cursor + limit : null
+                        ok: true, rows, total, hasMore,
+                        nextCursor: hasMore ? cursor + limit : null
                     });
                     return;
                 }
@@ -2489,7 +2697,34 @@ export function createLocalService({
                     limit = Number(rawLimit);
                 }
                 try {
-                    json(res, 200, { ok: true, ...db.state({ since: Number(raw), limit }) });
+                    // قراءة مقيّدة: لا نُرسل كامل قاعدة البيانات إلى أي مستخدم.
+                    // كل مخزن له صلاحية قراءة، ثم نطاق الفروع، ثم تنقيح الحقول الحساسة.
+                    const scope = resolveUserBranchScope(user);
+                    const docs = [];
+                    let cursor = Number(raw);
+                    let hasMore = false;
+                    let pages = 0;
+                    do {
+                        const remaining = Math.max(1, limit - docs.length);
+                        const page = db.state({ since: cursor, limit: remaining });
+                        for (const doc of page.docs || []) {
+                            const projected = projectStateDoc(user, doc, scope);
+                            if (projected) docs.push(projected);
+                        }
+                        cursor = page.cursor;
+                        hasMore = Boolean(page.hasMore);
+                        pages += 1;
+                    } while (hasMore && docs.length < limit && pages < 25);
+                    json(res, 200, {
+                        ok: true,
+                        tenantId: db.tenantId,
+                        cursor,
+                        docs,
+                        hasMore,
+                        pageSize: limit,
+                        nextCursor: hasMore ? cursor : null,
+                        branchScope: { all: scope.all, ids: scope.ids, primary: scope.primary, source: scope.source }
+                    });
                 } catch (error) {
                     json(res, 400, { ok: false, error: 'INVALID_STATE_QUERY', message: error.message || 'استعلام حالة غير صالح' });
                 }
@@ -2519,6 +2754,21 @@ export function createLocalService({
                     return;
                 }
                 const fingerprint = saleRequestFingerprint(draftInput);
+                // الفرع سلطة سيرفر: لا يُقبل branchId من العميل خارج نطاق المستخدم.
+                const saleScope = resolveUserBranchScope(user);
+                const requestedBranch = draftInput.branchId == null || draftInput.branchId === ''
+                    ? null
+                    : String(draftInput.branchId);
+                if (requestedBranch && !branchScopeAllows(saleScope, requestedBranch)) {
+                    json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'لا تملك صلاحية البيع في هذا الفرع' });
+                    return;
+                }
+                const effectiveBranchId = requestedBranch || saleScope.primary;
+                if (!effectiveBranchId) {
+                    json(res, 422, { ok: false, error: 'NO_BRANCH_ACCESS', message: 'لا يوجد فرع متاح لهذا المستخدم' });
+                    return;
+                }
+                if (effectiveBranchId !== draftInput.branchId) draftInput.branchId = effectiveBranchId;
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
                 if (!requireOpenFinancialPeriod(res, current, draftInput.date || new Date())) return;
                 try {
@@ -2529,6 +2779,10 @@ export function createLocalService({
                 }
                 const existing = (current.sales || []).find(sale => sale.saleToken === token);
                 if (existing) {
+                    if (!branchScopeAllows(saleScope, existing.branchId)) {
+                        json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'الفاتورة تتبع فرعاً خارج نطاقك' });
+                        return;
+                    }
                     if (!existing.saleFingerprint || existing.saleFingerprint !== fingerprint) {
                         json(res, 409, {
                             ok: false,
@@ -2688,6 +2942,10 @@ export function createLocalService({
                 const sale = (current.sales || []).find(item => item.id === saleId);
                 if (!sale) {
                     json(res, 404, { ok: false, error: 'SALE_NOT_FOUND', message: 'الفاتورة غير موجودة' });
+                    return;
+                }
+                if (!branchScopeAllows(resolveUserBranchScope(user), sale.branchId)) {
+                    json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'الفاتورة تتبع فرعاً خارج نطاقك' });
                     return;
                 }
                 if (!requireOpenFinancialPeriod(res, current, body.date || new Date())) return;
@@ -3312,9 +3570,19 @@ export function createLocalService({
             if (req.method === 'GET' && (url.pathname === '/api/v1/journals' || url.pathname === '/api/v1/accounting/trial-balance')) {
                 if (!requirePermission(res, user, 'accounting.view')) return;
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
-                const branchId = url.searchParams.get('branchId');
-                if (branchId && !(current.branches || []).some(branch => branch.id === branchId)) {
+                const requestedBranch = url.searchParams.get('branchId');
+                const scope = resolveUserBranchScope(user);
+                if (requestedBranch && !(current.branches || []).some(branch => branch.id === requestedBranch)) {
                     json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                if (requestedBranch && !branchScopeAllows(scope, requestedBranch)) {
+                    json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'الفرع خارج نطاقك' });
+                    return;
+                }
+                const branchId = requestedBranch || (scope.all ? null : scope.primary);
+                if (!branchId && !scope.all) {
+                    json(res, 422, { ok: false, error: 'NO_BRANCH_ACCESS', message: 'لا يوجد فرع متاح' });
                     return;
                 }
                 if (url.pathname === '/api/v1/accounting/trial-balance') {
@@ -3483,7 +3751,12 @@ export function createLocalService({
             if (req.method === 'GET' && (url.pathname === '/api/v1/vat/summary' || url.pathname === '/api/v1/fiscal-periods')) {
                 if (!requirePermission(res, user, 'accounting.view')) return;
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
-                const branchId = url.searchParams.get('branchId');
+                const scopedBranch = scopedBranchQuery(user, url);
+                if (scopedBranch.error) {
+                    json(res, 403, { ok: false, error: scopedBranch.error, message: 'الفرع خارج نطاقك' });
+                    return;
+                }
+                const branchId = scopedBranch.branchId;
                 if (branchId && !(current.branches || []).some(branch => branch.id === branchId)) {
                     json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
                     return;
@@ -3645,12 +3918,17 @@ export function createLocalService({
             if (req.method === 'GET' && url.pathname === '/api/v1/finance/summary') {
                 if (!requirePermission(res, user, 'finance.accounts.view')) return;
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const scopedBranch = scopedBranchQuery(user, url);
+                if (scopedBranch.error) {
+                    json(res, 403, { ok: false, error: scopedBranch.error, message: 'الفرع خارج نطاقك' });
+                    return;
+                }
                 json(res, 200, {
                     ok: true,
                     ...financeSummary(current, {
                         from: url.searchParams.get('from') || null,
                         to: url.searchParams.get('to') || null,
-                        branchId: url.searchParams.get('branchId') || null
+                        branchId: scopedBranch.branchId
                     })
                 });
                 return;
@@ -3738,12 +4016,17 @@ export function createLocalService({
             if (req.method === 'GET' && url.pathname === '/api/v1/finance/transfers') {
                 if (!requirePermission(res, user, 'finance.accounts.view')) return;
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const scopedBranch = scopedBranchQuery(user, url);
+                if (scopedBranch.error) {
+                    json(res, 403, { ok: false, error: scopedBranch.error, message: 'الفرع خارج نطاقك' });
+                    return;
+                }
                 json(res, 200, {
                     ok: true,
                     ...transferReport(current, {
                         from: url.searchParams.get('from') || null,
                         to: url.searchParams.get('to') || null,
-                        branchId: url.searchParams.get('branchId') || null
+                        branchId: scopedBranch.branchId
                     })
                 });
                 return;
@@ -3981,12 +4264,17 @@ export function createLocalService({
                 if (!requirePermission(res, user, 'finance.cost-centers.view')) return;
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
                 if (url.pathname === '/api/v1/finance/cost-centers/report') {
+                    const scopedBranch = scopedBranchQuery(user, url);
+                    if (scopedBranch.error) {
+                        json(res, 403, { ok: false, error: scopedBranch.error, message: 'الفرع خارج نطاقك' });
+                        return;
+                    }
                     json(res, 200, {
                         ok: true,
                         ...costCenterReport(current, {
                             from: url.searchParams.get('from') || null,
                             to: url.searchParams.get('to') || null,
-                            branchId: url.searchParams.get('branchId') || null
+                            branchId: scopedBranch.branchId
                         })
                     });
                     return;
@@ -4041,11 +4329,16 @@ export function createLocalService({
             if (req.method === 'GET' && (url.pathname === '/api/v1/finance/reports' || url.pathname === '/api/v1/finance/reports/cash-flow' || url.pathname === '/api/v1/finance/reports/commissions' || url.pathname === '/api/v1/finance/reports/branches' || url.pathname === '/api/v1/finance/reports/liquidity')) {
                 if (!requirePermission(res, user, 'finance.reports.view')) return;
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const scopedBranch = scopedBranchQuery(user, url);
+                if (scopedBranch.error) {
+                    json(res, 403, { ok: false, error: scopedBranch.error, message: 'الفرع خارج نطاقك' });
+                    return;
+                }
                 const range = defaultReportRange();
                 const options = {
                     from: url.searchParams.get('from') || range.from,
                     to: url.searchParams.get('to') || range.to,
-                    branchId: url.searchParams.get('branchId') || null,
+                    branchId: scopedBranch.branchId,
                     costCenterId: url.searchParams.get('costCenterId') || null,
                     accountId: url.searchParams.get('accountId') || null
                 };
@@ -4067,9 +4360,23 @@ export function createLocalService({
             if (req.method === 'GET' && url.pathname === '/api/v1/tables') {
                 if (!requirePermission(res, user, 'tables.view')) return;
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
-                const branchId = url.searchParams.get('branchId') || null;
-                if (branchId && branchId !== 'all' && !(current.branches || []).some(branch => branch.id === branchId)) {
+                const requestedBranch = url.searchParams.get('branchId') || null;
+                const scope = resolveUserBranchScope(user);
+                if (requestedBranch === 'all' && !scope.all) {
+                    json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'عرض كل الفروع غير مسموح' });
+                    return;
+                }
+                if (requestedBranch && requestedBranch !== 'all' && !(current.branches || []).some(branch => branch.id === requestedBranch)) {
                     json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                if (requestedBranch && requestedBranch !== 'all' && !branchScopeAllows(scope, requestedBranch)) {
+                    json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'الفرع خارج نطاقك' });
+                    return;
+                }
+                const branchId = requestedBranch || (scope.all ? null : scope.primary);
+                if (!branchId && !scope.all) {
+                    json(res, 422, { ok: false, error: 'NO_BRANCH_ACCESS', message: 'لا يوجد فرع متاح' });
                     return;
                 }
                 const now = new Date();
@@ -4171,6 +4478,12 @@ export function createLocalService({
                 const { state: next, ...result } = changed;
                 if (!next) {
                     json(res, 500, { ok: false, error: 'EMPTY_STATE', message: 'لم تُعد العملية حالة صالحة' });
+                    return;
+                }
+                const tableScope = resolveUserBranchScope(user);
+                const outOfScope = findOutOfScopeChange(tableScope, diffState(current, next), current);
+                if (outOfScope) {
+                    json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'العملية تمس فرعاً خارج نطاقك', store: outOfScope.store });
                     return;
                 }
                 commitFinance(res, {
@@ -4575,9 +4888,19 @@ export function createLocalService({
             if (req.method === 'GET' && url.pathname === '/api/v1/purchase-orders') {
                 if (!requirePermission(res, user, 'purchasing.view')) return;
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
-                const branchId = url.searchParams.get('branchId');
-                if (branchId && !(current.branches || []).some(branch => branch.id === branchId)) {
+                const requestedBranch = url.searchParams.get('branchId');
+                const scope = resolveUserBranchScope(user);
+                if (requestedBranch && !(current.branches || []).some(branch => branch.id === requestedBranch)) {
                     json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                if (requestedBranch && !branchScopeAllows(scope, requestedBranch)) {
+                    json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'الفرع خارج نطاقك' });
+                    return;
+                }
+                const branchId = requestedBranch || (scope.all ? null : scope.primary);
+                if (!branchId && !scope.all) {
+                    json(res, 422, { ok: false, error: 'NO_BRANCH_ACCESS', message: 'لا يوجد فرع متاح' });
                     return;
                 }
                 const rawLimit = url.searchParams.get('limit');
@@ -4626,7 +4949,12 @@ export function createLocalService({
                 }
                 let result;
                 try {
-                    const branchId = body.branchId ? String(body.branchId) : (current.branches?.[0]?.id || null);
+                    const purchaseScope = resolveUserBranchScope(user);
+                    const requestedBranch = body.branchId ? String(body.branchId) : null;
+                    if (requestedBranch && !branchScopeAllows(purchaseScope, requestedBranch)) {
+                        throw Object.assign(new Error('الفرع خارج نطاقك'), { status: 403, code: 'BRANCH_FORBIDDEN' });
+                    }
+                    const branchId = requestedBranch || purchaseScope.primary || (current.branches?.[0]?.id || null);
                     if (!branchId || !(current.branches || []).some(branch => branch.id === branchId)) {
                         throw Object.assign(new Error('الفرع غير معروف'), { status: 400, code: 'UNKNOWN_BRANCH' });
                     }
@@ -4671,6 +4999,10 @@ export function createLocalService({
                 const order = (current.purchaseOrders || []).find(item => item.id === poId);
                 if (!order) {
                     json(res, 404, { ok: false, error: 'PURCHASE_NOT_FOUND', message: 'أمر الشراء غير موجود' });
+                    return;
+                }
+                if (!branchScopeAllows(resolveUserBranchScope(user), order.branchId)) {
+                    json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'أمر الشراء خارج نطاقك' });
                     return;
                 }
                 if (action === 'send') {
@@ -4782,9 +5114,19 @@ export function createLocalService({
             if (req.method === 'GET' && (url.pathname === '/api/v1/inventory/balances' || url.pathname === '/api/v1/inventory/movements')) {
                 if (!requirePermission(res, user, 'inventory.view')) return;
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
-                const branchId = url.searchParams.get('branchId');
-                if (branchId && !(current.branches || []).some(branch => branch.id === branchId)) {
+                const requestedBranch = url.searchParams.get('branchId');
+                const scope = resolveUserBranchScope(user);
+                if (requestedBranch && !(current.branches || []).some(branch => branch.id === requestedBranch)) {
                     json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                if (requestedBranch && !branchScopeAllows(scope, requestedBranch)) {
+                    json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'الفرع خارج نطاقك' });
+                    return;
+                }
+                const branchId = requestedBranch || (scope.all ? null : scope.primary);
+                if (!branchId && !scope.all) {
+                    json(res, 422, { ok: false, error: 'NO_BRANCH_ACCESS', message: 'لا يوجد فرع متاح' });
                     return;
                 }
                 if (url.pathname.endsWith('/balances')) {
@@ -4846,10 +5188,28 @@ export function createLocalService({
                 const priorKey = db.raw.prepare('SELECT key FROM ops_log WHERE key LIKE ? LIMIT 1')
                     .get(`inventory:${kind}:${token}:%`);
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
-                const branchId = body.branchId ? String(body.branchId) : (current.branches?.[0]?.id || null);
-                if (branchId && !(current.branches || []).some(branch => branch.id === branchId)) {
+                const inventoryScope = resolveUserBranchScope(user);
+                const requestedBranch = body.branchId ? String(body.branchId) : null;
+                if (requestedBranch && !(current.branches || []).some(branch => branch.id === requestedBranch)) {
                     json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
                     return;
+                }
+                if (requestedBranch && !branchScopeAllows(inventoryScope, requestedBranch)) {
+                    json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'الفرع خارج نطاقك' });
+                    return;
+                }
+                const branchId = requestedBranch || inventoryScope.primary || (current.branches?.[0]?.id || null);
+                if (!branchId) {
+                    json(res, 422, { ok: false, error: 'NO_BRANCH_ACCESS', message: 'لا يوجد فرع متاح' });
+                    return;
+                }
+                if (kind === 'transfers') {
+                    const fromBranchId = String(body.fromBranchId || '').trim();
+                    const toBranchId = String(body.toBranchId || '').trim();
+                    if (!branchScopeAllows(inventoryScope, fromBranchId) || !branchScopeAllows(inventoryScope, toBranchId)) {
+                        json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'التحويل يتطلب نطاقاً على الفرعين' });
+                        return;
+                    }
                 }
                 if (priorKey) {
                     if (priorKey.key !== idempotencyKey) {
@@ -5006,12 +5366,18 @@ export function createLocalService({
                     json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب (8 أحرف على الأقل)' });
                     return;
                 }
-                const branchId = String(body.branchId || '').trim();
+                const requestedBranch = String(body.branchId || '').trim();
                 const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
-                if (!branchId || !(current.branches || []).some(branch => branch.id === branchId)) {
+                const shiftScope = resolveUserBranchScope(user);
+                if (!requestedBranch || !(current.branches || []).some(branch => branch.id === requestedBranch)) {
                     json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
                     return;
                 }
+                if (!branchScopeAllows(shiftScope, requestedBranch)) {
+                    json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'الفرع خارج نطاقك' });
+                    return;
+                }
+                const branchId = requestedBranch;
                 const sessionId = `shift_${sha256(`shift-open:${token}`).slice(0, 24)}`;
                 const stored = db.getDoc('sessions', sessionId);
                 if (stored) {
@@ -5064,6 +5430,10 @@ export function createLocalService({
                         json(res, 404, { ok: false, error: 'SHIFT_NOT_FOUND', message: 'الوردية غير موجودة' });
                         return;
                     }
+                    if (!branchScopeAllows(resolveUserBranchScope(user), existing.branchId)) {
+                        json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'الوردية خارج نطاقك' });
+                        return;
+                    }
                     if (existing.status !== 'open') {
                         json(res, 200, { ok: true, duplicate: true, session: existing, totals: existing.totals || null });
                         return;
@@ -5114,6 +5484,10 @@ export function createLocalService({
                         json(res, 404, { ok: false, error: 'SHIFT_NOT_FOUND', message: 'الوردية غير موجودة' });
                         return;
                     }
+                    if (!branchScopeAllows(resolveUserBranchScope(user), session.branchId)) {
+                        json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'الوردية خارج نطاقك' });
+                        return;
+                    }
                     const sales = (current.sales || []).filter(sale => sale.sessionId === sessionId);
                     const totals = session.status === 'closed' && session.totals
                         ? session.totals
@@ -5140,6 +5514,10 @@ export function createLocalService({
                         json(res, 404, { ok: false, error: 'SHIFT_NOT_FOUND', message: 'الوردية غير موجودة' });
                         return;
                     }
+                    if (!branchScopeAllows(resolveUserBranchScope(user), session.branchId)) {
+                        json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'الوردية خارج نطاقك' });
+                        return;
+                    }
                     json(res, 200, { ok: true, session, totals: shiftSummary(current, session) });
                     return;
                 }
@@ -5158,6 +5536,16 @@ export function createLocalService({
                 const ops = Array.isArray(body.ops) ? body.ops : [];
                 if (!ops.length) { json(res, 400, { ok: false, error: 'INVALID_INPUT', message: 'لا توجد عمليات' }); return; }
                 if (!authorizeOps(res, user, ops)) return;
+                const legacyCurrent = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const legacyViolation = findLegacyBranchViolation(resolveUserBranchScope(user), ops, legacyCurrent);
+                if (legacyViolation) {
+                    json(res, 403, {
+                        ok: false, error: 'BRANCH_FORBIDDEN',
+                        message: 'العملية تمس فرعاً خارج نطاقك',
+                        store: legacyViolation.store
+                    });
+                    return;
+                }
                 // لا كتابة مالية مباشرة: الفواتير والمدفوعات والاستردادات
                 // تُنشأ فقط عبر نقاط الخدمة الخادمية التي تسعّر وتقيّد.
                 if (!allowLegacyFinancialWrites) {
@@ -5178,7 +5566,6 @@ export function createLocalService({
                     return;
                 }
                 // حتى المسار القديم لا يتجاوز حماية الفترة المقفلة أو حساباً معطّلاً.
-                const legacyCurrent = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
                 try {
                     for (const op of ops) {
                         if (op.store !== 'journals' || op.type === 'delete') continue;
@@ -5334,6 +5721,17 @@ export function createLocalService({
                 const body = await readBody(req);
                 const target = db.getDevice(body.id);
                 if (!target) { json(res, 404, { ok: false, error: 'NOT_FOUND' }); return; }
+                if (body.reactivate === true) {
+                    if (target.status === 'active') {
+                        json(res, 200, { ok: true, duplicate: true, device: target });
+                        return;
+                    }
+                    if (!ensureCapacity(res, 'devices', db.countDevices({ status: 'active' }), 1)) return;
+                    const reactivated = db.reactivateDevice(target.id, { actor: user.email });
+                    db.audit({ actor: user.email, action: 'device.reactivate.request', detail: target.id });
+                    json(res, 200, { ok: true, device: reactivated });
+                    return;
+                }
                 if (body.revoke === true) {
                     if (target.id === device.id) {
                         forbidden(res, 'CURRENT_DEVICE', 'لا يمكنك إلغاء الجهاز الذي تستخدمه الآن');
@@ -5578,13 +5976,21 @@ export function createLocalService({
                     ok: true,
                     backups: db.listBackups(),
                     encrypted: db.listEncryptedBackups(),
-                    cloud: { configured: cloudAgent.configured, last: cloudAgent.last() }
+                    cloud: {
+                        enabled: cloudBackupEnabled(),
+                        configured: cloudBackupEnabled() && cloudAgent.configured,
+                        last: cloudBackupEnabled() ? cloudAgent.last() : null
+                    }
                 });
                 return;
             }
 
             if (route === 'POST /api/backups/upload') {
                 if (!requirePermission(res, user, 'settings.manage')) return;
+                if (!cloudBackupEnabled()) {
+                    json(res, 410, { ok: false, error: 'CLOUD_BACKUP_DISABLED', message: 'النسخ السحابي لبيانات المطعم معطّل — استخدم نسخة محلية' });
+                    return;
+                }
                 const body = await readBody(req);
                 if (body.queue === true) {
                     const queued = outbox.enqueue('backup.upload', { name: String(body.name || '').trim() || null }, {
@@ -5614,6 +6020,10 @@ export function createLocalService({
 
             if (route === 'POST /api/backups/download') {
                 if (!requirePermission(res, user, 'settings.manage')) return;
+                if (!cloudBackupEnabled()) {
+                    json(res, 410, { ok: false, error: 'CLOUD_BACKUP_DISABLED', message: 'تنزيل النسخ السحابي معطّل — استخدم نسخة محلية' });
+                    return;
+                }
                 const body = await readBody(req);
                 const name = String(body.name || '').trim();
                 if (!/^[A-Za-z0-9._-]{1,160}\.enc$/.test(name)) {

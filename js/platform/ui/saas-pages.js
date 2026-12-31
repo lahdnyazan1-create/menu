@@ -508,7 +508,7 @@ function openAssignTemplateModal(ctx, template) {
 
 // ---------------- استوديو المنيو ----------------
 function renderMenuStudio(main, ctx) {
-    main.appendChild(pageHead('استوديو المنيو', 'الهوية والتخطيط والظهور — الأصناف والأسعار تُدار في Lamsa Local'));
+    main.appendChild(pageHead('استوديو المنيو', 'الهوية والتخطيط والظهور — الأصناف والأسعار تُدار في لوحة المنيو الإلكتروني المستقلة أو Lamsa Desktop'));
     const tenant = selectedTenant(ctx, 'menu');
     if (!tenant) { main.appendChild(empty('لا يوجد مطعم', 'fa-store')); return; }
     main.appendChild(tenantPicker(ctx, 'menu', () => ctx.render()));
@@ -551,6 +551,7 @@ function renderMenuStudio(main, ctx) {
     });
     const card = panel(`تجربة ${tenant.name}`, 'المعاينة تعرض النسخة المنشورة الحقيقية');
     card.appendChild(el('div', { class: 'toolbar', style: 'margin-bottom:10px' }, [
+        el('a', { class: 'btn small ghost', href: `/menu-admin/?tenant=${encodeURIComponent(tenant.id)}`, target: '_blank', rel: 'noopener' }, [el('i', { class: 'fa-solid fa-pen-to-square' }), 'لوحة المنيو المستقلة']),
         el('a', { class: 'btn small ghost', href: data.previewUrl || `/r/${tenant.id}`, target: '_blank', rel: 'noopener' }, [el('i', { class: 'fa-solid fa-arrow-up-right-from-square' }), 'فتح المنيو']),
         badge(data.published?.version ? `منشور v${data.published.version}` : 'لا نسخة منشورة', data.published?.version ? 'ok' : 'warn')
     ]));

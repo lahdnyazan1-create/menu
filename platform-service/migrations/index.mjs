@@ -23,8 +23,16 @@ export function runMigrations(db) {
     const ran = [];
     for (const migration of MIGRATIONS) {
         if (applied.has(migration.id)) continue;
-        migration.up(db);
-        ran.push(migration.id);
+        // كل ترحيل ذرّي: إما يُطبّق كاملاً مع تسجيله، أو يُلغى بلا آثار.
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            migration.up(db);
+            db.exec('COMMIT');
+            ran.push(migration.id);
+        } catch (error) {
+            try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+            throw error;
+        }
     }
     return ran;
 }

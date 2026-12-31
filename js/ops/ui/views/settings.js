@@ -168,6 +168,7 @@ export default {
             'devices-refresh': () => loadDevices(ctx, root),
             'add-device': () => openAddDevice(ctx, () => loadDevices(ctx, root)),
             'revoke-device': el => openRevokeDevice(ctx, el.dataset.id, el.dataset.name, () => loadDevices(ctx, root)),
+            'reactivate-device': el => openReactivateDevice(ctx, el.dataset.id, el.dataset.name, () => loadDevices(ctx, root)),
             'rotate-device': () => openRotateDevice(ctx, () => loadDevices(ctx, root)),
             'copy-device-key': el => copyDeviceKey(el),
             'goto-staff': () => { location.hash = '#/staff'; },
@@ -754,7 +755,10 @@ async function loadDevices(ctx, root) {
                 label: 'إجراء', width: '110px',
                 render: device => {
                     if (!canManage) return '';
-                    if (device.status !== 'active') return badge('موقوف', 'default');
+                    if (device.status !== 'active') {
+                        return `<button class="btn ghost sm" data-act="reactivate-device" data-id="${esc(device.id)}" data-name="${esc(device.name)}">
+                            <i class="fa-solid fa-rotate-left"></i><span>إعادة تفعيل</span></button>`;
+                    }
                     if (device.id === data.currentId) return `<span class="small muted">الحالي</span>`;
                     return `<button class="btn danger sm" data-act="revoke-device" data-id="${esc(device.id)}" data-name="${esc(device.name)}">
                         <i class="fa-solid fa-ban"></i><span>إلغاء</span></button>`;
@@ -862,7 +866,7 @@ function openRevokeDevice(ctx, id, name, done) {
     ctx.app.openModal({
         title: 'إلغاء جهاز',
         size: 'narrow',
-        body: `<p class="notice">سيتوقف اتصال <b>${esc(name || id)}</b> فوراً، وتُرفض كل طلباته حتى لو بقي مفتاحه محفوظاً. لا يمكن التراجع إلا بإضافة جهاز جديد.</p>`,
+        body: `<p class="notice">سيتوقف اتصال <b>${esc(name || id)}</b> فوراً، وتُرفض كل طلباته حتى لو بقي مفتاحه محفوظاً. يمكن إعادة تفعيله لاحقاً من نفس الشاشة إذا بقيت ضمن حد الأجهزة.</p>`,
         footer: `<button class="btn ghost" data-act="close-modal">تراجع</button>
             <button class="btn danger" data-act="confirm-revoke-device"><i class="fa-solid fa-ban"></i> إلغاء الجهاز</button>`,
         onMount(modalRoot) {
@@ -878,6 +882,34 @@ function openRevokeDevice(ctx, id, name, done) {
                     } catch (err) {
                         if (button) button.disabled = false;
                         ctx.app.toast(err?.message || 'تعذّر إلغاء الجهاز', 'danger');
+                    }
+                }
+            });
+        }
+    });
+}
+
+function openReactivateDevice(ctx, id, name, done) {
+    if (!ctx.app.can('devices.manage')) return ctx.app.toast('لا تملك صلاحية إدارة الأجهزة', 'danger');
+    ctx.app.openModal({
+        title: 'إعادة تفعيل جهاز',
+        size: 'narrow',
+        body: `<p class="notice">سيعود <b>${esc(name || id)}</b> للاتصال بمفتاحه السابق إذا كان لا يزال محفوظاً على الجهاز. يُحتسب من حد الأجهزة في باقتك.</p>`,
+        footer: `<button class="btn ghost" data-act="close-modal">تراجع</button>
+            <button class="btn primary" data-act="confirm-reactivate-device"><i class="fa-solid fa-rotate-left"></i> إعادة التفعيل</button>`,
+        onMount(modalRoot) {
+            bindActs(modalRoot, {
+                'confirm-reactivate-device': async () => {
+                    const button = modalRoot.querySelector('[data-act="confirm-reactivate-device"]');
+                    if (button) button.disabled = true;
+                    try {
+                        await ctx.app.transport.reactivateDevice(id);
+                        ctx.app.closeModal();
+                        ctx.app.toast('أُعيد تفعيل الجهاز', 'ok');
+                        done?.();
+                    } catch (err) {
+                        if (button) button.disabled = false;
+                        ctx.app.toast(err?.message || 'تعذّر إعادة تفعيل الجهاز', 'danger');
                     }
                 }
             });

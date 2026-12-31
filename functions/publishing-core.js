@@ -7,7 +7,13 @@ import crypto from 'node:crypto';
 
 const MAX_PRODUCTS = 3000;
 const MAX_CATEGORIES = 200;
-const PUBLIC_PRODUCT_FIELDS = ['id', 'name', 'cat', 'categoryId', 'category', 'desc', 'description', 'badge', 'img', 'image', 'images', 'active', 'available', 'prices', 'price', 'hasSizes', 'sizes', 'hasExtras', 'extraData', 'extras', 'modifiers', 'tags', 'order'];
+const PUBLIC_PRODUCT_FIELDS = [
+    'id', 'name', 'names', 'nameEn', 'cat', 'categoryId', 'category', 'desc', 'description',
+    'descEn', 'badge', 'img', 'image', 'images', 'active', 'available', 'soldOut',
+    'prices', 'price', 'hasSizes', 'sizes', 'hasExtras', 'extraData', 'extras',
+    'options', 'optionGroups', 'modifiers', 'tags', 'order', 'unit', 'calories',
+    'prepMinutes', 'allergens'
+];
 
 export function canonicalJson(value) {
     if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -67,8 +73,12 @@ export function normalizePublishPayload(input = {}) {
             categories: categories.slice(0, MAX_CATEGORIES).map(category => ({
                 id: String(category?.id || '').slice(0, 120),
                 name: String(category?.name || '').slice(0, 120),
+                nameEn: category?.nameEn ? String(category.nameEn).slice(0, 120) : null,
+                description: category?.description ? String(category.description).slice(0, 300) : null,
+                image: category?.image ? String(category.image).slice(0, 500) : null,
                 order: Number(category?.order ?? category?.sort) || 0,
                 sort: Number(category?.sort ?? category?.order) || 0,
+                active: category?.active !== false,
                 badge: category?.badge ? String(category.badge).slice(0, 20) : null
             })).filter(category => category.id),
             products: products.slice(0, MAX_PRODUCTS).map(sanitizePublicProduct).filter(product => product.id)

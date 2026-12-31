@@ -49,6 +49,7 @@ test('backup cloud: التحقق من HMAC/البصمة/الحجم', () => {
 test('backup cloud: رفع النسخة المشفرة من الخدمة إلى السحابة', async () => {
     const cloud = await cloudReceiver();
     process.env.LAMSA_BACKUP_KEY = KEY;
+    process.env.LAMSA_CLOUD_BACKUP = '1';
     process.env.LAMSA_CLOUD_BACKUP_URL = cloud.url;
     process.env.LAMSA_BACKUP_UPLOAD_SECRET = SECRET;
     const t = await bootTenant();
@@ -72,19 +73,21 @@ test('backup cloud: رفع النسخة المشفرة من الخدمة إلى 
         await t.stop();
         cloud.server.close();
         delete process.env.LAMSA_BACKUP_KEY;
+        delete process.env.LAMSA_CLOUD_BACKUP;
         delete process.env.LAMSA_CLOUD_BACKUP_URL;
         delete process.env.LAMSA_BACKUP_UPLOAD_SECRET;
     }
 });
 
-test('backup cloud: بلا إعداد ← 503، وفشل السحابة ← 502', async () => {
+test('backup cloud: معطّل افتراضياً ← 410، وفشل السحابة ← 502', async () => {
+    delete process.env.LAMSA_CLOUD_BACKUP;
     delete process.env.LAMSA_CLOUD_BACKUP_URL;
     delete process.env.LAMSA_BACKUP_UPLOAD_SECRET;
     const t = await bootTenant();
     try {
         const disabled = await t.call('POST', '/api/backups/upload', { name: 'x.enc' });
-        assert.equal(disabled.status, 503);
-        assert.equal(disabled.body.error, 'CLOUD_BACKUP_NOT_CONFIGURED');
+        assert.equal(disabled.status, 410);
+        assert.equal(disabled.body.error, 'CLOUD_BACKUP_DISABLED');
     } finally { await t.stop(); }
 
     const cloud = await cloudReceiver(({ res }) => {
@@ -93,6 +96,7 @@ test('backup cloud: بلا إعداد ← 503، وفشل السحابة ← 502'
     });
     const previousKey = process.env.LAMSA_BACKUP_KEY;
     process.env.LAMSA_BACKUP_KEY = KEY;
+    process.env.LAMSA_CLOUD_BACKUP = '1';
     process.env.LAMSA_CLOUD_BACKUP_URL = cloud.url;
     process.env.LAMSA_BACKUP_UPLOAD_SECRET = SECRET;
     const second = await bootTenant();
@@ -105,6 +109,7 @@ test('backup cloud: بلا إعداد ← 503، وفشل السحابة ← 502'
         cloud.server.close();
         if (previousKey === undefined) delete process.env.LAMSA_BACKUP_KEY;
         else process.env.LAMSA_BACKUP_KEY = previousKey;
+        delete process.env.LAMSA_CLOUD_BACKUP;
         delete process.env.LAMSA_CLOUD_BACKUP_URL;
         delete process.env.LAMSA_BACKUP_UPLOAD_SECRET;
     }
@@ -160,10 +165,12 @@ test('backup cloud: تنزيل النسخة المشفرة واستعادتها 
     const url = `http://127.0.0.1:${server.address().port}/backup`;
     const previous = {
         key: process.env.LAMSA_BACKUP_KEY,
+        flag: process.env.LAMSA_CLOUD_BACKUP,
         url: process.env.LAMSA_CLOUD_BACKUP_URL,
         secret: process.env.LAMSA_BACKUP_UPLOAD_SECRET
     };
     process.env.LAMSA_BACKUP_KEY = KEY;
+    process.env.LAMSA_CLOUD_BACKUP = '1';
     process.env.LAMSA_CLOUD_BACKUP_URL = url;
     process.env.LAMSA_BACKUP_UPLOAD_SECRET = SECRET;
     const t = await bootTenant({ serviceOptions: { autoStartDelivery: false, autoStartOutbox: false } });
@@ -203,6 +210,7 @@ test('backup cloud: تنزيل النسخة المشفرة واستعادتها 
         await t.stop();
         server.close();
         if (previous.key === undefined) delete process.env.LAMSA_BACKUP_KEY; else process.env.LAMSA_BACKUP_KEY = previous.key;
+        if (previous.flag === undefined) delete process.env.LAMSA_CLOUD_BACKUP; else process.env.LAMSA_CLOUD_BACKUP = previous.flag;
         if (previous.url === undefined) delete process.env.LAMSA_CLOUD_BACKUP_URL; else process.env.LAMSA_CLOUD_BACKUP_URL = previous.url;
         if (previous.secret === undefined) delete process.env.LAMSA_BACKUP_UPLOAD_SECRET; else process.env.LAMSA_BACKUP_UPLOAD_SECRET = previous.secret;
     }
