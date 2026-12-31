@@ -64,9 +64,28 @@ jobs:
       - name: Build Windows installer
         shell: pwsh
         run: |
-          powershell -ExecutionPolicy Bypass -File tools/windows/build-installer.ps1 `
-            -SkipPackage -Version 3.0.0 -Iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path "dist/installer/Lamsa-Setup-3.0.0.exe")) { throw "لم يُنتج مثبّت Windows" }
+          $log = Join-Path $env:RUNNER_TEMP "inno-build.log"
+          try {
+            powershell -ExecutionPolicy Bypass -File tools/windows/build-installer.ps1 `
+              -SkipPackage -Version 3.0.0 -Iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" 2>&1 |
+              Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { throw "فشل ISCC بالرمز $LASTEXITCODE" }
+            if (!(Test-Path "dist/installer/Lamsa-Setup-3.0.0.exe")) { throw "لم يُنتج مثبّت Windows" }
+          } catch {
+            Write-Host "INSTALLER_FAILED: $_"
+            if (Test-Path $log) { Get-Content $log -Tail 120 }
+            exit 1
+          }
+
+      - name: Upload installer diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inno-diagnostics
+          path: |
+            dist/installer/**
+            ${{ runner.temp }}/inno-build.log
+          if-no-files-found: warn
 
       - name: Zip portable app
         shell: pwsh
