@@ -1,0 +1,59 @@
+# تقرير مرحلة: خدمة المطعم الخلفية + شبكة LAN
+
+> الفرع: `arena/99270195-menu` · التاريخ: 2026-12-21
+> الحالات: **Implemented / Verified / Prepared / Blocked** — لا يُعدّ أي بند
+> Verified بدون اختبار فعلي.
+
+## ما تغيّر
+
+| الملف | التغيير | الحالة |
+|---|---|---|
+| `desktop/server-host.mjs` (جديد) | خدمة مستقلة: قفل، هوية، مفتاح جهاز، TLS (node-forge)، `runtime.json`، إقلاع بترخيص محفوظ، إيقاف لطيف | Implemented + Verified (Node) |
+| `desktop/main.js` | نافذة + Tray فقط؛ تكتشف/تبدأ الخدمة، watchdog، إقران QR، إيقاف صريح | Implemented؛ Electron GUI غير مختبَر |
+| `platform-service/server.mjs` | `POST /api/local/shutdown`، `POST /api/local/pair`، `POST /api/local/pair/claim`، `GET /lamsa-ca.pem`، `startupConfig`، خدمة `/shared/` | Implemented + Verified |
+| `tools/windows/Lamsa.iss` | Startup shortcut `--server`، قاعدة جدار حماية 8787، تشغيل الخلفية، إبقاء البيانات | Prepared؛ لم يُبنَ مثبّت |
+| `ops/pair.html`, `ops/pair-code.html`, `js/ops/pair*.js` | إقران جهاز LAN + QR + حفظ مفتاح الجهاز | Implemented + Verified (HTTP) |
+| `tests/desktop-*.test.mjs`, `tests/local-*.test.mjs` | قفل/ runtime /TLS/إقلاع مرخّص/إيقاف/إقران | Verified |
+| `docs/DESKTOP_APP.md`, `docs/LAN_DEPLOYMENT.md` | التشغيل والبنية والشبكة | مكتوب |
+
+## ما لم يتغيّر
+
+- مخطط SQLite: لا migration جديدة.
+- بيانات المطعم: تبقى في `%LOCALAPPDATA%\Lamsa Desktop\data\<tenant>\tenant.db`.
+- لا Firebase، لا نسخ سحابي إطلاقاً (حتى بدون متغير بيئة)، لا رفع بيانات تشغيلية.
+- الترخيص Ed25519 كما هو؛ المفتاح الخاص لا يدخل التطبيق.
+
+## التحقق المنفّذ
+
+```text
+npm test         529 إجمالاً / 520 ناجح / 0 فاشل / 9 متخطى
+npm run check    15/15
+npm run smoke    29/29
+npm run pwa:build 89 أصلاً • 6c7932269d36
+```
+
+اختبارات الخدمة الخلفية تشمل:
+
+- بدء HTTPS على منفذ عشوائي، `runtime.json`، ومنع نسخة ثانية بنفس القفل.
+- تحقق سلسلة الشهادة بـCA المحلية (TLS handshake صارم).
+- تطبيق `tenant-config.json` الموقّع عند الإقلاع قبل أي واجهة، ثم جلسة سطح مكتب.
+- إغلاق SQLite عبر رمز الإيقاف ثم خروج العملية بالرمز 0.
+- إقران جهاز: رمز 8 أرقام لمرة واحدة، حد محاولات، جهاز مستقل، ورفض الإعادة.
+
+## غير مختبَر / محجوب
+
+- **Electron GUI**: تعذّر تنزيل Electron binary في بيئة البناء (`fetch failed`)، لذا لم يُشغّل `electron .` أو `--smoke` داخل Electron.
+- **مثبّت Windows/Inno**: لم يُبنَ (لا Windows/ISCC في البيئة). الملف جاهز لكن لم يُتحقق منه ميدانياً.
+- **تثبيت CA على أجهزة LAN**: إجراء يدوي موثّق، لم يُجرّب على جهاز حقيقي.
+- **طابعات/أجهزة طرفية**: اختبارات المحاكي فقط، لا جهاز فعلي.
+- **خدمة Windows SCM**: لا توجد خدمة نظام؛ التشغيل عبر Startup shortcut بعد تسجيل الدخول. هذا حدّ معماري معروف.
+- **Windows Firewall/Startup**: لم يُختبرا بعد التثبيت الفعلي.
+
+## الخطوة التالية
+
+بناء `dist\installer\Lamsa-Setup-3.0.0.exe` على Windows، تثبيته كمسؤول، ثم:
+1. التحقق من Startup وخدمة 8787.
+2. استيراد ترخيص موقّع وإعادة تشغيل Windows.
+3. إقران جهاز LAN وتثبيت CA.
+4. إغلاق النافذة والتأكد أن الخدمة تعمل.
+5. إيقاف الخدمة من Tray والتأكد من إغلاق SQLite.

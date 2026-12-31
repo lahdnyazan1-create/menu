@@ -51,20 +51,30 @@ powershell -ExecutionPolicy Bypass -File tools/windows/build-installer.ps1 `
 3. اختياري: أيقونة سطح المكتب.
 4. عند التشغيل الأول تُنشأ قاعدة SQLite في:
    `%LOCALAPPDATA%\Lamsa Desktop\data`
-5. التطبيق يشغّل Local على `127.0.0.1` فقط ويفتح Ops.
+5. المثبّت ينشئ اختصار Startup باسم **Lamsa Server** يشغّل خدمة المطعم
+   الخلفية عند تسجيل الدخول، ويفتح نافذة Lamsa Desktop على
+   `https://127.0.0.1:8787/ops/?desktop=1`.
+6. إغلاق النافذة لا يوقف الخدمة. للإيقاف استخدم Tray ← «إيقاف خدمة المطعم…».
 
 ## 4. بيانات سطح المكتب
 
 | المسار | المحتوى |
 |---|---|
-| `...\data\desktop\tenant.db` | SQLite (WAL) |
+| `...\data\<tenantId>\tenant.db` | SQLite (WAL) |
 | `...\data\desktop-device-key.txt` | مفتاح الجهاز (صلاحيات مقيدة) |
-| `...\data\desktop.log` | سجل التشغيل |
-| `...\data\desktop\backups` | النسخ |
+| `...\data\runtime.json` | منفذ وعنوان الخدمة الحالية |
+| `...\data\server.lock` | قفل نسخة واحدة |
+| `...\data\tls\` | شهادة الخادم والـCA المحلية |
+| `...\data\desktop.log` / `server.log` | السجلات |
+| `...\data\<tenantId>\backups` | النسخ |
 
 **لا تنسخ مفتاح الجهاز إلى جهاز آخر.**
 
 ## 5. خادم LAN لعدة أجهزة
+
+> مسار الإنتاج الموصى به هو خدمة Lamsa Desktop الخلفية أعلاه. السكربت
+> `setup-windows.mjs` يبقى للتشغيل اليدوي/التشخيص. التفاصيل في
+> `docs/LAN_DEPLOYMENT.md`.
 
 ```powershell
 node platform-service/setup-windows.mjs --tenant bl-lbn --email owner@example.com --name "المالك"

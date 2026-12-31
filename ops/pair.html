@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>إقران جهاز Lamsa</title>
+    <style>
+        :root { color-scheme: light; --ink:#10221e; --muted:#5c6f68; --line:#d7e3de; --brand:#0f6b52; --bg:#f4f8f6; }
+        * { box-sizing: border-box; }
+        body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--bg); color:var(--ink); font-family:"Segoe UI", Tahoma, Arial, sans-serif; padding:24px; }
+        main { width:min(520px, 100%); background:#fff; border:1px solid var(--line); border-radius:18px; padding:28px; box-shadow:0 18px 50px rgba(16,34,30,.08); }
+        h1 { margin:0 0 8px; font-size:1.55rem; }
+        p { color:var(--muted); line-height:1.8; margin:0 0 18px; }
+        label { display:block; margin:14px 0 6px; font-weight:600; }
+        input { width:100%; padding:12px 14px; border:1px solid var(--line); border-radius:10px; font:inherit; background:#fbfdfc; }
+        input:focus { outline:2px solid rgba(15,107,82,.25); border-color:var(--brand); }
+        button { width:100%; margin-top:20px; padding:12px 16px; border:0; border-radius:10px; background:var(--brand); color:#fff; font:inherit; font-weight:700; cursor:pointer; }
+        button:disabled { opacity:.6; cursor:progress; }
+        .note { margin-top:18px; font-size:.9rem; color:var(--muted); }
+        .error { margin-top:14px; padding:12px; border-radius:10px; background:#fdecec; color:#8a1c1c; display:none; }
+        .error:not(:empty) { display:block; }
+        code { background:#eef6f2; padding:2px 6px; border-radius:6px; }
+    </style>
+</head>
+<body>
+<main>
+    <h1>إقران جهاز جديد</h1>
+    <p>أدخل رمز الإقران المكوّن من 8 أرقام الذي يظهر على جهاز الخادم في Lamsa Desktop ← Tray ← «إقران جهاز جديد…».</p>
+    <form id="pair-form" novalidate>
+        <label for="code">رمز الإقران</label>
+        <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="12345678" required>
+        <label for="name">اسم الجهاز (اختياري)</label>
+        <input id="name" name="name" maxlength="60" placeholder="كاشير الصالة">
+        <button id="submit" type="submit">إقران هذا الجهاز</button>
+        <div id="error" class="error" role="alert"></div>
+    </form>
+    <p class="note">
+        لا يحتوي هذا الرابط على كلمة مرور. بعد الإقران سجّل الدخول بحسابك الخاص
+        (وليس حساب المالك) من شاشة الدخول. إن ظهر تحذير شهادة، ثبّت شهادة
+        <a href="/lamsa-ca.pem">Lamsa CA</a> مرة واحدة على هذا الجهاز.
+    </p>
+</main>
+<script src="/js/ops/pair.js"></script>
+</body>
+</html>

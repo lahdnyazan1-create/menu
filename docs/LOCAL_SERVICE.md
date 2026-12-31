@@ -22,6 +22,15 @@ node platform-service/server.mjs --tenant rest-a --host 0.0.0.0 \
 
 بدون TLS خارج loopback → يرفض التشغيل. `--allow-insecure-network` للتطوير فقط.
 
+> **Lamsa Desktop** يشغّل نفس الخدمة كعملية خلفية مستقلة عبر
+> `desktop/server-host.mjs` (أو `Lamsa Local.exe --server`)، ويكتب
+> `runtime.json` ليكتشفه التطبيق وأجهزة LAN. لا تُشغّل نسخة ثانية على نفس
+> مجلد البيانات؛ `server.lock` يمنعها. راجع `docs/LAN_DEPLOYMENT.md`.
+>
+> نقاط إضافية في وضع سطح المكتب: `GET /lamsa-ca.pem` (الشهادة العامة)،
+> `POST /api/local/session` (loopback فقط)، و`POST /api/local/shutdown`
+> (loopback + رمز `shutdownToken` من `runtime.json`؛ يغلق SQLite بأمان).
+
 ## 2. البنية الداخلية
 
 | المكوّن | الوظيفة |
@@ -96,10 +105,10 @@ node platform-service/server.mjs --tenant rest-a --host 0.0.0.0 \
 | `LAMSA_PUBLISH_URL/SECRET` | النشر |
 | `LAMSA_DELIVERY_URL/SECRET` | تسليم الطلبات |
 | `LAMSA_LICENSE_URL/SECRET` | الترخيص |
-| `LAMSA_CLOUD_BACKUP=1` | إذن صريح بالنسخ السحابي (معطّل افتراضياً) |
-| `LAMSA_CLOUD_BACKUP_URL` | عنوان النسخ السحابي |
-| `LAMSA_BACKUP_UPLOAD_SECRET` | توقيع النسخ |
-| `LAMSA_BACKUP_KEY` | تشفير النسخ (لا يُسجَّل) |
+| `LAMSA_BACKUP_KEY` | تشفير النسخ المحلي (لا يُسجَّل) |
+
+> النسخ السحابي ممنوع نهائياً؛ لا متغير لتفعيله. مسارات
+> `/api/backups/upload|download` تعيد `410 CLOUD_BACKUP_DISABLED` دائماً.
 
 ## 8. الصحة والتشخيص
 

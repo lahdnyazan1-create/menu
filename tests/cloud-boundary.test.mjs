@@ -35,12 +35,13 @@ test('حدود السحابة: لا نسخ احتياطي سحابي لبيان�
     assert.match(block, /allow read: if false;/);
     assert.match(block, /allow write: if false;/);
     const indexJs = read('functions/index.js');
-    assert.match(indexJs, /cloudBackupEnabled = process\.env\.LAMSA_CLOUD_BACKUP === '1'/);
+    assert.match(indexJs, /cloudBackupEnabled = false/);
     assert.match(indexJs, /CLOUD_BACKUP_DISABLED/);
     assert.match(indexJs, /createMenuAdminFunctions/);
     const server = read('platform-service/server.mjs');
-    assert.match(server, /cloudBackupEnabled = \(\) => process\.env\.LAMSA_CLOUD_BACKUP === '1'/);
+    assert.match(server, /cloudBackupEnabled = \(\) => false/);
     assert.match(server, /CLOUD_BACKUP_DISABLED/);
+    assert.doesNotMatch(server, /LAMSA_CLOUD_BACKUP === '1'/);
 });
 
 test('حدود السحابة: إعدادات المطعم التشغيلية لا تُنشر عبر مسار المنيو', () => {
