@@ -30,7 +30,8 @@ import {
     receiveDirect, recordWaste, stockCount, transferStock, addInventoryItem,
     createPurchaseOrder, sendPurchaseOrder, receivePurchaseOrder, supplierBalance,
     collectReceivable, recordCustomerAdvance, applyCustomerCredit,
-    recordSupplierPrepayment, applySupplierPrepayment, shiftSummary
+    recordSupplierPrepayment, applySupplierPrepayment, shiftSummary,
+    recordShiftCashMovement
 } from '../js/ops/domain/operations.js';
 import {
     createEmployeeAdvance, updateEmployeeAdvance, approveEmployeeAdvance, payEmployeeAdvance,
@@ -5663,6 +5664,98 @@ export function createLocalService({
             }
 
             const shiftPath = url.pathname.match(/^\/api\/v1\/shifts\/([A-Za-z0-9:_\-.]{1,120})(\/close|\/z-report)?$/);
+            // ---- حركة نقدية صريحة داخل وردية: إيداع بنكي/عهدة/سحب ----
+            const shiftCashPath = url.pathname.match(/^\/api\/v1\/shifts\/([A-Za-z0-9:_\-.]{1,120})\/cash$/);
+            if (shiftCashPath && req.method === 'POST') {
+                if (!requirePermission(res, user, 'shift.manage')) return;
+                const sessionId = shiftCashPath[1];
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const direction = body.direction === 'in' ? 'in' : body.direction === 'out' ? 'out' : null;
+                const amount = Number(body.amount);
+                const counterAccount = String(body.counterAccount || '').trim();
+                const memo = String(body.memo || '').trim().slice(0, 240);
+                if (!direction) {
+                    json(res, 400, { ok: false, error: 'INVALID_DIRECTION', message: 'اتجاه الحركة يجب أن يكون in أو out' });
+                    return;
+                }
+                if (!Number.isInteger(amount) || amount <= 0 || amount > 100_000_000) {
+                    json(res, 400, { ok: false, error: 'INVALID_AMOUNT', message: 'المبلغ يجب أن يكون عدداً صحيحاً بالقرش' });
+                    return;
+                }
+                if (!counterAccount || !memo) {
+                    json(res, 400, { ok: false, error: 'INVALID_INPUT', message: 'الحساب المقابل وسبب الحركة مطلوبان' });
+                    return;
+                }
+                const fingerprint = sha256(stableStringify({ direction, amount, counterAccount, memo })).slice(0, 16);
+                const key = `shift-cash:${sessionId}:${token}:${fingerprint}`;
+                const prior = db.raw.prepare('SELECT key FROM ops_log WHERE key LIKE ? LIMIT 1').get(`shift-cash:${sessionId}:${token}:%`);
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const session = (current.sessions || []).find(item => item.id === sessionId);
+                if (!session) {
+                    json(res, 404, { ok: false, error: 'SHIFT_NOT_FOUND', message: 'الوردية غير موجودة' });
+                    return;
+                }
+                if (!branchScopeAllows(resolveUserBranchScope(user), session.branchId)) {
+                    json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'الوردية خارج نطاقك' });
+                    return;
+                }
+                if (prior) {
+                    if (prior.key !== key) {
+                        json(res, 409, { ok: false, error: 'IDEMPOTENCY_CONFLICT', message: 'نفس مفتاح الحركة استُخدم لطلب مختلف' });
+                        return;
+                    }
+                    const stored = db.raw.prepare('SELECT result FROM ops_log WHERE key = ?').get(key);
+                    const previous = stored ? JSON.parse(stored.result || '{}') : null;
+                    const appliedJournal = (previous?.applied || []).find(entry => entry.store === 'journals');
+                    const journal = appliedJournal
+                        ? (current.journals || []).find(entry => entry.id === appliedJournal.id) || null
+                        : null;
+                    json(res, 200, {
+                        ok: true, duplicate: true, journal,
+                        session, totals: shiftSummary(current, session, { useStored: false })
+                    });
+                    return;
+                }
+                let result;
+                try {
+                    result = recordShiftCashMovement(current, {
+                        sessionId, direction, amount, counterAccount, memo, by: user.email
+                    });
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'SHIFT_CASH_REJECTED', message: error?.message || 'تعذر تسجيل الحركة النقدية' });
+                    return;
+                }
+                const ops = diffState(current, result.state);
+                let committed;
+                try {
+                    committed = db.applyCommit({ idempotencyKey: key, actor: user.email, ops, atomic: true });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت الحركة النقدية' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّرت الوردية أثناء التسجيل — أعد المحاولة', conflicts: committed.conflicts });
+                    return;
+                }
+                db.audit({
+                    actor: user.email,
+                    action: `shift.cash_${direction}.v1`,
+                    detail: `${sessionId} • ${(amount / 100).toFixed(2)} • ${counterAccount}`,
+                    meta: { direction, amount, counterAccount, memo }
+                });
+                json(res, 200, {
+                    ok: true, duplicate: Boolean(committed.duplicate),
+                    journal: result.journal, session: result.session, totals: result.totals,
+                    cursor: committed.cursor
+                });
+                return;
+            }
+
             if (shiftPath) {
                 const sessionId = shiftPath[1];
                 const action = shiftPath[2] || '';

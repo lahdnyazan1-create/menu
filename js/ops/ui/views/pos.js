@@ -43,6 +43,37 @@ function ensureCart(ctx) {
     return ctx.vs.cart;
 }
 
+// مسودات الفواتير المعلّقة: تبقى على جهاز الكاشير (لا تُرسل مبالغ أو أسعار
+// كسلطة مالية). تُعاد التسعيرة من كتالوج السيرفر عند الاستئناف، ولا ينشأ
+// أي قيد أو حركة مخزون قبل الدفع الفعلي.
+const HOLD_LIMIT = 40;
+
+function holdStorageKey(ctx, branchId) {
+    const tenant = ctx.state.tenant?.slug || ctx.state.tenant?.id || 'local';
+    return `lamsa-pos-holds-v1:${tenant}:${branchId || 'main'}`;
+}
+
+function readHeldCarts(ctx, branchId) {
+    try {
+        const raw = localStorage.getItem(holdStorageKey(ctx, branchId));
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter(hold => hold && hold.id && hold.cart && Array.isArray(hold.cart.lines));
+    } catch {
+        return [];
+    }
+}
+
+function writeHeldCarts(ctx, branchId, holds) {
+    try {
+        localStorage.setItem(holdStorageKey(ctx, branchId), JSON.stringify(holds.slice(0, HOLD_LIMIT)));
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 function cartDraft(ctx, branchId) {
     const cart = ensureCart(ctx);
     const state = ctx.state;
@@ -89,11 +120,21 @@ export default {
         const visible = ctx.vs.category === 'all' ? products : products.filter(p => p.cat === ctx.vs.category);
 
         const { totals, warnings } = pricingFor(ctx, branchId);
+        const heldCount = readHeldCarts(ctx, branchId).length;
 
         ctx.vs.pageActions = [
             session
                 ? button({ label: 'إقفال الوردية', act: 'close-shift', tone: 'ghost', icon: 'clock' })
                 : button({ label: 'فتح وردية', act: 'open-shift', tone: 'primary', icon: 'lock-open' }),
+            session && ctx.app.canWrite('shift.manage')
+                ? button({ label: 'إيداع/سحب نقدي', act: 'cash-move', tone: 'ghost', icon: 'arrow-right-arrow-left' })
+                : '',
+            ctx.vs.cart.lines.length
+                ? button({ label: 'تعليق الفاتورة', act: 'hold-cart', tone: 'ghost', icon: 'pause' })
+                : '',
+            heldCount
+                ? button({ label: `المعلّقة (${heldCount})`, act: 'held-carts', tone: 'ghost', icon: 'clock-rotate-left' })
+                : '',
             button({ label: 'رسوم يدوية', act: 'manual-fees', tone: 'ghost', icon: 'plus' }),
             button({ label: 'إعفاء رسوم', act: 'waive-fees', tone: 'ghost', icon: 'percent' }),
             button({ label: 'مسح السلة', act: 'clear-cart', tone: 'ghost', icon: 'broom' })
@@ -106,6 +147,7 @@ export default {
                 ? `<span class="badge ok"><i class="fa-solid fa-circle"></i> وردية مفتوحة • ${esc(session.cashier)}</span><span class="notice">بدأت ${formatTime(session.openedAt)} • عهدة ${ctx.fmt(session.openingFloat)}</span>`
                 : `<span class="badge warn">لا وردية مفتوحة${ctx.settings.shift?.requireOpen !== false ? ' — يجب فتح وردية قبل البيع' : ' — الفواتير ستُسجّل بدون وردية'}</span>`}
             ${session ? '<button class="btn sm ghost" data-act="shift-report"><i class="fa-solid fa-print"></i> تقرير الوردية</button>' : ''}
+            ${session && ctx.app.canWrite('shift.manage') ? '<button class="btn sm ghost" data-act="cash-move"><i class="fa-solid fa-arrow-right-arrow-left"></i> إيداع/سحب نقدي</button>' : ''}
         </div>
         ${ctx.vs.creditIntent ? `<div class="banner warn" style="margin-bottom:10px"><i class="fa-solid fa-file-invoice-dollar"></i><div class="banner-text">
             <b>وضع البيع الآجل مفعّل</b><p>أضف الأصناف ثم اضغط الدفع — طريقة الدفع «آجل» مختارة مسبقاً وستُضاف الفاتورة إلى ذمم العميل.</p>
@@ -175,23 +217,103 @@ export default {
             if (panel) panel.innerHTML = cartPanel(ctx, branchId(), totals, warnings);
         }
 
-        function addProduct(productId) {
+        function productExtras(product) {
+            return (Array.isArray(product?.extras) ? product.extras : [])
+                .filter(extra => extra && String(extra.name || '').trim())
+                .map(extra => ({ name: String(extra.name).trim(), price: Math.max(0, Math.round(Number(extra.price) || 0)) }));
+        }
+
+        function productSizes(product) {
+            if (!product?.hasSizes) return [];
+            return Object.entries(product.prices || {})
+                .map(([name, price]) => ({ name, price: Number(price) || 0 }))
+                .filter(size => size.price >= 0);
+        }
+
+        function addConfiguredLine(product, { size = null, modifiers = [] } = {}) {
             const cart = ensureCart(ctx);
+            const signature = [product.id, size || '', ...modifiers.map(mod => mod.name).sort()].join('|');
+            const existing = cart.lines.find(line => (
+                [line.productId, line.size || '', ...(line.modifiers || []).map(mod => mod.name).sort()].join('|') === signature
+            ));
+            if (existing) {
+                existing.qty += 1;
+            } else {
+                const sizePrice = size ? Number((product.prices || {})[size]) : null;
+                cart.lines.push({
+                    productId: product.id,
+                    name: product.name,
+                    qty: 1,
+                    unitPrice: Math.round((Number.isFinite(sizePrice) ? sizePrice : productPrice(product)) * 100),
+                    modifiers: modifiers.map(mod => ({ name: mod.name, price: mod.price })),
+                    size,
+                    note: ''
+                });
+            }
+            repaintCart();
+        }
+
+        function openProductOptions(product) {
+            const sizes = productSizes(product);
+            const extras = productExtras(product);
+            const defaultSize = sizes.find(size => size.name === 'M')?.name || sizes[0]?.name || null;
+            ctx.app.openModal({
+                title: `خيارات ${product.name}`,
+                size: 'narrow',
+                body: `<div class="stack">
+                    <div class="notice">السعر النهائي يُحسب من كتالوج السيرفر عند الدفع — الخيارات هنا ليست سلطة تسعير.</div>
+                    ${sizes.length ? `<label class="field"><span class="field-label">الحجم</span>
+                        <select name="productSize">${sizes.map(size => `<option value="${esc(size.name)}" ${size.name === defaultSize ? 'selected' : ''}>${esc(size.name)} — ${ctx.fmt(Math.round(size.price * 100))}</option>`).join('')}</select></label>` : ''}
+                    ${extras.length ? `<div class="field"><span class="field-label">الإضافات</span>
+                        <div class="stack" style="gap:6px;margin-top:6px">
+                            ${extras.map(extra => `<label class="row" style="gap:8px;padding:7px 9px;border:1px solid var(--line);border-radius:9px">
+                                <input type="checkbox" name="productExtra" value="${esc(extra.name)}">
+                                <span style="flex:1">${esc(extra.name)}</span>
+                                <span class="mono">+${ctx.fmt(extra.price)}</span>
+                            </label>`).join('')}
+                        </div></div>` : ''}
+                    <div class="row between"><span class="notice">سعر الوحدة</span><b id="optionPrice">—</b></div>
+                </div>`,
+                footer: `<button class="btn ghost" data-act="cancel">إلغاء</button><button class="btn primary" data-act="add">إضافة إلى الفاتورة</button>`,
+                onMount(modalRoot) {
+                    const sizeSelect = modalRoot.querySelector('[name=productSize]');
+                    const priceLabel = modalRoot.querySelector('#optionPrice');
+                    const readModifiers = () => [...modalRoot.querySelectorAll('[name=productExtra]:checked')]
+                        .map(input => extras.find(extra => extra.name === input.value))
+                        .filter(Boolean);
+                    const unitPrice = () => {
+                        const base = sizeSelect ? Number((product.prices || {})[sizeSelect.value]) : productPrice(product);
+                        return Math.round(base * 100) + readModifiers().reduce((sum, extra) => sum + extra.price, 0);
+                    };
+                    const updatePrice = () => { priceLabel.textContent = ctx.fmt(unitPrice()); };
+                    sizeSelect?.addEventListener('change', updatePrice);
+                    modalRoot.querySelectorAll('[name=productExtra]').forEach(input => input.addEventListener('change', updatePrice));
+                    updatePrice();
+                    bindActs(modalRoot, {
+                        cancel: () => ctx.app.closeModal(),
+                        add: () => {
+                            addConfiguredLine(product, {
+                                size: sizeSelect?.value || null,
+                                modifiers: readModifiers()
+                            });
+                            ctx.app.closeModal();
+                        }
+                    });
+                }
+            });
+        }
+
+        function addProduct(productId) {
             const st = state();
             const product = (st.products || []).find(p => p.id === productId);
             if (!product) return;
-            const existing = cart.lines.find(l => l.productId === productId);
-            if (existing) existing.qty += 1;
-            else cart.lines.push({
-                productId,
-                name: product.name,
-                qty: 1,
-                unitPrice: Math.round(productPrice(product) * 100),
-                modifiers: [],
-                size: null,
-                note: ''
-            });
-            repaintCart();
+            if (product.active === false || product.soldOut === true) {
+                return ctx.app.toast(`الصنف «${product.name}» غير متاح للبيع`, 'warn');
+            }
+            if (productSizes(product).length > 1 || productExtras(product).length) {
+                return openProductOptions(product);
+            }
+            addConfiguredLine(product, { size: productSizes(product)[0]?.name || null });
         }
 
         function openManualFees() {
@@ -240,6 +362,156 @@ export default {
                     });
                 }
             });
+        }
+
+        function openHoldModal() {
+            const cart = ensureCart(ctx);
+            if (!cart.lines.length) return ctx.app.toast('السلة فارغة — لا شيء لتعليقه', 'warn');
+            const branchId = branchId();
+            const { totals } = pricingFor(ctx, branchId);
+            const defaultLabel = `فاتورة ${new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}`;
+            ctx.app.openModal({
+                title: 'تعليق الفاتورة',
+                size: 'narrow',
+                body: `<div class="stack">
+                    <div class="notice">تُحفظ المسودة على هذا الجهاز وتُعاد تسعيرتها من كتالوج السيرفر عند الاستئناف. لا يُرحّل أي قيد أو مخزون قبل الدفع.</div>
+                    <label class="field"><span class="field-label">اسم/مرجع الفاتورة المعلّقة</span>
+                        <input name="holdLabel" maxlength="80" value="${esc(defaultLabel)}" placeholder="طاولة 4 / أحمد / توصيل"></label>
+                    <dl class="kv">
+                        <div><dt>الأصناف</dt><dd>${num(totals.itemCount)}</dd></div>
+                        <div><dt>الإجمالي وقت التعليق</dt><dd>${ctx.fmt(totals.total)}</dd></div>
+                    </dl>
+                </div>`,
+                footer: `<button class="btn ghost" data-act="cancel">إلغاء</button><button class="btn primary" data-act="confirm"><i class="fa-solid fa-pause"></i> تعليق</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        cancel: () => ctx.app.closeModal(),
+                        confirm: () => {
+                            const label = String(modalRoot.querySelector('[name=holdLabel]').value || '').trim();
+                            if (label.length < 2) return ctx.app.toast('اكتب اسماً أو مرجعاً للفاتورة المعلّقة', 'warn');
+                            const holds = readHeldCarts(ctx, branchId);
+                            if (holds.length >= HOLD_LIMIT) {
+                                return ctx.app.toast(`وصلت للحد الأقصى (${HOLD_LIMIT}) — استأنف أو احذف فاتورة معلّقة أولاً`, 'danger');
+                            }
+                            const session = (state().sessions || []).find(entry => entry.status === 'open' && entry.branchId === branchId);
+                            const hold = {
+                                id: `hold_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                                label,
+                                at: new Date().toISOString(),
+                                branchId,
+                                sessionId: session?.id || null,
+                                cashier: ctx.app.user?.name || ctx.app.user?.email || 'cashier',
+                                total: totals.total,
+                                cart: JSON.parse(JSON.stringify(cart))
+                            };
+                            if (!writeHeldCarts(ctx, branchId, [hold, ...holds])) {
+                                return ctx.app.toast('تعذّر حفظ المسودة على هذا الجهاز — تحقق من مساحة التخزين', 'danger');
+                            }
+                            const keep = { channel: cart.channel, deliveryZone: cart.deliveryZone, distanceKm: cart.distanceKm };
+                            ctx.vs.cart = { ...defaultCart(state()), ...keep };
+                            ctx.app.closeModal();
+                            ctx.app.toast('تم تعليق الفاتورة — يمكنك استئنافها من زر «المعلّقة»', 'ok');
+                            ctx.app.rerender();
+                        }
+                    });
+                }
+            });
+        }
+
+        function openHeldCarts() {
+            const branchId = branchId();
+            const holds = readHeldCarts(ctx, branchId);
+            const rows = holds.map(hold => `
+                <div class="row between" style="gap:10px;padding:10px 0;border-bottom:1px solid var(--line);align-items:flex-start">
+                    <div style="min-width:0">
+                        <b>${esc(hold.label)}</b>
+                        <div class="notice">${num((hold.cart.lines || []).reduce((sum, line) => sum + (Number(line.qty) || 0), 0))} صنف • ${formatTime(hold.at)} • ${esc(hold.cashier || '—')}${hold.sessionId ? '' : ' • بلا وردية'}</div>
+                    </div>
+                    <div class="actions" style="flex-shrink:0">
+                        <button class="btn sm primary" data-act="recall-hold" data-id="${esc(hold.id)}">استئناف</button>
+                        <button class="icon-btn danger ghost" data-act="drop-hold" data-id="${esc(hold.id)}" title="حذف المسودة"><i class="fa-solid fa-trash"></i></button>
+                    </div>
+                </div>`).join('');
+            ctx.app.openModal({
+                title: `الفواتير المعلّقة (${holds.length})`,
+                body: `<div class="stack">${rows || emptyState('clock-rotate-left', 'لا فواتير معلّقة', 'علّق فاتورة من شريط الإجراءات لاستئنافها لاحقاً')}</div>`,
+                footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button>`,
+                onMount(modalRoot) {
+                    bindActs(modalRoot, {
+                        'recall-hold': el => recallHeldCart(el.dataset.id),
+                        'drop-hold': el => {
+                            const remaining = readHeldCarts(ctx, branchId).filter(hold => hold.id !== el.dataset.id);
+                            writeHeldCarts(ctx, branchId, remaining);
+                            ctx.app.closeModal();
+                            ctx.app.toast('حُذفت المسودة المعلّقة', 'ok');
+                            ctx.app.rerender();
+                        }
+                    });
+                }
+            });
+        }
+
+        function recallHeldCart(holdId) {
+            const branchId = branchId();
+            if (ensureCart(ctx).lines.length) {
+                return ctx.app.toast('السلة الحالية غير فارغة — علّقها أو امسحها قبل استئناف أخرى', 'warn');
+            }
+            const holds = readHeldCarts(ctx, branchId);
+            const hold = holds.find(entry => entry.id === holdId);
+            if (!hold) {
+                ctx.app.closeModal();
+                ctx.app.rerender();
+                return ctx.app.toast('المسودة لم تعد موجودة', 'warn');
+            }
+            const current = state();
+            const products = new Map((current.products || []).map(product => [product.id, product]));
+            const dropped = [];
+            const lines = (hold.cart.lines || []).map(line => {
+                const product = products.get(line.productId);
+                if (!product || product.active === false || product.soldOut === true) {
+                    dropped.push(line.name || line.productId);
+                    return null;
+                }
+                const qty = Math.round(Number(line.qty) || 0);
+                if (qty < 1) return null;
+                const size = line.size && product.prices && line.size in product.prices ? line.size : (product.hasSizes ? null : null);
+                const sizePrice = size ? Number(product.prices[size]) : null;
+                const availableExtras = Array.isArray(product.extras) ? product.extras : [];
+                const modifiers = (Array.isArray(line.modifiers) ? line.modifiers : [])
+                    .map(modifier => availableExtras.find(extra => String(extra.name || '').trim() === modifier.name))
+                    .filter(Boolean)
+                    .map(extra => ({ name: String(extra.name).trim(), price: Math.max(0, Math.round(Number(extra.price) || 0)) }));
+                return {
+                    ...line,
+                    name: product.name,
+                    qty,
+                    size,
+                    unitPrice: Math.round((Number.isFinite(sizePrice) ? sizePrice : productPrice(product)) * 100),
+                    modifiers
+                };
+            }).filter(Boolean);
+            if (!lines.length) {
+                return ctx.app.toast('تعذّر استئناف الفاتورة — لا أصناف متاحة منها', 'danger');
+            }
+            const restored = {
+                ...defaultCart(current),
+                ...hold.cart,
+                lines,
+                selectedFeeCodes: Array.isArray(hold.cart.selectedFeeCodes) ? hold.cart.selectedFeeCodes : [],
+                waivedFeeCodes: Array.isArray(hold.cart.waivedFeeCodes) ? hold.cart.waivedFeeCodes : []
+            };
+            ctx.vs.cart = restored;
+            writeHeldCarts(ctx, branchId, holds.filter(entry => entry.id !== holdId));
+            ctx.app.closeModal();
+            ctx.vs.creditIntent = false;
+            ctx.app.toast(dropped.length
+                ? `أُعيدت الفاتورة مع استبعاد ${dropped.length} صنف غير متاح`
+                : 'أُعيدت الفاتورة المعلّقة — أعد مراجعة الإجمالي قبل الدفع', dropped.length ? 'warn' : 'ok');
+            const openSession = (current.sessions || []).find(entry => entry.status === 'open' && entry.branchId === branchId);
+            if (hold.sessionId && openSession && hold.sessionId !== openSession.id) {
+                ctx.app.toast('هذه المسودة من وردية سابقة — ستُربط بالوردية المفتوحة الحالية عند الدفع', 'info');
+            }
+            ctx.app.rerender();
         }
 
         bindActs(root, {
@@ -317,6 +589,13 @@ export default {
                 const session = (state.sessions || []).find(s => s.status === 'open' && s.branchId === branchId());
                 if (session) openShiftReport(ctx, session);
             },
+            'cash-move': () => {
+                const session = (state.sessions || []).find(s => s.status === 'open' && s.branchId === branchId());
+                if (!session) return ctx.app.toast('افتح وردية أولاً لتسجيل حركة نقدية', 'warn');
+                openShiftCashModal(ctx, session);
+            },
+            'hold-cart': () => openHoldModal(),
+            'held-carts': () => openHeldCarts(),
             'open-shift': () => openShiftModal(ctx, branchId()),
             'close-shift': () => closeShiftModal(ctx, branchId()),
             'select-redeem-all': () => {
@@ -383,17 +662,25 @@ function cartPanel(ctx, branchId, totals, warnings) {
             <span class="badge">${num(totals.itemCount)} صنف</span>
         </div>
         <div class="cart-lines">
-            ${cart.lines.length ? cart.lines.map((line, idx) => `
+            ${cart.lines.length ? cart.lines.map((line, idx) => {
+                const modifierTotal = (line.modifiers || []).reduce((sum, modifier) => sum + (Number(modifier.price) || 0), 0);
+                const unitTotal = (Number(line.unitPrice) || 0) + modifierTotal;
+                const details = [
+                    line.size ? `حجم ${line.size}` : '',
+                    ...(line.modifiers || []).map(modifier => modifier.name)
+                ].filter(Boolean).join(' • ');
+                return `
                 <div class="cart-line">
-                    <div class="cl-name"><b>${esc(line.name)}</b><small>${ctx.fmt(line.unitPrice)}</small></div>
+                    <div class="cl-name"><b>${esc(line.name)}</b><small>${details ? `${esc(details)} — ` : ''}${ctx.fmt(unitTotal)}</small></div>
                     <div class="qty-control">
                         <button data-act="dec" data-idx="${idx}" aria-label="تقليل">−</button>
                         <span>${line.qty}</span>
                         <button data-act="inc" data-idx="${idx}" aria-label="زيادة">+</button>
                     </div>
-                    <span class="cl-total">${ctx.fmt(line.unitPrice * line.qty)}</span>
+                    <span class="cl-total">${ctx.fmt(unitTotal * line.qty)}</span>
                     <button class="icon-btn danger ghost" style="width:26px;height:26px" data-act="remove" data-idx="${idx}" aria-label="حذف"><i class="fa-solid fa-xmark"></i></button>
-                </div>`).join('') : `<div class="cart-empty"><i class="fa-regular fa-hand-pointer" style="font-size:1.4rem;display:block;margin-bottom:8px;opacity:.5"></i>اختر صنفاً لبدء الفاتورة</div>`}
+                </div>`;
+            }).join('') : `<div class="cart-empty"><i class="fa-regular fa-hand-pointer" style="font-size:1.4rem;display:block;margin-bottom:8px;opacity:.5"></i>اختر صنفاً لبدء الفاتورة</div>`}
         </div>
 
         <div class="cart-tools">
@@ -474,6 +761,7 @@ function openPayment(ctx, branchId, repaintCart) {
     ];
     let selected = ctx.vs.creditIntent ? 'credit' : 'cash';
     let split = false;
+    let submitting = false;
 
     const body = () => `
         <div class="stack">
@@ -554,6 +842,7 @@ function openPayment(ctx, branchId, repaintCart) {
             bindActs(modalRoot, {
                 cancel: () => ctx.app.closeModal(),
                 confirm: async () => {
+                    if (submitting) return;
                     const second = secondSelect.value ? Math.round((Number(secondAmount.value) || 0) * 100) : 0;
                     const first = Math.round((Number(amountInput.value) || 0) * 100);
                     const payments = [];
@@ -561,6 +850,12 @@ function openPayment(ctx, branchId, repaintCart) {
                     if (second > 0 && secondSelect.value) payments.push({ method: secondSelect.value, amount: second });
                     if (!payments.length) return ctx.app.toast('أدخل مبلغاً صحيحاً', 'warn');
                     const note = modalRoot.querySelector('[name=saleNote]').value;
+                    submitting = true;
+                    const confirmButton = modalRoot.querySelector('[data-act="confirm"]');
+                    if (confirmButton) {
+                        confirmButton.disabled = true;
+                        confirmButton.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جارٍ الحفظ…';
+                    }
 
                     const result = await ctx.actions.commitSale({
                         ...draft,
@@ -569,7 +864,14 @@ function openPayment(ctx, branchId, repaintCart) {
                         sessionId: (ctx.state.sessions || []).find(s => s.status === 'open' && s.branchId === branchId)?.id || null,
                         allowCredit: selected === 'credit' || ctx.vs.creditIntent === true
                     });
-                    if (!result?.sale) return;
+                    if (!result?.sale) {
+                        submitting = false;
+                        if (confirmButton) {
+                            confirmButton.disabled = false;
+                            confirmButton.innerHTML = '<i class="fa-solid fa-check"></i> تأكيد الدفع';
+                        }
+                        return;
+                    }
 
                     // تفريغ السلة مع الاحتفاظ بالقناة
                     const keep = { channel: cart.channel, deliveryZone: cart.deliveryZone, distanceKm: cart.distanceKm };
@@ -630,6 +932,96 @@ function openShiftModal(ctx, branchId) {
     });
 }
 
+function openShiftCashModal(ctx, session) {
+    const accounts = (ctx.state.accounts || [])
+        .filter(account => account.active !== false && account.code !== ACCOUNTS.CASH)
+        .sort((a, b) => String(a.code).localeCompare(String(b.code)));
+    if (!accounts.length) return ctx.app.toast('لا توجد حسابات مقابلة مفعّلة — راجع شجرة الحسابات', 'danger');
+    const bank = accounts.find(account => account.code === '1020');
+    const equity = accounts.find(account => account.code === '3000');
+    const defaultOut = bank?.code || equity?.code || accounts[0].code;
+    const defaultIn = bank?.code || equity?.code || accounts[0].code;
+    let direction = 'out';
+    let submitting = false;
+    const idempotencyKey = globalThis.crypto?.randomUUID?.()
+        || `shift-cash-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+    const accountOptions = selected => accounts.map(account =>
+        `<option value="${esc(account.code)}" ${account.code === selected ? 'selected' : ''}>${esc(account.code)} — ${esc(account.name)}</option>`
+    ).join('');
+
+    ctx.app.openModal({
+        title: 'حركة نقدية داخل الوردية',
+        size: 'narrow',
+        body: `<div class="stack">
+            <div class="notice">تُسجَّل حركة نقدية صريحة بقيد متوازن مرتبط بهذه الوردية، وتظهر فوراً في تقرير Z والنقد المتوقع. لا تُستخدم لتعديل مبيعات سابقة.</div>
+            <div class="chip-row" id="cashDirection">
+                <button type="button" class="chip active" data-dir="out"><i class="fa-solid fa-arrow-up-from-bracket"></i> سحب من الدرج</button>
+                <button type="button" class="chip" data-dir="in"><i class="fa-solid fa-arrow-down-to-bracket"></i> إيداع إلى الدرج</button>
+            </div>
+            <label class="field"><span class="field-label">المبلغ</span>
+                <input name="cashAmount" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="0.00" required></label>
+            <label class="field"><span class="field-label">الحساب المقابل</span>
+                <select name="cashAccount">${accountOptions(defaultOut)}</select></label>
+            <p class="notice" id="cashHint">مثال: إيداع بنكي → سحب من الدرج إلى البنك (1020).</p>
+            <label class="field"><span class="field-label">سبب الحركة (مطلوب)</span>
+                <input name="cashMemo" maxlength="240" required placeholder="إيداع بنكي / عهدة / مصروف نقدي / إيداع مالك"></label>
+        </div>`,
+        footer: `<button class="btn ghost" data-act="cancel">إلغاء</button><button class="btn primary" data-act="confirm"><i class="fa-solid fa-check"></i> تسجيل الحركة</button>`,
+        onMount(modalRoot) {
+            const directionBox = modalRoot.querySelector('#cashDirection');
+            const accountSelect = modalRoot.querySelector('[name=cashAccount]');
+            const hint = modalRoot.querySelector('#cashHint');
+            const setDirection = next => {
+                direction = next;
+                directionBox.querySelectorAll('[data-dir]').forEach(btn => btn.classList.toggle('active', btn.dataset.dir === direction));
+                accountSelect.innerHTML = accountOptions(direction === 'in' ? defaultIn : defaultOut);
+                hint.textContent = direction === 'in'
+                    ? 'مثال: سحب من البنك إلى الدرج → إيداع إلى الدرج من الحساب 1020، أو إيداع مالك من 3000.'
+                    : 'مثال: إيداع بنكي → سحب من الدرج إلى البنك 1020، أو عهدة/مصروف نقدي إلى حساب المصروف.';
+            };
+            directionBox.querySelectorAll('[data-dir]').forEach(btn => {
+                btn.addEventListener('click', event => {
+                    event.preventDefault();
+                    setDirection(btn.dataset.dir);
+                });
+            });
+            bindActs(modalRoot, {
+                cancel: () => ctx.app.closeModal(),
+                confirm: async () => {
+                    if (submitting) return;
+                    const amount = Math.round((Number(modalRoot.querySelector('[name=cashAmount]').value) || 0) * 100);
+                    const counterAccount = accountSelect.value;
+                    const memo = String(modalRoot.querySelector('[name=cashMemo]').value || '').trim();
+                    if (amount <= 0) return ctx.app.toast('أدخل مبلغاً أكبر من صفر', 'warn');
+                    if (memo.length < 3) return ctx.app.toast('اكتب سبب الحركة النقدية', 'warn');
+                    if (!counterAccount) return ctx.app.toast('اختر الحساب المقابل', 'warn');
+                    submitting = true;
+                    const confirmButton = modalRoot.querySelector('[data-act="confirm"]');
+                    if (confirmButton) {
+                        confirmButton.disabled = true;
+                        confirmButton.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> جارٍ التسجيل…';
+                    }
+                    const result = await ctx.actions.shiftCashMove({
+                        sessionId: session.id, direction, amount, counterAccount, memo, idempotencyKey
+                    });
+                    if (!result) {
+                        submitting = false;
+                        if (confirmButton) {
+                            confirmButton.disabled = false;
+                            confirmButton.innerHTML = '<i class="fa-solid fa-check"></i> تسجيل الحركة';
+                        }
+                        return;
+                    }
+                    ctx.app.closeModal();
+                    const updated = (ctx.app.store.getState().sessions || []).find(entry => entry.id === session.id);
+                    if (updated) openShiftReport(ctx, updated);
+                }
+            });
+        }
+    });
+}
+
 function openShiftReport(ctx, session, { autoPrint = false } = {}) {
     const state = ctx.state;
     const totals = ops.shiftSummary(state, session);
@@ -646,6 +1038,21 @@ function openShiftReport(ctx, session, { autoPrint = false } = {}) {
         const expenseLines = (journal.lines || []).filter(line => String(line.account || '').startsWith('5'));
         if (!expenseLines.length) continue;
         expenses += expenseLines.reduce((sum, line) => sum + (line.debit || 0) - (line.credit || 0), 0);
+    }
+    // حركات نقدية صريحة مسجلة داخل هذه الوردية (إيداع بنكي/عهدة/سحب).
+    let shiftCashIn = 0;
+    let shiftCashOut = 0;
+    let shiftCashInDocs = 0;
+    let shiftCashOutDocs = 0;
+    for (const journal of state.journals || []) {
+        if (journal.status === 'void' || journal.refType !== 'shift_cash' || journal.refId !== session.id) continue;
+        for (const line of journal.lines || []) {
+            if (line.account !== ACCOUNTS.CASH) continue;
+            if ((line.debit || 0) > 0) shiftCashInDocs += 1;
+            if ((line.credit || 0) > 0) shiftCashOutDocs += 1;
+            shiftCashIn += line.debit || 0;
+            shiftCashOut += line.credit || 0;
+        }
     }
     // الوردية المقفلة تعرض الرقم المثبَّت وقت الإقفال (Z-report)، والجارية
     // تُحسب لحظياً بنفس دالة المحرك.
@@ -669,7 +1076,8 @@ function openShiftReport(ctx, session, { autoPrint = false } = {}) {
         <div class="r-line"><span>مدفوعات نقدية من الدرج</span><span>${ctx.fmt(cashOut)}</span></div>
         ${cashIn ? `<div class="r-line"><span>مقبوضات نقدية أخرى</span><span>${ctx.fmt(cashIn)}</span></div>` : ''}
         <div class="r-line"><span>مصروفات نقدية (ضمن الخروج)</span><span>${ctx.fmt(expenses)}</span></div>
-        <div class="r-line"><span>سحوبات / إيداعات</span><span>غير مسجلة</span></div>
+        <div class="r-line"><span>سحوبات نقدية مسجلة (${num(shiftCashOutDocs)} حركة)</span><span>${ctx.fmt(shiftCashOut)}</span></div>
+        <div class="r-line"><span>إيداعات نقدية مسجلة (${num(shiftCashInDocs)} حركة)</span><span>${ctx.fmt(shiftCashIn)}</span></div>
         <div style="height:6px"></div>
         <div class="r-line"><span>العهدة الافتتاحية</span><span>${ctx.fmt(session.openingFloat)}</span></div>
         <div class="r-line r-total"><span>النقد المتوقع</span><span>${ctx.fmt(expectedCash)}</span></div>
@@ -681,10 +1089,14 @@ function openShiftReport(ctx, session, { autoPrint = false } = {}) {
     ctx.app.openModal({
         title: 'تقرير الوردية',
         body: `<div id="shiftReportBox">${html}</div>`,
-        footer: `<button class="btn ghost" data-act="close-modal">إغلاق</button><button class="btn primary" data-act="print-report"><i class="fa-solid fa-print"></i> طباعة</button>`,
+        footer: `${session.status === 'open' && ctx.app.canWrite('shift.manage') ? '<button class="btn ghost" data-act="cash-move"><i class="fa-solid fa-arrow-right-arrow-left"></i> إيداع/سحب</button>' : ''}<button class="btn ghost" data-act="close-modal">إغلاق</button><button class="btn primary" data-act="print-report"><i class="fa-solid fa-print"></i> طباعة</button>`,
         onMount(modalRoot) {
             bindActs(modalRoot, {
-                'print-report': () => ctx.app.printReceipt(html)
+                'print-report': () => ctx.app.printReceipt(html),
+                'cash-move': () => {
+                    ctx.app.closeModal();
+                    openShiftCashModal(ctx, session);
+                }
             });
             if (autoPrint) setTimeout(() => ctx.app.printReceipt(html), 300);
         }

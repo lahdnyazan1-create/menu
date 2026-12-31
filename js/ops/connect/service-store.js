@@ -830,6 +830,23 @@ export function createServiceStore({
             return result;
         },
 
+        /** حركة نقدية صريحة داخل الوردية: السيرفر يقيّدها ويحتسبها في Z */
+        async shiftCashMove({ sessionId, direction, amount, counterAccount, memo = '', idempotencyKey = null } = {}) {
+            if (!transport?.request) throw new Error('حركة نقدية داخل الوردية تتطلب خدمة مطعم محلية');
+            if (!sessionId) throw new Error('الوردية مطلوبة');
+            const token = idempotencyKey || globalThis.crypto?.randomUUID?.()
+                || `shift-cash-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const result = await transport.request('POST', `/api/v1/shifts/${encodeURIComponent(sessionId)}/cash`, {
+                idempotencyKey: token,
+                direction,
+                amount: Number(amount),
+                counterAccount,
+                memo
+            });
+            await reloadState({ full: true });
+            return result;
+        },
+
         async zReport(sessionId) {
             if (!transport?.request) throw new Error('تقرير Z يتطلب خدمة مطعم محلية');
             return transport.request('GET', `/api/v1/shifts/${encodeURIComponent(sessionId)}/z-report`);

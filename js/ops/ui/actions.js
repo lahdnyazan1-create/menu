@@ -1068,6 +1068,31 @@ export function createActions(app) {
             );
         },
 
+        async shiftCashMove({ sessionId, direction, amount, counterAccount, memo = '', idempotencyKey = null }) {
+            if (app.store.mode === 'service' && app.store.shiftCashMove) {
+                try {
+                    const result = await app.store.shiftCashMove({ sessionId, direction, amount, counterAccount, memo, idempotencyKey });
+                    ok(result?.duplicate ? 'الحركة النقدية مسجلة مسبقاً' : 'تم تسجيل الحركة النقدية وترحيل القيد');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
+            return perform(
+                () => {
+                    const result = ops.recordShiftCashMovement(get(), {
+                        sessionId, direction, amount, counterAccount, memo,
+                        by: app.user?.name || 'cashier'
+                    });
+                    set(result.state);
+                    return result;
+                },
+                'تم تسجيل الحركة النقدية وترحيل القيد'
+            );
+        },
+
         // ---------------- التوصيل ----------------
         assignDelivery(deliveryId, driverId) {
             return perform(
@@ -1962,6 +1987,7 @@ const ACTION_PERMISSIONS = {
     settleVat: 'accounting.vat',
     openShift: 'shift.manage',
     closeShift: 'shift.manage',
+    shiftCashMove: 'shift.manage',
     assignDelivery: 'delivery.assign',
     updateDeliveryStatus: 'delivery.status',
     settleDriverCash: 'driver.settle',
