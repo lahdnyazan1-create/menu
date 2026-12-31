@@ -53,9 +53,13 @@ jobs:
       - name: Install Inno Setup
         shell: pwsh
         run: |
-          choco install innosetup --no-progress -y
+          # نثبّت إصداراً يحتوي Languages\Arabic.isl (أُضيف رسمياً في 6.5+).
+          choco install innosetup --version=6.7.1 --force --no-progress -y
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (!(Test-Path $iscc)) { throw "ISCC غير موجود بعد تثبيت Inno Setup" }
+          if (!(Test-Path "C:\Program Files (x86)\Inno Setup 6\Languages\Arabic.isl")) {
+            throw "Inno Setup المثبّت لا يحتوي Arabic.isl — ثبّت 6.7.1"
+          }
 
       - name: Build Windows installer
         shell: pwsh

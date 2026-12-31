@@ -48,6 +48,7 @@ test('Windows packaging: CI يبني مثبّت Inno ويرفعه كأثر', () 
     const workflow = readFileSync(path.join(root, '.github', 'workflows', 'build-desktop.yml'), 'utf8');
     assert.match(workflow, /desktop:pack:win/);
     assert.match(workflow, /choco install innosetup/);
+    assert.match(workflow, /Arabic\.isl/);
     assert.match(workflow, /ISCC/);
     assert.match(workflow, /Lamsa-Setup-3\.0\.0\.exe/);
     assert.match(workflow, /actions\/upload-artifact/);
