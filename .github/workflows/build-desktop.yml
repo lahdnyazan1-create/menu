@@ -9,6 +9,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'ops/icons/icon.ico'
+      - 'tools/windows/**'
 
 permissions:
   contents: write
@@ -49,6 +50,20 @@ jobs:
           if (Test-Path $log) { Get-Content $log -Tail 40 }
           if ($process.ExitCode -ne 0) { throw "فشل اختبار التطبيق الحزمة (exit $($process.ExitCode))" }
 
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { throw "ISCC غير موجود بعد تثبيت Inno Setup" }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File tools/windows/build-installer.ps1 `
+            -SkipPackage -Version 3.0.0 -Iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path "dist/installer/Lamsa-Setup-3.0.0.exe")) { throw "لم يُنتج مثبّت Windows" }
+
       - name: Zip portable app
         shell: pwsh
         run: |
@@ -62,7 +77,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Lamsa-Local-win-x64
-          path: dist/Lamsa-Local-win-x64.zip
+          path: |
+            dist/Lamsa-Local-win-x64.zip
+            dist/installer/Lamsa-Setup-3.0.0.exe
           retention-days: 30
 
       - name: Publish release
@@ -75,3 +92,4 @@ jobs:
             gh release create desktop-v1.0.0 --repo "${{ github.repository }}" --title "Lamsa Desktop v1.0.0" --notes "تطبيق سطح مكتب بقاعدة بيانات SQLite محلية — بدون حساب أو اشتراك. حمّل الملف، فك الضغط، وشغّل Lamsa Local.exe."
           }
           gh release upload desktop-v1.0.0 "dist/Lamsa-Local-win-x64.zip" --repo "${{ github.repository }}" --clobber
+          gh release upload desktop-v1.0.0 "dist/installer/Lamsa-Setup-3.0.0.exe" --repo "${{ github.repository }}" --clobber

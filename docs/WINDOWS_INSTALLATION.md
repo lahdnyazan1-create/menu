@@ -43,6 +43,8 @@ powershell -ExecutionPolicy Bypass -File tools/windows/build-installer.ps1 `
 ```
 
 إذا لم يكن Inno Setup مثبتاً، يبقى مجلد التطبيق الجاهز قابلاً للتشغيل.
+كما يبني CI على `windows-latest` المثبّت تلقائياً (`build-desktop.yml`) ويرفعه
+كأثر، دون تثبيته أو تشغيله.
 
 ## 3. التثبيت
 
