@@ -72,8 +72,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "فشل ISCC بالرمز $LASTEXITCODE" }
             if (!(Test-Path "dist/installer/Lamsa-Setup-3.0.0.exe")) { throw "لم يُنتج مثبّت Windows" }
           } catch {
+            $detail = if (Test-Path $log) { Get-Content $log -Raw } else { "$_" }
+            $detail = ("$detail" -replace "%", "%25" -replace "`r?`n", "%0A")
+            if ($detail.Length -gt 60000) { $detail = $detail.Substring($detail.Length - 60000) }
+            Write-Host "::error title=Inno compile error::$detail"
             Write-Host "INSTALLER_FAILED: $_"
-            if (Test-Path $log) { Get-Content $log -Tail 120 }
             exit 1
           }
 
