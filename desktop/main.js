@@ -6,7 +6,7 @@
 //    يخفيها إلى System Tray ولا يوقف الخدمة.
 //  * إيقاف الخدمة صريح فقط من Tray أو القائمة.
 // ============================================================
-import { app, BrowserWindow, Menu, Tray, dialog, shell, nativeImage, clipboard } from 'electron';
+import { app, BrowserWindow, Menu, Tray, dialog, shell, nativeImage, clipboard, powerMonitor } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -70,8 +70,12 @@ function localRequest(runtime, pathname, { method = 'GET', body = undefined, hea
             ...headers
         },
         ...(target.protocol === 'https:'
-            ? { ca: runtime.caFile && fs.existsSync(runtime.caFile) ? fs.readFileSync(runtime.caFile) : undefined,
-                rejectUnauthorized: false }
+            ? (() => {
+                const ca = runtime.caFile && fs.existsSync(runtime.caFile)
+                    ? fs.readFileSync(runtime.caFile) : undefined;
+                // إن وُجد CA محلي، تحقق منه بدلاً من قبول أي شهادة.
+                return { ca, rejectUnauthorized: Boolean(ca) };
+            })()
             : {})
     };
     return new Promise((resolve, reject) => {
@@ -564,6 +568,26 @@ if (SERVER_MODE) {
                 createTray(runtime);
                 buildMenu(runtime);
                 watchServer(runtime);
+                // بعد النوم/الاستئناف قد تكون الخدمة أو الشبكة تغيّرت؛ نتحقق
+                // ونعيد التشغيل إن لزم بدلاً من ترك واجهة ميتة.
+                powerMonitor.on('suspend', () => log('النظام دخل في وضع السكون — الخدمة تبقى مستقلة'));
+                powerMonitor.on('resume', async () => {
+                    if (quitting || stopping || restarting) return;
+                    try {
+                        const current = readRuntime(dataDir);
+                        if (current && await pingServer(current, 4000)) return;
+                        restarting = true;
+                        log('استؤنف النظام والخدمة لا تستجيب — إعادة تشغيل');
+                        const next = await ensureServer();
+                        if (mainWindow && !mainWindow.isDestroyed()) {
+                            mainWindow.loadURL(`${next.loopback}/ops/?desktop=1`);
+                        }
+                    } catch (error) {
+                        log('تعذّرت الاستعادة بعد الاستئناف', error?.message || String(error));
+                    } finally {
+                        restarting = false;
+                    }
+                });
             } catch (error) {
                 log('فشل تشغيل الواجهة', error?.stack || String(error));
                 dialog.showErrorBox('تعذّر تشغيل Lamsa Desktop', String(error?.message || error));

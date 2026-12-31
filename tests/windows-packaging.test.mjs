@@ -22,6 +22,9 @@ test('Windows installer: ثابت AppId، تثبيت x64، ولا حذف لبي�
     assert.match(main, /إقران جهاز جديد/);
     assert.match(main, /certutil/);
     assert.match(main, /-addstore/);
+    assert.match(main, /powerMonitor/);
+    const runSection = iss.split('[Run]')[1].split('[UninstallRun]')[0];
+    assert.doesNotMatch(runSection, /--server/, 'المثبّت المرتفع لا يبدأ الخدمة بحساب خاطئ');
     assert.ok(!iss.includes('{app}\\resources\\app\\platform-service\\data'));
     assert.match(iss, /%LOCALAPPDATA%\\Lamsa Desktop\\data/);
 });

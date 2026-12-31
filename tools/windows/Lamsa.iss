@@ -51,7 +51,8 @@ Name: "{userstartup}\Lamsa Server"; Filename: "{app}\Lamsa Local.exe"; Parameter
 
 [Run]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Lamsa Local"" dir=in action=allow protocol=TCP localport=8787 profile=private"; Flags: runhidden; StatusMsg: "فتح منفذ Lamsa في جدار الحماية..."
-Filename: "{app}\Lamsa Local.exe"; Parameters: "--server"; Description: "تشغيل خدمة المطعم بالخلفية"; Flags: nowait runhidden runasoriginaluser; StatusMsg: "تشغيل خدمة المطعم..."
+; لا نبدأ الخدمة من مثبّت مرتفع الصلاحيات: قد تعمل بحساب Administrator
+; وتكتب في مجلد بيانات مختلف. اختصار Startup لكل مستخدم يشغّلها عند الدخول.
 Filename: "{app}\Lamsa Local.exe"; Description: "تشغيل Lamsa Desktop"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]

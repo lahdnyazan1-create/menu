@@ -4,8 +4,10 @@
     const code = String(params.get('code') || '').replace(/\D/g, '');
     const service = String(params.get('service') || location.origin).replace(/\/$/, '');
     const caFingerprint = String(params.get('fp') || '').replace(/:/g, '').toLowerCase();
-    const page = `${service}/ops/pair.html${code ? `?code=${encodeURIComponent(code)}` : ''}`
-        + `${caFingerprint ? `&fp=${encodeURIComponent(caFingerprint)}` : ''}`;
+    const query = new URLSearchParams();
+    if (code) query.set('code', code);
+    if (caFingerprint) query.set('fp', caFingerprint);
+    const page = `${service}/ops/pair.html${query.toString() ? `?${query.toString()}` : ''}`;
     document.getElementById('code').textContent = code || '--------';
     document.getElementById('url').textContent = page;
     document.getElementById('fingerprint').textContent = caFingerprint
