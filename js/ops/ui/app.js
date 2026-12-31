@@ -884,9 +884,22 @@ function renderConnectScreen(prefill = {}, error = null) {
             ${error ? `<div class="banner danger" style="margin-top:12px">${esc(error)}</div>` : ''}
             <button class="btn primary" type="submit" style="width:100%;margin-top:16px">دخول</button>
             <button class="btn ghost" type="button" id="install-app" style="width:100%;margin-top:8px"><i class="fa-solid fa-download"></i> تثبيت التطبيق على هذا الجهاز</button>
-            <p class="notice" style="margin-top:12px">لا تملك جهازاً مُصرّحاً؟ يزوّدك مالك المنصة بمفتاح الجهاز أثناء التركيب.</p>
+            ${prefill.caFingerprint ? '<button class="btn ghost" type="button" id="reset-pairing" style="width:100%;margin-top:8px"><i class="fa-solid fa-rotate"></i> مسح الثقة وإعادة الإقران</button>' : ''}
+            <p class="notice" style="margin-top:12px">لا تملك جهازاً مُصرّحاً؟ استخدم QR من Tray ← إقران جهاز جديد. لا تُدخل كلمة المرور قبل نجاح التحقق.</p>
         </form>
     </div>`;
+    document.getElementById('reset-pairing')?.addEventListener('click', () => {
+        // لا نمس بيانات المطعم؛ نمسح اعتماد الجهاز فقط لأن الخادم قد يكون
+        // جدّد CA. يجب مسح QR جديد من الخادم بدلاً من الثقة تلقائياً.
+        for (const key of ['lamsa-ops-service', 'lamsa-ops-tenant', 'lamsa-ops-device-key', 'lamsa-ops-email', 'lamsa-ops-ca-fingerprint']) {
+            try { persistent.set(key, ''); } catch { /* ignore */ }
+        }
+        try {
+            session.removeItem('lamsa-ops-token');
+            session.removeItem('lamsa-ops-email');
+        } catch { /* ignore */ }
+        location.reload();
+    });
     document.getElementById('install-app')?.addEventListener('click', async event => {
         const button = event.currentTarget;
         const prompt = window.__lamsaInstallPrompt;

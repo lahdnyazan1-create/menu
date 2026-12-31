@@ -467,9 +467,10 @@ export async function startServerHost({
         const caPublicKeyDer = caPem
             ? new crypto.X509Certificate(caPem).publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
             : null;
-        const identitySigner = caKeyFile && fs.existsSync(caKeyFile)
-            ? challenge => crypto.sign('sha256', Buffer.from(String(challenge)), fs.readFileSync(caKeyFile)).toString('base64')
-            : null;
+        const signChallenge = challenge => crypto.sign(
+            'sha256', Buffer.from(String(challenge)), fs.readFileSync(caKeyFile)
+        ).toString('base64');
+        const identitySigner = caKeyFile && fs.existsSync(caKeyFile) ? signChallenge : null;
         const requestShutdown = async () => {
             try { await service?.close(); } catch (error) { log('تعذّر إغلاق الخدمة', error?.message || String(error)); }
             service = null;
@@ -523,15 +524,31 @@ export async function startServerHost({
                 const addresses = lanAddresses();
                 const changed = addresses.join(',') !== runtime.lanAddresses.join(',');
                 const certificateMaterial = ensureTlsMaterial({
-                    dataDir, autoGenerate: false, log,
+                    dataDir, autoGenerate: true, log,
                     hosts: [...addresses, os.hostname()]
                 });
-                if (certificateMaterial.renewed) {
+                if (certificateMaterial.renewed || certificateMaterial.caRotated) {
                     service.reloadTls(certificateMaterial.tls);
-                    log('تم تجديد شهادة الخادم وتحديث TLS حياً بعد تغيّر الشبكة');
+                    log(certificateMaterial.caRotated
+                        ? 'تم تدوير CA المحلية وتحديث TLS حياً — على أجهزة LAN إعادة تثبيت CA وإعادة الإقران'
+                        : 'تم تجديد شهادة الخادم وتحديث TLS حياً بعد تغيّر الشبكة');
+                }
+                if (certificateMaterial.caRotated) {
+                    const nextCaPem = certificateMaterial.caFile && fs.existsSync(certificateMaterial.caFile)
+                        ? fs.readFileSync(certificateMaterial.caFile, 'utf8') : null;
+                    service.updateIdentity({
+                        localCaPem: nextCaPem,
+                        localCaFingerprint: nextCaPem ? certificateFingerprint(nextCaPem) : null,
+                        tlsFingerprint: certificateMaterial.certFile && fs.existsSync(certificateMaterial.certFile)
+                            ? certificateFingerprint(fs.readFileSync(certificateMaterial.certFile, 'utf8')) : null,
+                        caPublicKeyDer: nextCaPem
+                            ? new crypto.X509Certificate(nextCaPem).publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
+                            : null,
+                        identitySigner: fs.existsSync(caKeyFile) ? signChallenge : null
+                    });
                 }
                 material = certificateMaterial;
-                if (!changed && !certificateMaterial.renewed) return;
+                if (!changed && !certificateMaterial.renewed && !certificateMaterial.caRotated) return;
                 const lan = addresses.map(value => `https://${value}:${runtime.port}`);
                 Object.assign(runtime, {
                     ...(changed ? {

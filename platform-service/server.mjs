@@ -1773,6 +1773,10 @@ export function createLocalService({
                     json(res, 503, { ok: false, error: 'CA_FINGERPRINT_MISSING', message: 'بصمة شهادة الخادم غير متاحة' });
                     return;
                 }
+                if (typeof identitySigner !== 'function' || !caPublicKeyDer) {
+                    json(res, 503, { ok: false, error: 'CA_IDENTITY_UNAVAILABLE', message: 'لا يمكن إثبات هوية الخادم — مفتاح CA غير متاح' });
+                    return;
+                }
                 prunePairingCodes();
                 let code = '';
                 for (let attempt = 0; attempt < 20; attempt += 1) {
@@ -6398,6 +6402,19 @@ export function createLocalService({
         return true;
     }
 
+    /**
+     * تحديث هوية CA حياً بعد تدوير الشهادة. لا تُستدعى إلا من المضيف
+     * المحلي بعد توليد CA جديد؛ الأجهزة القديمة يجب أن تعيد الإقران.
+     */
+    function updateIdentity(next = {}) {
+        if (Object.prototype.hasOwnProperty.call(next, 'localCaPem')) localCaPem = next.localCaPem;
+        if (Object.prototype.hasOwnProperty.call(next, 'localCaFingerprint')) localCaFingerprint = next.localCaFingerprint;
+        if (Object.prototype.hasOwnProperty.call(next, 'tlsFingerprint')) tlsFingerprint = next.tlsFingerprint;
+        if (Object.prototype.hasOwnProperty.call(next, 'caPublicKeyDer')) caPublicKeyDer = next.caPublicKeyDer;
+        if (Object.prototype.hasOwnProperty.call(next, 'identitySigner')) identitySigner = next.identitySigner;
+        return { caFingerprint: localCaFingerprint, tlsFingerprint };
+    }
+
     function close() {
         return new Promise(resolve => {
             try { deliveryWorker?.stop(); } catch { /* ignore */ }
@@ -6408,7 +6425,7 @@ export function createLocalService({
     }
 
     return {
-        server, listen, close, reloadTls, db: () => db, dataDir, tenantId,
+        server, listen, close, reloadTls, updateIdentity, db: () => db, dataDir, tenantId,
         deliveryWorker: getDeliveryWorker,
         outbox: () => outbox,
         licenseAgent: getLicenseAgent,

@@ -49,6 +49,27 @@ test('إقران جهاز LAN: رمز لمرة واحدة من loopback، وجه
         const replay = await t.rawCall('POST', '/api/local/pair/claim', { code: generated.body.code, caFingerprint });
         assert.equal(replay.status, 404);
         assert.equal(replay.body.error, 'PAIR_CODE_INVALID');
+
+        const identity = await t.rawCall('GET', '/api/local/identity');
+        assert.equal(identity.status, 200);
+        assert.equal(identity.body.caFingerprint, caFingerprint);
+        assert.equal(identity.body.edition, 'desktop');
+
+        const challenge = 'c0ffee1234567890';
+        const proof = await t.rawCall('POST', '/api/local/identity', { challenge });
+        assert.equal(proof.status, 200);
+        assert.equal(proof.body.challenge, challenge);
+        assert.equal(proof.body.algorithm, 'RSASSA-PKCS1-v1_5-SHA256');
+        assert.ok(proof.body.signature);
+
+        t.service.updateIdentity({ localCaFingerprint: 'ef'.repeat(32), tlsFingerprint: '12'.repeat(32) });
+        const rotated = await t.rawCall('GET', '/api/local/identity');
+        assert.equal(rotated.body.caFingerprint, 'ef'.repeat(32));
+        assert.equal(rotated.body.tlsFingerprint, '12'.repeat(32));
+
+        const invalid = await t.rawCall('POST', '/api/local/identity', { challenge: 'short' });
+        assert.equal(invalid.status, 400);
+        assert.equal(invalid.body.error, 'INVALID_CHALLENGE');
     } finally {
         await t.stop();
     }
