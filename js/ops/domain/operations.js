@@ -330,6 +330,7 @@ export function createEmptyState(tenant = {}) {
         recipes: [],
         fees: [],
         employeeAdvances: [],
+        payrollRuns: [],
         financialAccounts: [],
         financialTransfers: [],
         reconciliations: [],

@@ -15,6 +15,7 @@ import { newId, normalizeHostname, isValidHostname } from '../core/id.js';
 import { pct } from '../core/money.js';
 import { createEmployeeAdvance, updateEmployeeAdvance, approveEmployeeAdvance, payEmployeeAdvance, settleEmployeeAdvance, cancelEmployeeAdvance } from '../domain/employee-advances.js';
 import { normalizeFee } from '../domain/fees.js';
+import { previewPayroll, commitPayrollRun, payPayrollRun, normalizePayrollMonth } from '../domain/payroll.js';
 import {
     createFinancialAccount, updateFinancialAccount, toggleFinancialAccount, createTransfer,
     approveTransfer, cancelTransfer, recordWalletFee, assertGlAccountActive, assertPaymentMethodActive
@@ -1675,6 +1676,81 @@ export function createActions(app) {
             }, 'تم تحديث حالة العضو');
         },
 
+        // ---------------- الرواتب ----------------
+        async previewPayroll({ month = null, branchId = null } = {}) {
+            let monthKey;
+            try {
+                monthKey = normalizePayrollMonth(month || new Date().toISOString().slice(0, 7));
+            } catch (err) { fail(err); return null; }
+            if (app.store.mode === 'service' && app.store.payrollPreview) {
+                try {
+                    return await app.store.payrollPreview({ month: monthKey, branchId });
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
+            try {
+                return previewPayroll(get(), { month: monthKey, branchId });
+            } catch (err) {
+                fail(err);
+                return null;
+            }
+        },
+
+        async runPayroll({ month = null, branchId = null, idempotencyKey = null } = {}) {
+            let monthKey;
+            try {
+                monthKey = normalizePayrollMonth(month || new Date().toISOString().slice(0, 7));
+            } catch (err) { fail(err); return null; }
+            if (app.store.mode === 'service' && app.store.runPayroll) {
+                try {
+                    const result = await app.store.runPayroll({ month: monthKey, branchId, idempotencyKey });
+                    ok(result?.duplicate ? 'كشف الرواتب مرحّل مسبقاً' : 'تم ترحيل كشف الرواتب');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
+            return perform(
+                () => {
+                    const result = commitPayrollRun(get(), {
+                        month: monthKey, branchId, by: app.user?.name || 'manager',
+                        token: idempotencyKey
+                    });
+                    set(result.state);
+                    return result;
+                },
+                'تم ترحيل كشف الرواتب'
+            );
+        },
+
+        async payPayroll(runId, { paymentAccount = '1010', date = null, idempotencyKey = null } = {}) {
+            if (app.store.mode === 'service' && app.store.payPayroll) {
+                try {
+                    const result = await app.store.payPayroll(runId, { paymentAccount, date, idempotencyKey });
+                    ok(result?.duplicate ? 'صرف الرواتب مسجل مسبقاً' : 'تم صرف الرواتب');
+                    app.rerender();
+                    return result;
+                } catch (err) {
+                    fail(err);
+                    return null;
+                }
+            }
+            return perform(
+                () => {
+                    const result = payPayrollRun(get(), runId, {
+                        paymentAccount, date, by: app.user?.name || 'manager', token: idempotencyKey
+                    });
+                    set(result.state);
+                    return result;
+                },
+                'تم صرف الرواتب'
+            );
+        },
+
         // ---------------- سلف الموظفين ----------------
         async createStaffAdvance(payload = {}) {
             if (app.store.mode === 'service' && app.store.createStaffAdvance) {
@@ -2037,6 +2113,9 @@ const ACTION_PERMISSIONS = {
     changePlan: 'settings.manage',
     saveMember: 'staff.manage',
     toggleMember: 'staff.manage',
+    previewPayroll: 'staff.payroll.view',
+    runPayroll: 'staff.payroll.manage',
+    payPayroll: 'staff.payroll.manage',
     createStaffAdvance: 'staff.advances.create',
     updateStaffAdvance: 'staff.advances.create',
     approveStaffAdvance: 'staff.advances.approve',

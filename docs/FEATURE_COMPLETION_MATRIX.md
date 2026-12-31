@@ -34,7 +34,7 @@
 | R7 — واجهة الأجهزة | ✅ Verified (Node/UI) | `devices-ui`, `service-devices` | لا واجهة منصة سحابية كاملة للأجهزة |
 | R8 — تكلفة صفرية | ✅ | `ZERO_COST_ARCHITECTURE` | — |
 | R9 — مثبّت ويندوز | 🟡 Build Verified (CI) | `windows-packaging` (6)، CI run `52992710218` بنى `Lamsa-Setup-3.0.0.exe` | لا UAC/Defender/تثبيت/تشغيل فعلي على Windows |
-| R10 — بوابات وتوثيق | ✅ Verified | `npm test` 539/530/0/9، `check` 15/15، `smoke` 31/31 | staging |
+| R10 — بوابات وتوثيق | ✅ Verified | `npm test` 544/535/0/9، `check` 15/15، `smoke` 34/34 | staging |
 | R11 — SaaS والمطاعم | 🟡 Implemented / Blocked | `platform-saas`, `platform-console-saas` | لا نشر؛ لا مزامنة فروع ثنائية |
 | R12 — لوحة المنصة | 🟡 Implemented / Blocked | `platform-console`؛ Firebase emulator tests | لا staging/نشر |
 
@@ -89,7 +89,8 @@
 | محاسبة/ضريبة/قيود | ✅ Verified | `accounting|vat-v1`, `ledger` | اعتماد محاسب |
 | آجل العملاء (حد/شروط/استحقاق) | 🟡 Implemented | `credit-api`, `credit-terms`, `BATCH_01` | تحقق سلوكي يدوي؛ توزيع الدفعات قيود متعددة |
 | مستحقات الموردين وأعمار FIFO | 🟡 Implemented | `purchasing-v1` | ربط الخصم باستلام محدد |
-| سلف موظفين | ✅ Verified | `advances-fees`, `advances-api` | محرك رواتب R-14 |
+| سلف موظفين | ✅ Verified | `advances-fees`, `advances-api` | — |
+| رواتب أساسية (كشف/خصم سلف/صرف) | ✅ Verified | `payroll`, `payroll-api` | ضرائب/تأمينات/حضور/صرف جزئي |
 | رسوم/تكاليف | ✅ Verified | `fees`, `views` | عكس مخصص R-15 |
 | تقارير/XLSX/مقارنات | ✅ Verified | `reports`, `BATCH_06` | فتح الملف في Excel فعلياً |
 | KDS/صالة/حجوزات | 🟡 Implemented / Verified (Node) | `kitchen-unified`, `tables-api`, SSE وطباعة محطات | شاشة/شبكة/طابعة حقيقية |
@@ -113,9 +114,9 @@
 ## 7. البوابات الأخيرة
 
 ```text
-npm test          539 إجمالاً / 530 ناجح / 0 فاشل / 9 متخطى
+npm test          544 إجمالاً / 535 ناجح / 0 فاشل / 9 متخطى
 npm run check     15/15
-npm run smoke     31/31
+npm run smoke     34/34
 npm run pwa:build يعاد توليده بعد تغييرات PR #33
 ```
 
@@ -135,7 +136,7 @@ npm run pwa:build يعاد توليده بعد تغييرات PR #33
 | بوابة دفع/فواتير حقيقية | ❌ Not done | خارج النطاق |
 | Backfill فواتير آجلة تاريخية | ⛔ Blocked | يحتاج موافقة ومصالحة |
 | تعدد عمليات على نفس SQLite | ❌ Not proven | R-13 |
-| محرك رواتب كامل | ❌ Not done | R-14 |
+| ضرائب/تأمينات/حضور الرواتب | ❌ Not done | R-14 (الأساس منفّذ) |
 | فتح XLSX في Excel فعلياً | ⛔ Blocked | لا Office في البيئة |
 | اختبار حِمل/أداء على بيانات كبيرة | ❌ Not done | R-11 |
 

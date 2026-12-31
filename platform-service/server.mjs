@@ -38,6 +38,7 @@ import {
     settleEmployeeAdvance, cancelEmployeeAdvance
 } from '../js/ops/domain/employee-advances.js';
 import { createRecipe } from '../js/ops/domain/recipes.js';
+import { previewPayroll, commitPayrollRun, payPayrollRun } from '../js/ops/domain/payroll.js';
 import { createJournal, journalForVatSettlement } from '../js/ops/domain/ledger.js';
 import { sequenceRef } from '../js/ops/core/id.js';
 import { inventoryBalances, inventoryMovements, normalizeInventoryLines } from './domain/inventory.mjs';
@@ -298,6 +299,7 @@ const STATE_STORE_POLICIES = Object.freeze({
     costCenters: { permissions: ['finance.cost-centers.view', 'finance.cost-centers.manage'] },
     costAllocations: { permissions: ['finance.cost-centers.view', 'finance.cost-centers.manage'], branch: 'branchId' },
     employeeAdvances: { permissions: ['staff.advances.view', 'staff.advances.create', 'staff.advances.approve', 'staff.advances.pay', 'staff.advances.settle'], branch: 'branchId' },
+    payrollRuns: { permissions: ['staff.payroll.view', 'staff.payroll.manage', 'reports.view'], branch: 'branchId' },
     drivers: { permissions: ['delivery.view', 'delivery.assign', 'delivery.status'] },
     deliveries: { permissions: ['delivery.view', 'delivery.assign', 'delivery.status', 'sales.view', 'reports.view'], branch: 'branchId' },
     diningZones: { permissions: ['tables.view', 'tables.manage', 'tables.operate'], branch: 'branchId' },
@@ -3725,6 +3727,155 @@ export function createLocalService({
                 json(res, 200, {
                     ok: true, duplicate: Boolean(committed.duplicate), advance: saved,
                     journal: result.journal || null, settlement: result.settlement || null, cursor: committed.cursor
+                });
+                return;
+            }
+
+            // ---- رواتب أساسية: معاينة/تشغيل/صرف ----
+            if (req.method === 'GET' && url.pathname === '/api/v1/payroll') {
+                if (!requirePermission(res, user, 'staff.payroll.view')) return;
+                const month = String(url.searchParams.get('month') || new Date().toISOString().slice(0, 7));
+                const requested = String(url.searchParams.get('branchId') || '').trim() || null;
+                const scope = resolveUserBranchScope(user);
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const branchId = requested || scope.primary || (current.branches?.[0]?.id || null);
+                if (!branchId || !(current.branches || []).some(branch => branch.id === branchId)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                if (!branchScopeAllows(scope, branchId)) {
+                    json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'الفرع خارج نطاقك' });
+                    return;
+                }
+                let preview;
+                try {
+                    preview = previewPayroll(current, { month, branchId });
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'PAYROLL_REJECTED', message: error?.message });
+                    return;
+                }
+                json(res, 200, {
+                    ok: true,
+                    ...preview,
+                    runs: (current.payrollRuns || [])
+                        .filter(run => (!branchId || run.branchId === branchId))
+                        .slice(0, 24)
+                });
+                return;
+            }
+
+            if (req.method === 'POST' && url.pathname === '/api/v1/payroll/run') {
+                if (!requirePermission(res, user, 'staff.payroll.manage')) return;
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const requested = String(body.branchId || '').trim() || null;
+                const scope = resolveUserBranchScope(user);
+                const branchId = requested || scope.primary || (current.branches?.[0]?.id || null);
+                if (!branchId || !(current.branches || []).some(branch => branch.id === branchId)) {
+                    json(res, 400, { ok: false, error: 'UNKNOWN_BRANCH', message: 'الفرع غير معروف' });
+                    return;
+                }
+                if (!branchScopeAllows(scope, branchId)) {
+                    json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'الفرع خارج نطاقك' });
+                    return;
+                }
+                const month = String(body.month || '').trim();
+                const existing = (current.payrollRuns || []).find(run => run.token === token);
+                if (existing) {
+                    const journal = (current.journals || []).find(entry => entry.id === existing.journalId) || null;
+                    json(res, 200, { ok: true, duplicate: true, run: existing, journal });
+                    return;
+                }
+                let result;
+                try {
+                    result = commitPayrollRun(current, { month, branchId, by: user.email, token });
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'PAYROLL_REJECTED', message: error?.message || 'تعذر تشغيل الرواتب' });
+                    return;
+                }
+                const ops = diffState(current, result.state);
+                let committed;
+                try {
+                    committed = db.applyCommit({ idempotencyKey: `payroll:run:${token}`, actor: user.email, ops, atomic: true });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت كشف الرواتب' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّرت البيانات أثناء تشغيل الرواتب — أعد المحاولة', conflicts: committed.conflicts });
+                    return;
+                }
+                db.audit({
+                    actor: user.email, action: 'payroll.run.v1',
+                    detail: `${result.run.number} • ${month} • ${result.run.totals.net}`
+                });
+                json(res, 200, {
+                    ok: true, duplicate: Boolean(committed.duplicate),
+                    run: result.run, journal: result.journal, cursor: committed.cursor
+                });
+                return;
+            }
+
+            const payrollPayPath = url.pathname.match(/^\/api\/v1\/payroll\/([A-Za-z0-9:_\-.]{1,160})\/pay$/);
+            if (payrollPayPath && req.method === 'POST') {
+                if (!requirePermission(res, user, 'staff.payroll.manage')) return;
+                const runId = payrollPayPath[1];
+                const body = await readBody(req);
+                const token = String(body.idempotencyKey || '').trim();
+                if (!/^[A-Za-z0-9:_-]{8,120}$/.test(token)) {
+                    json(res, 400, { ok: false, error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'مفتاح idempotency مطلوب' });
+                    return;
+                }
+                const paymentAccount = String(body.paymentAccount || '1010');
+                if (!['1000', '1010', '1020'].includes(paymentAccount)) {
+                    json(res, 400, { ok: false, error: 'INVALID_PAYMENT_ACCOUNT', message: 'حساب صرف الرواتب غير مدعوم' });
+                    return;
+                }
+                const current = stateForServerSale(db.state({ since: 0 }).docs, tenantSlug);
+                const run = (current.payrollRuns || []).find(entry => entry.id === runId);
+                if (!run) {
+                    json(res, 404, { ok: false, error: 'PAYROLL_NOT_FOUND', message: 'كشف الرواتب غير موجود' });
+                    return;
+                }
+                if (!branchScopeAllows(resolveUserBranchScope(user), run.branchId)) {
+                    json(res, 403, { ok: false, error: 'BRANCH_FORBIDDEN', message: 'كشف الرواتب خارج نطاقك' });
+                    return;
+                }
+                if (run.payToken === token) {
+                    const journal = (current.journals || []).find(entry => entry.id === run.paymentJournalId) || null;
+                    json(res, 200, { ok: true, duplicate: true, run, journal });
+                    return;
+                }
+                let result;
+                try {
+                    result = payPayrollRun(current, runId, {
+                        paymentAccount, date: body.date || null, by: user.email, token
+                    });
+                } catch (error) {
+                    json(res, error?.status || 400, { ok: false, error: error?.code || 'PAYROLL_REJECTED', message: error?.message || 'تعذر صرف الرواتب' });
+                    return;
+                }
+                const ops = diffState(current, result.state);
+                let committed;
+                try {
+                    committed = db.applyCommit({ idempotencyKey: `payroll:pay:${runId}:${token}`, actor: user.email, ops, atomic: true });
+                } catch (error) {
+                    json(res, error?.status || 500, { ok: false, error: error?.code || 'COMMIT_FAILED', message: error?.message || 'تعذر تثبيت صرف الرواتب' });
+                    return;
+                }
+                if (committed.conflicts?.length) {
+                    json(res, 409, { ok: false, error: 'CONFLICT', message: 'تغيّر كشف الرواتب أثناء الصرف — أعد المحاولة', conflicts: committed.conflicts });
+                    return;
+                }
+                db.audit({ actor: user.email, action: 'payroll.pay.v1', detail: `${result.run.number} • ${result.run.paidAmount}` });
+                json(res, 200, {
+                    ok: true, duplicate: Boolean(committed.duplicate),
+                    run: result.run, journal: result.journal, cursor: committed.cursor
                 });
                 return;
             }

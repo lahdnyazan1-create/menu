@@ -335,6 +335,10 @@ function openMemberForm(ctx, memberId = null) {
             </select></label>
             <label class="field"><span class="field-label">الفروع المسموحة</span>
                 <select name="branchIds" multiple size="3">${state.branches.map(b => `<option value="${b.id}" ${(member?.branchIds || []).includes(b.id) ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>
+            <label class="field"><span class="field-label">الراتب الشهري (${esc(ctx.currency)})</span>
+                <input name="salary" type="number" min="0" step="0.01" value="${member?.salaryMonthly ? (member.salaryMonthly / 100).toFixed(2) : ''}" placeholder="0.00"></label>
+            <label class="field"><span class="field-label">بدلات شهرية (${esc(ctx.currency)})</span>
+                <input name="allowances" type="number" min="0" step="0.01" value="${member?.salaryAllowances ? (member.salaryAllowances / 100).toFixed(2) : ''}" placeholder="0.00"></label>
         </div>
         <div class="notice mt-16">الصلاحيات تُطبَّق في قواعد Firestore: كل دور يرى فقط ما يحتاجه. المدير لا يرى الفواتير المالية للفروع الأخرى.</div>`,
         footer: `<button class="btn ghost" data-act="close-modal">إلغاء</button><button class="btn primary" data-act="save">حفظ</button>`,
@@ -346,7 +350,9 @@ function openMemberForm(ctx, memberId = null) {
                         name: el.querySelector('[name=name]').value,
                         email: el.querySelector('[name=email]').value,
                         role: el.querySelector('[name=role]').value,
-                        branchIds: [...el.querySelector('[name=branchIds]').selectedOptions].map(o => o.value)
+                        branchIds: [...el.querySelector('[name=branchIds]').selectedOptions].map(o => o.value),
+                        salaryMonthly: Math.max(0, Math.round((Number(el.querySelector('[name=salary]').value) || 0) * 100)),
+                        salaryAllowances: Math.max(0, Math.round((Number(el.querySelector('[name=allowances]').value) || 0) * 100))
                     };
                     if (!data.name) return ctx.app.toast('الاسم مطلوب', 'warn');
                     ctx.actions.saveMember(member ? { ...data, id: member.id } : data);

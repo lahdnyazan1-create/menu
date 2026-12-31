@@ -402,3 +402,19 @@ Content-Type: application/json  # للطلبات المتغيرة
 أنواع أحداث SSE: `kitchen.ticket.created|updated|cancelled|ready`,
 `kitchen.station.updated`, `kitchen.printer.updated`, `kitchen.printer.status`.
 `event: reset` يعني فجوة في السجل ويجب إعادة تحميل الحالة.
+
+## 17. الرواتب الأساسية (Basic Payroll)
+
+| المسار | الطريقة | الصلاحية | ملاحظات |
+|---|---|---|---|
+| `/api/v1/payroll?month=YYYY-MM&branchId=` | GET | `staff.payroll.view` | معاينة كشف الشهر/الفرع + آخر 24 كشفاً؛ لا كتابة |
+| `/api/v1/payroll/run` | POST | `staff.payroll.manage` | `{ month, branchId?, idempotencyKey }` — كشف واحد لكل شهر/فرع، قيد `5100/1120/2200` |
+| `/api/v1/payroll/{id}/pay` | POST | `staff.payroll.manage` | `{ paymentAccount: 1000|1010|1020, date?, idempotencyKey }` — صرف الصافي مرة واحدة، قيد `2200/حساب الصرف` |
+
+- «معاينة» تعيد `rows`, `totals`, `postedRun`, `blockedReason`؛ لا تعدّل الحالة.
+- الراتب والبدلات من `members.salaryMonthly` و`salaryAllowances` (بالقرش).
+- خصم السلف يستهلك السلف المستحقة (`1120`) حتى سقف الإجمالي، ويُلغي طلبات
+  خصم الراتب المعلّقة ويستبدلها بتسوية `payroll` مرحّلة — بلا خصم مزدوج.
+- كشف الشهر/الفرع الواحد لا يُكرّر؛ إعادة الإرسال بنفس `idempotencyKey` ترجع
+  نفس الكشف/القيد.
+- **حدود:** لا ضرائب/تأمينات/حضور/بصمة، لا صرف جزئي، لا توزيع مراكز تكلفة.

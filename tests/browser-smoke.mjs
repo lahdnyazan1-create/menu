@@ -36,7 +36,11 @@ const pass = (name, detail = '') => { results.push({ name, ok: true, detail }); 
 // حقن مخزن اختباري (بيانات اختبار فقط — مسار الإنتاج لا يستوردها)
 const { buildDemoState } = await import(path.join(root, 'js/ops/data/seed.js'));
 const { createLocalStore } = await import(path.join(root, 'js/ops/data/local-store.js'));
-window.__LAMSA_OPS_STORE__ = createLocalStore({ initialState: buildDemoState() });
+const demoState = buildDemoState();
+demoState.members[0].salaryMonthly = 300000;
+demoState.members[0].salaryAllowances = 50000;
+demoState.members[0].branchIds = [demoState.branches[0].id];
+window.__LAMSA_OPS_STORE__ = createLocalStore({ initialState: demoState });
 window.__LAMSA_OPS_CONTEXT__ = {
     features: ['pos', 'sales', 'inventory', 'recipes', 'accounting', 'delivery', 'payments',
         'loyalty', 'aiAssistant', 'branches', 'digitalMenu', 'qrCode', 'purchasing', 'wasteCount',
@@ -137,6 +141,44 @@ else {
         await wait(300);
         if (/INV-\d{4}-\d{6}/.test(app.innerHTML)) pass('سجل الفواتير', 'الفاتورة الجديدة ظاهرة');
         else fail('سجل الفواتير', 'الفاتورة الجديدة غير ظاهرة');
+    }
+}
+
+// ---------- الرواتب الأساسية ----------
+nav('staff');
+await wait(250);
+const payrollTab = app.querySelector('[data-tab="payroll"]');
+if (!payrollTab) fail('تبويب الرواتب', 'لا يوجد تبويب رواتب');
+else {
+    payrollTab.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await wait(200);
+    const text = app.textContent;
+    if (!/إجمالي الرواتب/.test(text) || !/ترحيل الكشف/.test(text)) fail('تبويب الرواتب', 'الكشف لا يُرسم');
+    else {
+        pass('تبويب الرواتب', 'يعرض الكشف وزر الترحيل');
+        const runBtn = app.querySelector('[data-act="run-payroll"]');
+        runBtn?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        await wait(180);
+        const confirmRun = doc.getElementById('modal-root').querySelector('[data-act="confirm"]');
+        if (!confirmRun) fail('ترحيل الرواتب', 'مودال التأكيد لم يُفتح');
+        else {
+            confirmRun.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+            await wait(350);
+            const visible = `${app.textContent} ${doc.getElementById('toast-root').textContent}`;
+            if (/PR-\d{4}-\d{4}/.test(visible)) pass('ترحيل الرواتب', 'ظهر كشف جديد');
+            else fail('ترحيل الرواتب', 'لم يظهر كشف بعد التأكيد');
+            const payBtn = app.querySelector('[data-act="pay-payroll"]');
+            if (!payBtn) fail('صرف الرواتب', 'لا يوجد زر صرف للكشف');
+            else {
+                payBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+                await wait(150);
+                doc.getElementById('modal-root').querySelector('[data-act="confirm"]')
+                    ?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+                await wait(300);
+                if (/تم صرف الرواتب/.test(doc.getElementById('toast-root').textContent)) pass('صرف الرواتب', 'أُغلق الكشف كمصروف');
+                else fail('صرف الرواتب', 'لم تظهر نتيجة الصرف');
+            }
+        }
     }
 }
 
