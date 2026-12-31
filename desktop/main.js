@@ -513,7 +513,8 @@ function launchHostChild() {
     let child;
     try {
         child = spawn(process.execPath, [script], {
-            cwd: ROOT,
+            // ROOT داخل app.asar ليس مجلداً حقيقياً؛ cwd يجب أن يكون resources.
+            cwd: app.isPackaged ? path.dirname(app.getAppPath()) : ROOT,
             windowsHide: true,
             stdio: ['ignore', out, out],
             env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', LAMSA_DATA_DIR: dataDir }
@@ -525,12 +526,14 @@ function launchHostChild() {
         return;
     }
     watchdogChild = child;
+    const startedAt = Date.now();
     log(`بدأ المشرف خدمة المطعم pid=${child.pid}`);
     child.on('error', error => log('خطأ في عملية الخدمة', error?.message || String(error)));
     child.on('exit', (code, signal) => {
         try { fs.closeSync(out); } catch { /* ignore */ }
         if (watchdogChild === child) watchdogChild = null;
         if (watchdogStopping) { app.exit(0); return; }
+        if (Date.now() - startedAt > 60000) watchdogFailures = 0;
         if (code === 0) {
             // خروج طبيعي (إيقاف صريح أو نسخة قائمة بالفعل) لا يُعاد تشغيله.
             log('خرجت خدمة المطعم بشكل طبيعي — المشرف يتوقف');

@@ -74,7 +74,8 @@ powershell -File tools/windows/build-installer.ps1 -Version 3.0.0
   `/ops/?desktop=1` من نفس عنوان HTTPS. إغلاق النافذة يخفيها إلى Tray.
 - `desktop/server-host.mjs` — **الخدمة الخلفية المستقلة**: قفل نسخة واحدة،
   هوية المطعم، مفتاح الجهاز، شهادة TLS، `runtime.json` للاكتشاف، وإيقاف
-  صريح يغلق SQLite أولاً. يمكن تشغيلها بلا نافذة عبر `--server`.
+  صريح يغلق SQLite أولاً. يمكن تشغيلها بلا نافذة مباشرة عبر `--server`،
+  أو تحت مشرف `--watchdog` الذي يعيدها عند التوقف غير الطبيعي.
 - `desktop/tenant-identity.mjs` — هوية مطعم ثابتة لكل تثبيت، تُستعاد من
   SQLite عند فقدان الملف، وترفض الخلط بين مطعمين.
 - `platform-service/server.mjs` — خدمة SQLite المحلية. في وضع سطح المكتب
@@ -94,13 +95,15 @@ powershell -File tools/windows/build-installer.ps1 -Version 3.0.0
 
 ```text
 Lamsa Desktop (نافذة)  ──HTTP/HTTPS loopback──┐
-                                                ├──► Lamsa Local.exe --server
+                                                ├──► Lamsa Local.exe --watchdog
+                                                │        └──► server-host.mjs
 أجهزة LAN (متصفح) ─────HTTPS 0.0.0.0:8787──────┘        │
                                                        └──► SQLite (tenant.db)
 ```
 
-- الخدمة تُشغَّل من مثبّت Windows عند تسجيل الدخول (اختصار Startup
-  `Lamsa Server`)، وتبقى بعد إغلاق النافذة.
+- الخدمة تُشغَّل عند تسجيل الدخول عبر اختصار Startup `Lamsa Server`
+  (`--watchdog`)، وتبقى بعد إغلاق النافذة. ليست Windows Service قبل
+  تسجيل الدخول، ولا تُشغَّل من مثبّت مرتفع الصلاحيات.
 - الإيقاف **صريح** فقط من Tray ← «إيقاف خدمة المطعم…» أو من قائمة التطبيق.
   لا يوجد قتل عشوائي للعملية؛ المسار يستخدم رمز إيقاف لمرة واحدة في
   `runtime.json` ثم يغلق SQLite قبل الخروج.

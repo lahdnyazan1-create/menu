@@ -9,7 +9,7 @@
 | الملف | التغيير | الحالة |
 |---|---|---|
 | `desktop/server-host.mjs` (جديد) | خدمة مستقلة: قفل، هوية، مفتاح جهاز، TLS (node-forge)، `runtime.json`، إقلاع بترخيص محفوظ، إيقاف لطيف | Implemented + Verified (Node) |
-| `desktop/main.js` | نافذة + Tray فقط؛ تكتشف/تبدأ الخدمة، watchdog، إقران QR، إيقاف صريح | Implemented؛ Electron GUI غير مختبَر |
+| `desktop/main.js` | نافذة + Tray؛ تكتشف/تبدأ الخدمة، مشرف `--watchdog` يعيد التشغيل، `powerMonitor` للنوم، إقران QR، إيقاف صريح | Implemented؛ Electron GUI/المشرف غير مختبَرَين على Windows |
 | `platform-service/server.mjs` | `POST /api/local/shutdown`، `GET/POST /api/local/identity`، `POST /api/local/pair`، `POST /api/local/pair/claim`، `GET /lamsa-ca.pem`، `reloadTls()`، `startupConfig`، خدمة `/shared/` | Implemented + Verified (identity signature) |
 | `tools/windows/Lamsa.iss` | Startup shortcut `--server`، قاعدة جدار حماية 8787، تشغيل الخلفية، إبقاء البيانات | Prepared؛ لم يُبنَ مثبّت |
 | `ops/pair.html`, `ops/pair-code.html`, `js/ops/pair*.js` | إقران جهاز LAN + QR + بصمة CA + توقيع تحٍّ + حفظ مفتاح الجهاز | Implemented + Verified (HTTP) |
@@ -42,6 +42,9 @@ npm run pwa:build 89 أصلاً • 0ef4562fee77
 - تثبيت الهوية: تحقق بصمة CA من QR، وتوقيع تحدٍّ RSA-SHA256 يمكن التحقق
   منه بالمفتاح العام (اختبار `desktop-background-server`)، وتحقّق
   المتصفح من التوقيع قبل كلمة المرور (اختبار `server-identity`).
+- بدء Windows: اختصار Startup يشغّل `--watchdog` الذي يطلق
+  `server-host.mjs` عبر `ELECTRON_RUN_AS_NODE` ويعيده عند الخروج غير
+  الطبيعي. هذا **لا** يعني Windows Service قبل تسجيل الدخول.
 - تغيير IP/تجديد الشهادة: مراقب عناوين كل 30 ثانية، `reloadTls` دون
   إعادة تشغيل، وتدوير CA عند بقاء أقل من 14 يوماً مع تحديث الهوية حياً
   (`updateIdentity`) وإلزام الأجهزة بإعادة الإقران.
@@ -55,7 +58,10 @@ npm run pwa:build 89 أصلاً • 0ef4562fee77
 - **تدوير CA الفعلي**: منطق التدوير وتحديث الهوية مختبَران حسابياً، لكنه
   لم يُنفّذ على تركيب عمره أكثر من سنة؛ إعادة الإقران بعد التدوير إجراء ميداني.
 - **طابعات/أجهزة طرفية**: اختبارات المحاكي فقط، لا جهاز فعلي.
-- **خدمة Windows SCM**: لا توجد خدمة نظام؛ التشغيل عبر Startup shortcut بعد تسجيل الدخول. هذا حدّ معماري معروف.
+- **خدمة Windows SCM**: لا توجد خدمة نظام؛ التشغيل عبر Startup shortcut
+  بعد تسجيل الدخول، مع مشرف `--watchdog`. لا يبدأ الخادم قبل دخول المستخدم.
+- **المشرف `--watchdog`**: لم يُشغّل في Electron/Windows؛ اختبر فقط
+  تركيب النص والاستدعاء البرمجي، لا دورة إعادة التشغيل الفعلية.
 - **Windows Firewall/Startup**: لم يُختبرا بعد التثبيت الفعلي.
 
 ## الخطوة التالية
