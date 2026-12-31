@@ -621,6 +621,10 @@ export function createLocalService({
     desktopDeviceKey = null,
     // شهادة CA العامة لتنزيلها على أجهزة LAN (ليست سراً).
     localCaPem = null,
+    localCaFingerprint = null,
+    tlsFingerprint = null,
+    identitySigner = null,
+    caPublicKeyDer = null,
     // إيقاف صريح للخدمة من الواجهة المحلية فقط، برمز عشوائي في runtime.json.
     shutdownToken = null,
     onShutdownRequest = null,
@@ -1617,6 +1621,56 @@ export function createLocalService({
                 res.end(localCaPem);
                 return;
             }
+            if (desktopEdition && route === 'GET /api/local/identity') {
+                json(res, 200, {
+                    ok: true,
+                    edition: 'desktop',
+                    tenantId: tenantSlug,
+                    caFingerprint: localCaFingerprint,
+                    tlsFingerprint,
+                    caUrl: localCaPem ? '/lamsa-ca.pem' : null,
+                    issuedAt: new Date().toISOString()
+                });
+                return;
+            }
+            // إثبات ملكية CA: يوقّع تحدياً بمفتاح CA الخاص (لا يخرج المفتاح).
+            // يمنع خادماً مزيّفاً ينسخ شهادة CA العامة فقط.
+            if (desktopEdition && route === 'POST /api/local/identity') {
+                const challengeLimit = db.hitRateLimit({
+                    scope: 'identity-challenge', identifier: clientIp(req) || 'unknown',
+                    windowMs: 60000, max: 60, maxKeys: 2000
+                });
+                if (!challengeLimit.allowed) {
+                    json(res, 429, { ok: false, error: 'TOO_MANY_ATTEMPTS' });
+                    return;
+                }
+                const body = await readBody(req);
+                const challenge = String(body.challenge || '');
+                if (!/^[A-Za-z0-9._~-]{16,256}$/.test(challenge)) {
+                    json(res, 400, { ok: false, error: 'INVALID_CHALLENGE' });
+                    return;
+                }
+                if (typeof identitySigner !== 'function') {
+                    json(res, 503, { ok: false, error: 'IDENTITY_SIGNER_MISSING' });
+                    return;
+                }
+                let signature = null;
+                try { signature = identitySigner(challenge); } catch { /* below */ }
+                if (!signature) {
+                    json(res, 503, { ok: false, error: 'IDENTITY_SIGNER_FAILED' });
+                    return;
+                }
+                json(res, 200, {
+                    ok: true, tenantId: tenantSlug,
+                    caFingerprint: localCaFingerprint,
+                    tlsFingerprint,
+                    challenge,
+                    algorithm: 'RSASSA-PKCS1-v1_5-SHA256',
+                    signature,
+                    caPublicKey: typeof caPublicKeyDer === 'string' ? caPublicKeyDer : null
+                });
+                return;
+            }
             if (route === 'GET /health') {
                 const state = entitlements();
                 json(res, 200, {
@@ -1715,6 +1769,10 @@ export function createLocalService({
                     json(res, 503, { ok: false, error: 'LICENSE_REQUIRED', message: 'أكمل تفعيل الترخيص قبل إقران أجهزة' });
                     return;
                 }
+                if (!localCaFingerprint) {
+                    json(res, 503, { ok: false, error: 'CA_FINGERPRINT_MISSING', message: 'بصمة شهادة الخادم غير متاحة' });
+                    return;
+                }
                 prunePairingCodes();
                 let code = '';
                 for (let attempt = 0; attempt < 20; attempt += 1) {
@@ -1732,7 +1790,8 @@ export function createLocalService({
                 json(res, 200, {
                     ok: true, code, expiresIn: Math.floor(PAIRING_TTL_MS / 1000),
                     expiresAt: new Date(expiresAt).toISOString(),
-                    tenantId: tenantSlug, service
+                    tenantId: tenantSlug, service,
+                    caFingerprint: localCaFingerprint
                 });
                 return;
             }
@@ -1753,6 +1812,14 @@ export function createLocalService({
                     return;
                 }
                 const body = await readBody(req);
+                const suppliedFingerprint = String(body.caFingerprint || '').replace(/:/g, '').toLowerCase();
+                if (!localCaFingerprint || suppliedFingerprint !== localCaFingerprint.replace(/:/g, '').toLowerCase()) {
+                    json(res, 409, {
+                        ok: false, error: 'CA_FINGERPRINT_MISMATCH',
+                        message: 'بصمة شهادة الخادم لا تطابق البصمة الموثوقة في رمز الإقران — لا تتصل بهذا الخادم'
+                    });
+                    return;
+                }
                 const code = String(body.code || '').replace(/\D/g, '');
                 prunePairingCodes();
                 const entry = pairingCodes.get(code);
@@ -1784,7 +1851,8 @@ export function createLocalService({
                 json(res, 200, {
                     ok: true, deviceKey: created.key, deviceId: created.device.id,
                     tenantId: tenantSlug, service,
-                    caUrl: `${service}/lamsa-ca.pem`
+                    caUrl: `${service}/lamsa-ca.pem`,
+                    caFingerprint: localCaFingerprint
                 });
                 return;
             }
@@ -6324,6 +6392,12 @@ export function createLocalService({
         });
     }
 
+    function reloadTls(nextTls) {
+        if (!tls || !nextTls?.cert || !nextTls?.key) throw new Error('لا يمكن تجديد TLS بدون شهادة ومفتاح');
+        server.setSecureContext({ cert: nextTls.cert, key: nextTls.key });
+        return true;
+    }
+
     function close() {
         return new Promise(resolve => {
             try { deliveryWorker?.stop(); } catch { /* ignore */ }
@@ -6334,7 +6408,7 @@ export function createLocalService({
     }
 
     return {
-        server, listen, close, db: () => db, dataDir, tenantId,
+        server, listen, close, reloadTls, db: () => db, dataDir, tenantId,
         deliveryWorker: getDeliveryWorker,
         outbox: () => outbox,
         licenseAgent: getLicenseAgent,

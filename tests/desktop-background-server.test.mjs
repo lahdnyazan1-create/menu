@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import https from 'node:https';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { startServerHost, readRuntime } from '../desktop/server-host.mjs';
 
@@ -65,6 +66,27 @@ test('الخادم الخلفي: يبدأ مستقلاً ويُنتج runtime و
             });
             assert.equal(status, 200, `الأصل ${asset} يُخدم من الخدمة`);
         }
+
+        // إثبات ملكية CA: خادم مزيّف لا يستطيع توقيع التحدي.
+        const challenge = 'a1b2c3d4e5f60718293a4b5c';
+        const identity = await new Promise((resolve, reject) => {
+            const request = https.request(`${host.runtime.loopback}/api/local/identity`, {
+                method: 'POST', rejectUnauthorized: false,
+                headers: { 'content-type': 'application/json', 'x-lamsa-client': 'ops' }
+            }, response => {
+                let raw = '';
+                response.on('data', chunk => { raw += chunk; });
+                response.on('end', () => resolve({ status: response.statusCode, body: JSON.parse(raw || '{}') }));
+            });
+            request.on('error', reject);
+            request.write(JSON.stringify({ challenge }));
+            request.end();
+        });
+        assert.equal(identity.status, 200);
+        assert.equal(identity.body.challenge, challenge);
+        assert.equal(identity.body.caFingerprint, host.runtime.caFingerprint);
+        const publicKey = crypto.createPublicKey({ key: Buffer.from(identity.body.caPublicKey, 'base64'), format: 'der', type: 'spki' });
+        assert.equal(crypto.verify('sha256', Buffer.from(challenge), publicKey, Buffer.from(identity.body.signature, 'base64')), true);
 
         const ca = await new Promise((resolve, reject) => {
             https.get(`${host.runtime.loopback}/lamsa-ca.pem`, { rejectUnauthorized: false }, response => {

@@ -50,9 +50,71 @@ export function applyBranding(branding = {}, { title = null } = {}) {
  * مفتاح الجهاز يُدخل مرة واحدة عند تركيب الجهاز ويُحفظ في sessionStorage
  * (اعتماد جهاز، وليس بيانات تشغيل).
  */
-export async function connectLocalService({ baseUrl, tenantId, deviceKey, email, password, fetchImpl = globalThis.fetch }) {
+function normalizeFingerprint(value) {
+    return String(value || '').replace(/:/g, '').replace(/\s+/g, '').toLowerCase();
+}
+
+function base64Bytes(value) {
+    const binary = atob(String(value || ''));
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return bytes;
+}
+
+/**
+ * يثبت أن الخادم يملك مفتاح CA المتوقع (وليس مجرد نسخة من الشهادة العامة).
+ * يجب أن تُستدعى قبل إرسال كلمة المرور على أجهزة LAN.
+ */
+export async function verifyServerIdentity({ baseUrl, expectedFingerprint, fetchImpl = globalThis.fetch }) {
+    const root = String(baseUrl || '').replace(/\/+$/, '');
+    const expected = normalizeFingerprint(expectedFingerprint);
+    if (!root) throw new Error('عنوان خدمة المطعم مطلوب');
+    if (!expected) {
+        // توافق الخادم الشبكي القديم (بدون Desktop pairing): نسمح فقط إذا
+        // أكد الخادم أنه لا يملك نقطة هوية Desktop. الأجهزة المقرونة تمر
+        // دائماً بالتحقق الكامل أدناه.
+        try {
+            const probe = await fetchImpl(`${root}/api/local/identity`, { cache: 'no-store' });
+            if (probe.status === 404) return { tenantId: null, caFingerprint: null, legacy: true };
+        } catch { /* fall through */ }
+        throw new Error('هذا الجهاز غير مقرون بأمان. افتح صفحة الإقران من QR على الخادم أولاً.');
+    }
+    if (!globalThis.crypto?.subtle) throw new Error('المتصفح لا يدعم التحقق من هوية الخادم');
+    const challengeBytes = globalThis.crypto.getRandomValues(new Uint8Array(24));
+    const challenge = Array.from(challengeBytes).map(byte => byte.toString(16).padStart(2, '0')).join('');
+    const response = await fetchImpl(`${root}/api/local/identity`, {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'content-type': 'application/json', 'x-lamsa-client': 'ops' },
+        body: JSON.stringify({ challenge })
+    });
+    const identity = await response.json().catch(() => ({}));
+    if (!response.ok || !identity.signature || !identity.caPublicKey) {
+        throw new Error(identity.message || 'تعذّر التحقق من هوية خدمة المطعم');
+    }
+    if (normalizeFingerprint(identity.caFingerprint) !== expected) {
+        throw new Error('بصمة شهادة الخادم لا تطابق البصمة المحفوظة. لا تُدخل كلمة المرور.');
+    }
+    if (identity.algorithm !== 'RSASSA-PKCS1-v1_5-SHA256') {
+        throw new Error('خوارزمية إثبات الهوية غير مدعومة');
+    }
+    const key = await globalThis.crypto.subtle.importKey(
+        'spki', base64Bytes(identity.caPublicKey),
+        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']
+    );
+    const valid = await globalThis.crypto.subtle.verify(
+        'RSASSA-PKCS1-v1_5', key, base64Bytes(identity.signature),
+        new TextEncoder().encode(challenge)
+    );
+    if (!valid) throw new Error('توقيع هوية الخادم غير صالح. لا تُدخل كلمة المرور.');
+    return { tenantId: identity.tenantId, caFingerprint: expected, tlsFingerprint: identity.tlsFingerprint || null };
+}
+
+export async function connectLocalService({ baseUrl, tenantId, deviceKey, email, password, expectedFingerprint = null, fetchImpl = globalThis.fetch }) {
     const root = String(baseUrl || '').replace(/\/+$/, '');
     if (!root) throw new Error('عنوان خدمة المطعم مطلوب');
+    const isLoopback = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|$)/i.test(root);
+    if (!isLoopback) await verifyServerIdentity({ baseUrl: root, expectedFingerprint, fetchImpl });
     // منع Mixed Content: صفحة HTTPS لا تستطيع الاتصال بخدمة HTTP (Chrome/Safari)
     if (typeof location !== 'undefined' && location.protocol === 'https:' && /^http:\/\//i.test(root)) {
         throw new Error('الصفحة مفتوحة عبر HTTPS ولا يمكنها الاتصال بخدمة HTTP. افتح لوحة التشغيل من خدمة المطعم نفسها عبر HTTPS.');

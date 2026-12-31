@@ -14,6 +14,7 @@
         .code { font-size:2.4rem; letter-spacing:.22em; font-weight:800; color:var(--brand); direction:ltr; margin:8px 0 16px; }
         canvas { width:260px; height:260px; max-width:100%; border:1px solid var(--line); border-radius:12px; background:#fff; }
         .url { direction:ltr; font-size:.86rem; word-break:break-all; background:#f2f8f5; border-radius:8px; padding:8px; margin-top:12px; }
+        .fp { direction:ltr; font-family:ui-monospace, Consolas, monospace; font-size:.72rem; word-break:break-all; color:#33443e; background:#eef6f2; border-radius:8px; padding:8px; margin-top:10px; }
         button { margin-top:14px; width:100%; padding:10px 14px; border:0; border-radius:10px; background:var(--brand); color:#fff; font:inherit; font-weight:700; cursor:pointer; }
         .note { font-size:.82rem; margin-top:12px; }
     </style>
@@ -25,8 +26,10 @@
     <div class="code" id="code">--------</div>
     <canvas id="qr" width="260" height="260" aria-label="QR إقران"></canvas>
     <div class="url" id="url"></div>
+    <div class="fp" id="fingerprint"></div>
     <button id="copy" type="button">نسخ الرابط والرمز</button>
     <p class="note">الرمز صالح 10 دقائق ولمرة واحدة. بعد الإقران سجّل الدخول بحساب الموظف، وليس حساب المالك.</p>
+    <p class="note">قارن بصمة الشهادة على الجهاز الجديد قبل تثبيت CA. لا تُوقف تحذير HTTPS.</p>
 </main>
 <script src="/shared/vendor/qrcode-generator.js"></script>
 <script src="/shared/qrcode-lite.js"></script>

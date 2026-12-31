@@ -312,9 +312,11 @@ async function showPairing(runtime) {
         }
         const base = runtime.primaryLan || runtime.loopback;
         const code = response.body.code;
-        const pairPage = `${base}/ops/pair.html?code=${encodeURIComponent(code)}`;
+        const caFingerprint = String(response.body.caFingerprint || '').replace(/:/g, '').toLowerCase();
+        if (!caFingerprint) throw new Error('الخدمة لم تُرجع بصمة شهادة CA — لا يمكن إقران آمن');
+        const pairPage = `${base}/ops/pair.html?code=${encodeURIComponent(code)}&fp=${encodeURIComponent(caFingerprint)}`;
         try { clipboard.writeText(`${pairPage}\n${code}`); } catch { /* ignore */ }
-        const source = `${runtime.loopback}/ops/pair-code.html?code=${encodeURIComponent(code)}&service=${encodeURIComponent(base)}`;
+        const source = `${runtime.loopback}/ops/pair-code.html?code=${encodeURIComponent(code)}&service=${encodeURIComponent(base)}&fp=${encodeURIComponent(caFingerprint)}`;
         if (pairWindow && !pairWindow.isDestroyed()) pairWindow.close();
         pairWindow = new BrowserWindow({
             width: 480,

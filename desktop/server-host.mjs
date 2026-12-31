@@ -61,6 +61,12 @@ export function lanAddresses() {
     return [...new Set([...preferred, ...fallback])];
 }
 
+/** SHA-256 بصيغة hex لشهادة PEM (تُستخدم كبصمة ثقة على أجهزة LAN). */
+export function certificateFingerprint(pem) {
+    const certificate = new crypto.X509Certificate(pem);
+    return crypto.createHash('sha256').update(certificate.raw).digest('hex');
+}
+
 export function readRuntime(dataDir) {
     try {
         const parsed = JSON.parse(fs.readFileSync(runtimePath(dataDir), 'utf8'));
@@ -295,6 +301,22 @@ export function ensureTlsMaterial({ dataDir, root = ROOT, autoGenerate = true, s
     const effectiveHosts = hosts || [...lanAddresses(), os.hostname()];
     if (fs.existsSync(certPath) && fs.existsSync(keyPath)) {
         try {
+            if (autoGenerate && fs.existsSync(caPath)) {
+                const caCert = forge.pki.certificateFromPem(fs.readFileSync(caPath, 'utf8'));
+                const caDaysLeft = (new Date(caCert.validity.notAfter).getTime() - Date.now()) / 86400000;
+                if (caDaysLeft < 14) {
+                    log(caDaysLeft <= 0
+                        ? 'انتهت صلاحية CA المحلية — توليد CA وشهادة جديدتين (يلزم إعادة ثقة الأجهزة)'
+                        : 'CA المحلية تقترب من الانتهاء — تدويرها الآن (يلزم إعادة ثقة الأجهزة)');
+                    const generated = generateTlsWithForge({ dataDir, hosts: effectiveHosts });
+                    return {
+                        tls: { cert: fs.readFileSync(generated.certPath, 'utf8'), key: fs.readFileSync(generated.keyPath, 'utf8') },
+                        certFile: generated.certPath, keyFile: generated.keyPath,
+                        caFile: generated.caPath,
+                        generated: true, caRotated: true
+                    };
+                }
+            }
             const cert = forge.pki.certificateFromPem(fs.readFileSync(certPath, 'utf8'));
             const altNames = cert.getExtension('subjectAltName')?.altNames || [];
             const missingHost = effectiveHosts.some(host => {
@@ -363,7 +385,7 @@ export function ensureTlsMaterial({ dataDir, root = ROOT, autoGenerate = true, s
     };
 }
 
-export function buildRuntime({ tenantId, pid, port, protocol, secure, dataDir, shutdownToken = null, startedAt = new Date().toISOString(), addresses = lanAddresses() }) {
+export function buildRuntime({ tenantId, pid, port, protocol, secure, dataDir, shutdownToken = null, caFingerprint = null, tlsFingerprint = null, startedAt = new Date().toISOString(), addresses = lanAddresses() }) {
     const base = `${protocol}://127.0.0.1:${port}`;
     const lan = addresses.map(address => `${protocol}://${address}:${port}`);
     return {
@@ -380,6 +402,8 @@ export function buildRuntime({ tenantId, pid, port, protocol, secure, dataDir, s
         primaryLan: lan[0] || null,
         caUrl: `${base}/lamsa-ca.pem`,
         lanCaUrl: lan[0] ? `${lan[0]}/lamsa-ca.pem` : null,
+        caFingerprint,
+        tlsFingerprint,
         shutdownToken,
         dataDir,
         startedAt
@@ -430,10 +454,21 @@ export async function startServerHost({
             log(`تعذّر قراءة الترخيص المحفوظ: ${error?.message || String(error)}`);
         }
         await ensureOwnerAndDevice({ dataDir, tenantId, deviceKey, log });
-        const material = ensureTlsMaterial({ dataDir, autoGenerate: autoGenerateTls, log });
+        let material = ensureTlsMaterial({ dataDir, autoGenerate: autoGenerateTls, log });
         const shutdownToken = crypto.randomBytes(32).toString('base64url');
         const caPem = material.caFile && fs.existsSync(material.caFile)
             ? fs.readFileSync(material.caFile, 'utf8')
+            : null;
+        const caFingerprint = caPem ? certificateFingerprint(caPem) : null;
+        const tlsFingerprint = material.certFile && fs.existsSync(material.certFile)
+            ? certificateFingerprint(fs.readFileSync(material.certFile, 'utf8'))
+            : null;
+        const caKeyFile = path.join(dataDir, 'tls', 'ca-key.pem');
+        const caPublicKeyDer = caPem
+            ? new crypto.X509Certificate(caPem).publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
+            : null;
+        const identitySigner = caKeyFile && fs.existsSync(caKeyFile)
+            ? challenge => crypto.sign('sha256', Buffer.from(String(challenge)), fs.readFileSync(caKeyFile)).toString('base64')
             : null;
         const requestShutdown = async () => {
             try { await service?.close(); } catch (error) { log('تعذّر إغلاق الخدمة', error?.message || String(error)); }
@@ -456,6 +491,10 @@ export async function startServerHost({
             allowInsecureNetwork: false,
             tls: material.tls,
             localCaPem: caPem,
+            localCaFingerprint: caFingerprint,
+            tlsFingerprint,
+            identitySigner,
+            caPublicKeyDer,
             shutdownToken,
             onShutdownRequest: requestShutdown,
             startupConfig,
@@ -469,10 +508,51 @@ export async function startServerHost({
             protocol: address.protocol,
             secure: address.secure,
             dataDir,
-            shutdownToken
+            shutdownToken,
+            caFingerprint,
+            tlsFingerprint
         });
         writeRuntime(dataDir, { ...runtime, caFile: material.caFile || null });
         log(`الخدمة الخلفية تعمل على ${runtime.loopback} (${runtime.lan.join(', ') || 'بلا LAN'}) — المطعم: ${tenantId}`);
+        let stopped = false;
+        // مراقبة تغيّر عنوان الشبكة: تجديد شهادة الخادم بالـCA نفسها ثم
+        // تحديث TLS حياً بلا إعادة تشغيل، وتحديث runtime للأجهزة الجديدة.
+        const addressWatcher = setInterval(async () => {
+            if (stopped || !service) return;
+            try {
+                const addresses = lanAddresses();
+                const changed = addresses.join(',') !== runtime.lanAddresses.join(',');
+                const certificateMaterial = ensureTlsMaterial({
+                    dataDir, autoGenerate: false, log,
+                    hosts: [...addresses, os.hostname()]
+                });
+                if (certificateMaterial.renewed) {
+                    service.reloadTls(certificateMaterial.tls);
+                    log('تم تجديد شهادة الخادم وتحديث TLS حياً بعد تغيّر الشبكة');
+                }
+                material = certificateMaterial;
+                if (!changed && !certificateMaterial.renewed) return;
+                const lan = addresses.map(value => `https://${value}:${runtime.port}`);
+                Object.assign(runtime, {
+                    ...(changed ? {
+                        lan, lanAddresses: addresses,
+                        primaryLan: lan[0] || null,
+                        lanCaUrl: lan[0] ? `${lan[0]}/lamsa-ca.pem` : null
+                    } : {}),
+                    caFingerprint: material.caFile && fs.existsSync(material.caFile)
+                        ? certificateFingerprint(fs.readFileSync(material.caFile, 'utf8'))
+                        : runtime.caFingerprint,
+                    tlsFingerprint: material.certFile && fs.existsSync(material.certFile)
+                        ? certificateFingerprint(fs.readFileSync(material.certFile, 'utf8'))
+                        : runtime.tlsFingerprint
+                });
+                writeRuntime(dataDir, { ...runtime, caFile: material.caFile || null });
+                if (changed) log(`تغيّرت عناوين LAN: ${lan.join(', ') || 'بلا LAN'}`);
+            } catch (error) {
+                log('فشل تحديث عنوان LAN/TLS', error?.message || String(error));
+            }
+        }, 30000);
+        addressWatcher.unref?.();
         return {
             alreadyRunning: false,
             service,
@@ -482,6 +562,8 @@ export async function startServerHost({
             deviceKey,
             lock,
             async stop() {
+                stopped = true;
+                clearInterval(addressWatcher);
                 try { await service?.close(); } catch { /* ignore */ }
                 service = null;
                 cleanup();

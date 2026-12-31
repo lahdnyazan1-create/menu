@@ -3,9 +3,14 @@
     const params = new URLSearchParams(location.search);
     const code = String(params.get('code') || '').replace(/\D/g, '');
     const service = String(params.get('service') || location.origin).replace(/\/$/, '');
-    const page = `${service}/ops/pair.html${code ? `?code=${encodeURIComponent(code)}` : ''}`;
+    const caFingerprint = String(params.get('fp') || '').replace(/:/g, '').toLowerCase();
+    const page = `${service}/ops/pair.html${code ? `?code=${encodeURIComponent(code)}` : ''}`
+        + `${caFingerprint ? `&fp=${encodeURIComponent(caFingerprint)}` : ''}`;
     document.getElementById('code').textContent = code || '--------';
     document.getElementById('url').textContent = page;
+    document.getElementById('fingerprint').textContent = caFingerprint
+        ? `SHA-256 فريد لهذا المطعم: ${caFingerprint.match(/.{1,4}/g).join(' ')}`
+        : 'بصمة شهادة الخادم غير متاحة — أعد توليد رمز الإقران.';
     const canvas = document.getElementById('qr');
     if (window.qrcode && typeof window.qrcode.toCanvas === 'function') {
         window.qrcode.toCanvas(canvas, page, { width: 260, margin: 3 }).catch(() => {
