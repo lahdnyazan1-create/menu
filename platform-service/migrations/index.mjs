@@ -4,8 +4,9 @@ import * as onlineOrderInbox from './002-online-order-inbox.mjs';
 import * as outboxJobs from './003-outbox.mjs';
 import * as outboxFingerprint from './004-outbox-fingerprint.mjs';
 import * as kitchenOperations from './005-kitchen-operations.mjs';
+import * as userBranchAcl from './006-user-branch-acl.mjs';
 
-export const MIGRATIONS = [normalizedIndexes, onlineOrderInbox, outboxJobs, outboxFingerprint, kitchenOperations];
+export const MIGRATIONS = [normalizedIndexes, onlineOrderInbox, outboxJobs, outboxFingerprint, kitchenOperations, userBranchAcl];
 
 export function ensureMigrationTable(db) {
     db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -22,8 +23,16 @@ export function runMigrations(db) {
     const ran = [];
     for (const migration of MIGRATIONS) {
         if (applied.has(migration.id)) continue;
-        migration.up(db);
-        ran.push(migration.id);
+        // كل ترحيل ذرّي: إما يُطبّق كاملاً مع تسجيله، أو يُلغى بلا آثار.
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            migration.up(db);
+            db.exec('COMMIT');
+            ran.push(migration.id);
+        } catch (error) {
+            try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+            throw error;
+        }
     }
     return ran;
 }

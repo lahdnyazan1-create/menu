@@ -179,8 +179,9 @@ service cloud.firestore {
       }
 
       // ---- الطلبات: الكتابة من Cloud Function فقط (Admin SDK) ----
+      // الطلبات تُقرأ عبر دالة الطلب العامة/لوحة المطعم المحلية فقط.
       match /orders/{orderId} {
-        allow read: if canReadTenant(tenantId);
+        allow read: if false;
         allow create, update, delete: if false;
       }
 
@@ -191,55 +192,56 @@ service cloud.firestore {
       }
 
       // ---- إعدادات وبيانات يعدّلها مدير المطعم ----
+      // بيانات تشغيلية محلية: لا تُقرأ ولا تُكتب سحابياً إطلاقاً.
+      // (المنيو المنشور وحده يصل للسحابة عبر public/menu_versions.)
       match /settings/{docId} {
-        allow read: if canReadTenant(tenantId);
+        allow read: if false;
         allow write: if false; // V3: local SQLite is the only source
       }
       match /branches/{branchId} {
-        allow read: if canReadTenant(tenantId);
+        allow read: if false;
         allow write: if false; // V3: local SQLite is the only source
       }
       match /domains/{domainId} {
-        allow read: if canReadTenant(tenantId);
+        allow read: if false;
         allow write: if false; // V3: local SQLite is the only source
       }
       match /zones/{zoneId} {
-        allow read: if canReadTenant(tenantId);
+        allow read: if false;
         allow write: if false; // V3: local SQLite is the only source
       }
       match /coupons/{couponId} {
-        allow read: if canReadTenant(tenantId)
-          || (resource.data.active == true && tenantActive(tenantId));
+        allow read: if false;
         allow write: if false; // V3: local SQLite is the only source
       }
       match /suppliers/{supplierId} {
-        allow read: if canReadTenant(tenantId);
+        allow read: if false;
         allow write: if false; // V3: local SQLite is the only source
       }
       match /recipes/{recipeId} {
-        allow read: if canReadTenant(tenantId);
+        allow read: if false;
         allow write: if false; // V3: local SQLite is the only source
       }
       match /drivers/{driverId} {
-        allow read: if canReadTenant(tenantId);
+        allow read: if false;
         allow write: if false; // V3: local SQLite is the only source
       }
 
       // ---- مجموعات مالية/مخزنية: قراءة فقط من المتصفح ----
       // V3: لا كتابة تشغيلية سحابية — المصدر SQLite المحلي
-      match /inventoryItems/{id} { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /stockLevels/{id}    { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /stockMoves/{id}     { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /purchaseOrders/{id} { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /accounts/{id}       { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /journals/{id}       { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /sales/{id}          { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /payments/{id}       { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /refunds/{id}        { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /deliveries/{id}     { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /sessions/{id}       { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /customers/{id}      { allow read: if hasPerm(tenantId, 'customers.view') || platformAdmin(); allow write: if false; }
-      match /auditLog/{id}       { allow read: if hasPerm(tenantId, 'audit.view') || platformAdmin(); allow write: if false; }
+      match /inventoryItems/{id}        { allow read: if false; allow write: if false; }
+      match /stockLevels/{id}        { allow read: if false; allow write: if false; }
+      match /stockMoves/{id}        { allow read: if false; allow write: if false; }
+      match /purchaseOrders/{id}        { allow read: if false; allow write: if false; }
+      match /accounts/{id}        { allow read: if false; allow write: if false; }
+      match /journals/{id}        { allow read: if false; allow write: if false; }
+      match /sales/{id}        { allow read: if false; allow write: if false; }
+      match /payments/{id}        { allow read: if false; allow write: if false; }
+      match /refunds/{id}        { allow read: if false; allow write: if false; }
+      match /deliveries/{id}        { allow read: if false; allow write: if false; }
+      match /sessions/{id}        { allow read: if false; allow write: if false; }
+      match /customers/{id}         { allow read: if false; allow write: if false; }
+      match /auditLog/{id}         { allow read: if false; allow write: if false; }
 
       // ---- تصميم منشور: قراءة فقط، ونسخة draft غير متاحة للعميل ----
       match /branding/{docId} {
@@ -254,20 +256,20 @@ service cloud.firestore {
       }
 
       // ---- مجموعات تشغيلية محلية: لا كتابة سحابية إطلاقاً ----
-      match /employees/{id}        { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /shifts/{id}           { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /attendance/{id}       { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /payroll/{id}          { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /expenses/{id}         { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /supplierPayments/{id} { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /stockCounts/{id}      { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /stockAdjustments/{id} { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /transfers/{id}        { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /fiscalPeriods/{id}    { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /vatReturns/{id}       { allow read: if canReadTenant(tenantId); allow write: if false; }
-      match /loyalty/{id}          { allow read: if hasPerm(tenantId, 'customers.view') || platformAdmin(); allow write: if false; }
-      match /loyaltyLedger/{id}    { allow read: if hasPerm(tenantId, 'customers.view') || platformAdmin(); allow write: if false; }
-      match /loyaltyRewards/{id}   { allow read: if hasPerm(tenantId, 'loyalty.manage') || platformAdmin(); allow write: if false; }
+      match /employees/{id}         { allow read: if false; allow write: if false; }
+      match /shifts/{id}         { allow read: if false; allow write: if false; }
+      match /attendance/{id}         { allow read: if false; allow write: if false; }
+      match /payroll/{id}         { allow read: if false; allow write: if false; }
+      match /expenses/{id}         { allow read: if false; allow write: if false; }
+      match /supplierPayments/{id}         { allow read: if false; allow write: if false; }
+      match /stockCounts/{id}         { allow read: if false; allow write: if false; }
+      match /stockAdjustments/{id}         { allow read: if false; allow write: if false; }
+      match /transfers/{id}         { allow read: if false; allow write: if false; }
+      match /fiscalPeriods/{id}         { allow read: if false; allow write: if false; }
+      match /vatReturns/{id}         { allow read: if false; allow write: if false; }
+      match /loyalty/{id}         { allow read: if false; allow write: if false; }
+      match /loyaltyLedger/{id}         { allow read: if false; allow write: if false; }
+      match /loyaltyRewards/{id}         { allow read: if false; allow write: if false; }
       match /syncKeys/{id}         { allow read, write: if false; }
       match /meta/{id}             { allow read: if false; allow write: if false; }
 

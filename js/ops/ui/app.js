@@ -101,11 +101,15 @@ export function createApp(store, session = {}) {
         store,
         state: store.getState(),
         route: routeFromHash(),
-        branchId: 'all',
+        // مستخدم مقيّد يبدأ على فرعه الأساسي؛ owner/الإداري يبدأ على «كل الفروع».
+        branchId: context.branchAccess && context.branchAccess.all === false
+            ? (context.branchAccess.primary || 'all')
+            : 'all',
         period: 'last30',
         viewState: {},
         modal: null,
         context,
+        branchAccess: context.branchAccess || context.user?.branchAccess || null,
         permissions: context.permissions || [],
         features: context.features || [],
         writable: context.writable !== false,
@@ -247,9 +251,12 @@ function paintSidebar(app) {
 function paintTopbar(app) {
     const view = VIEWS[app.route];
     const state = app.store.getState();
-    const branches = state.branches || [];
+    // القائمة تُقيّد واجهياً على الفروع المسموح بها؛ المنع الفعلي في السيرفر.
+    const access = app.branchAccess;
+    const branches = (state.branches || []).filter(b => !access || access.all === true || (access.ids || []).includes(b.id));
+    const canSeeAll = !access || access.all === true;
     const branchOptions = [
-        branches.length > 1 ? '<option value="all">كل الفروع</option>' : '',
+        canSeeAll && branches.length > 1 ? '<option value="all">كل الفروع</option>' : '',
         ...branches.map(b => `<option value="${esc(b.id)}" ${app.branchId === b.id ? 'selected' : ''}>${esc(b.name)}</option>`)
     ].join('');
     const periods = [
@@ -707,6 +714,9 @@ export function bindGlobal(app) {
         if (!el) return;
         const act = el.dataset.actChange;
         if (act === 'branch') {
+            const access = app.branchAccess;
+            const allowed = !access || access.all === true || el.value === 'all' && access.all === true || (access.ids || []).includes(el.value);
+            if (!allowed) return; // لا يُعتمد على الواجهة؛ السيرفر يرفض أيضاً
             app.branchId = el.value;
             app.rerender();
             paintSidebarRefresh(app);
@@ -962,7 +972,11 @@ async function startServiceApp({ transport, tenantId, deviceKey, me, context = n
         writable: me?.entitlements?.writable !== false,
         license: me?.entitlements?.license || null,
         branding: {},
-        user: { name: me?.user?.name, role: me?.user?.role, email: me?.user?.email }
+        branchAccess: me?.user?.branchAccess || null,
+        user: {
+            name: me?.user?.name, role: me?.user?.role, email: me?.user?.email,
+            branchAccess: me?.user?.branchAccess || null
+        }
     };
     if (!sessionContext.edition && me?.entitlements?.license?.planId === 'desktop') sessionContext.edition = 'desktop';
     store.subscribe(state => {

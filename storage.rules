@@ -68,9 +68,9 @@ service firebase.storage {
         && isImage() && withinLimit();
     }
 
-    // النسخ الاحتياطية المشفرة: تُكتب من Cloud Function فقط (Admin SDK)
+    // النسخ الاحتياطية السحابية معطّلة: بيانات المطعم لا تُخزَّن في السحابة.
     match /backups/{tenantId}/{fileName} {
-      allow read: if hasPerm(tenantId, 'settings.manage') || isPlatformAdmin();
+      allow read: if false;
       allow write: if false;
     }
 

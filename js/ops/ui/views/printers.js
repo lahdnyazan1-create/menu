@@ -36,14 +36,14 @@ function openPrinterModal(ctx, printer = null) {
         <label class="field"><span class="field-label">نوع الاتصال</span>
             <select name="connectionType">${Object.entries(PRINTER_TYPES).map(([id, label]) => `<option value="${id}" ${id === value.connectionType ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select>
         </label>
-        ${field({ label: 'العنوان / المسار', name: 'host', value: value.host || '', hint: 'IP للشبكة أو مسار ملف الطباعة', dir: 'ltr' })}
+        ${field({ label: 'العنوان / المسار / اسم الطابعة', name: 'host', value: value.host || '', hint: 'IP للشبكة، مسار ملف، أو اسم الطابعة في نظام سطح المكتب', dir: 'ltr' })}
         ${field({ label: 'المنفذ', name: 'port', type: 'number', value: String(value.port || 9100), min: 1, max: 65535 })}
         ${field({ label: 'عدد الحروف بالسطر', name: 'charsPerLine', type: 'number', value: String(value.charsPerLine || 42), min: 32, max: 64 })}
         <label class="field"><span class="field-label">الحالة</span>
             <label class="row" style="gap:8px"><input type="checkbox" name="active" ${value.active !== false ? 'checked' : ''}> فعّالة</label>
         </label>
     </div>
-    <div class="notice">الطباعة الشبكية ترسل ESC/POS مباشرة. طابعة المتصفح تبقى في الطابور حتى يطبعها موظف من هذه الشاشة. إعادة الطباعة قد تكرر الورقة.</div>`;
+    <div class="notice">الطباعة الشبكية ترسل ESC/POS مباشرة. «طابعة النظام» تستخدم طابور ويندوز/CUPS وتعمل في نسخة سطح المكتب فقط. طابعة المتصفح تبقى في الطابور حتى يطبعها موظف من هذه الشاشة. إعادة الطباعة قد تكرر الورقة.</div>`;
     ctx.app.openModal({
         title: printer ? `تعديل ${printer.name}` : 'طابعة مطبخ جديدة',
         size: 'wide',

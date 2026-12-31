@@ -99,6 +99,17 @@ test('أجهزة: الإلغاء يمنع إعادة الاتصال فوراً �
         assert.equal(entry.revokedReason, 'فُقد الجهاز');
         assert.equal(list.body.activeCount, 1);
         assert.ok(list.body.history.some(item => item.action === 'device.revoke' && item.detail === id), 'سجل الإلغاء محفوظ');
+
+        // إعادة التفعيل تعيد قبول المفتاح نفسه وتُسجّل الإجراء.
+        const reactivated = await t.call('PATCH', '/api/devices', { id, reactivate: true });
+        assert.equal(reactivated.status, 200, JSON.stringify(reactivated.body));
+        assert.equal(reactivated.body.device.status, 'active');
+        assert.equal(reactivated.body.device.revokedReason, null);
+        const accepted = await callWith(t.base, key, 'GET', '/api/state');
+        assert.equal(accepted.status, 401, 'المفتاح عاد مقبولاً لكن بلا جلسة');
+        assert.notEqual(accepted.body.error, 'DEVICE_REVOKED');
+        const again = await t.call('PATCH', '/api/devices', { id, reactivate: true });
+        assert.equal(again.body.duplicate, true);
     } finally { await t.stop(); }
 });
 

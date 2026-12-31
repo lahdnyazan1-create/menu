@@ -121,3 +121,55 @@ test('كاتب XLSX: CRC، حزمة ZIP صالحة، ونصوص عربية/XML �
     assert.doesNotMatch(text, /NaN|undefined/);
     assert.ok(bytes.length > 3000);
 });
+
+test('تقارير: توزيع الصافي والتكلفة بوحدات النقد الصغرى يطابق الملخص بلا انحراف', () => {
+    const state = {
+        branches: [{ id: 'b1', name: 'فرع' }],
+        sessions: [],
+        sales: [{
+            id: 'multi', number: 'INV-M', branchId: 'b1', channel: 'dine_in', status: 'partial_refund',
+            createdAt: '2026-12-20T10:00:00.000Z',
+            total: 1001, taxTotal: 101, discountTotal: 0, costTotal: 333,
+            refund: { amount: 77 },
+            items: [
+                { productId: 'p1', name: 'أ', qty: 1, gross: 401, discount: 1, total: 400, cost: 100 },
+                { productId: 'p2', name: 'ب', qty: 2, gross: 601, discount: 1, total: 500, cost: 200 },
+                { productId: 'p3', name: 'ج', qty: 1, gross: 101, discount: 0, total: 100, cost: 33 }
+            ]
+        }, {
+            id: 'no-lines', number: 'INV-N', branchId: 'b1', channel: 'dine_in', status: 'paid',
+            createdAt: '2026-12-20T11:00:00.000Z',
+            total: 500, taxTotal: 0, discountTotal: 0, costTotal: 120, items: []
+        }, {
+            id: 'void', number: 'VOID', branchId: 'b1', channel: 'dine_in', status: 'void',
+            createdAt: '2026-12-20T12:00:00.000Z', total: 99999, taxTotal: 0, discountTotal: 0, costTotal: 0,
+            items: [{ productId: 'p1', name: 'أ', qty: 9, gross: 99999, total: 99999, cost: 0 }]
+        }]
+    };
+    const report = buildOperationsReport(state, { from: '2026-12-20', to: '2026-12-20' });
+    // 1001 - 101 - 77 = 823 (الفاتورة الأولى) + 500 = 1323
+    assert.equal(report.summary.net, 1323);
+    assert.equal(report.summary.cost, 453);
+    const productNet = report.dimensions.product.reduce((total, row) => total + row.net, 0);
+    const productCost = report.dimensions.product.reduce((total, row) => total + row.cost, 0);
+    assert.equal(productNet, report.summary.net, 'مجموع صافي المنتجات = صافي الملخص');
+    assert.equal(productCost, report.summary.cost, 'مجموع تكلفة المنتجات = تكلفة الملخص');
+    // gross الصنف من item.gross لا item.total، والملخص يستبعد الملغى.
+    const p1 = report.dimensions.product.find(row => row.id === 'p1');
+    assert.equal(p1.gross, 401);
+    assert.equal(report.summary.orders, 2, 'الفاتورة الملغاة لا تُحتسب');
+    assert.equal(report.summary.items, 4);
+    assert.ok(report.dimensions.product.some(row => row.id === '__unallocated__' && row.net === 500));
+    assert.equal(report.invoices.length, 2);
+});
+
+test('XLSX: نص المستخدم لا يتحول إلى صيغة، وأسماء الأوراق آمنة', () => {
+    const bytes = buildXlsx([
+        { name: '=SUM(A1)', rows: [['=1+1', '=HYPERLINK("http://x")'], ['@cmd', 'عربي']] }
+    ], { at: new Date('2026-12-21T10:00:00Z') });
+    const text = new TextDecoder().decode(bytes);
+    assert.doesNotMatch(text, /<f>/);
+    assert.match(text, /&quot;|"http/);
+    assert.match(text, /t="inlineStr"/);
+    assert.match(text, /عربي/);
+});

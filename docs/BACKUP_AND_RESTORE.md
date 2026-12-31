@@ -26,9 +26,13 @@
 | `POST /api/backups/upload` | `settings.manage` | رفع فوري أو `queue:true` عبر outbox |
 | `POST /api/backups/download` | `settings.manage` | تنزيل `.enc`، و`restore:true` يستعيد مباشرة |
 
-## 2. النسخ السحابي (اختياري)
+## 2. النسخ السحابي (معطّل افتراضياً)
+
+بيانات المطعم لا تُرفع للسحابة افتراضياً. حتى مع ضبط العنوان والسر،
+لن يعمل الرفع/التنزيل إلا بقرار صريح `LAMSA_CLOUD_BACKUP=1`.
 
 ```bash
+LAMSA_CLOUD_BACKUP=1
 LAMSA_CLOUD_BACKUP_URL=https://.../backups
 LAMSA_BACKUP_UPLOAD_SECRET=<سر>
 LAMSA_BACKUP_KEY=<مفتاح تشفير النسخ>
@@ -37,7 +41,8 @@ LAMSA_BACKUP_KEY=<مفتاح تشفير النسخ>
 - يُرفع **المشفّر فقط** بامتداد `.enc`؛ لا plaintext.
 - الرفع قابل للجدولة في outbox (`backup.upload`).
 - التنزيل يتحقق من الاسم `[A-Za-z0-9._-]{1,160}.enc` وHMAC.
-- غياب الإعداد ⇒ `503 CLOUD_BACKUP_NOT_CONFIGURED`.
+- بدون `LAMSA_CLOUD_BACKUP=1` ⇒ `410 CLOUD_BACKUP_DISABLED`.
+- مع الإذن وغياب العنوان/السر ⇒ `503 CLOUD_BACKUP_NOT_CONFIGURED`.
 - غياب `LAMSA_BACKUP_KEY` مع التشفير ⇒ `503 BACKUP_KEY_MISSING`.
 
 ## 3. الاستعادة

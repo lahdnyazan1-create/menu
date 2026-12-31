@@ -34,15 +34,18 @@ export function createPrintWorker({
                     }
                     await adapter.print(job, printer);
                     const done = queue.markPrinted(job.id);
-                    processed.push({ id: job.id, ok: true });
-                    onJob?.({ job: done, ok: true });
+                    const confirmed = done?.status === 'printed';
+                    processed.push({ id: job.id, ok: confirmed, ...(confirmed ? {} : { error: 'JOB_NOT_PRINTED' }) });
+                    // استدعاء الإشعار لا ينتمي إلى نتيجة الطباعة: لو رمى
+                    // خطأً فلا يجوز تحويل مهمة مطبوعة إلى failed/queued.
+                    try { onJob?.({ job: done, ok: confirmed }); } catch { /* لا يفشل الطباعة */ }
                 } catch (error) {
                     const failed = queue.markFailed(job.id, {
                         error: error?.message || 'PRINT_FAILED',
                         baseDelayMs
                     });
                     processed.push({ id: job.id, ok: false, error: error?.message || 'PRINT_FAILED' });
-                    onJob?.({ job: failed, ok: false, error });
+                    try { onJob?.({ job: failed, ok: false, error }); } catch { /* لا يفشل الطباعة */ }
                 }
             }
             lastRun = { at: new Date().toISOString(), processed: processed.length };

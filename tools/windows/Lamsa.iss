@@ -11,20 +11,25 @@
 
 [Setup]
 AppId={{8AC35FF2-9EB8-4344-8C94-788169E320DD}
-AppName=Lamsa Local
+AppName=Lamsa Desktop
 AppVersion={#AppVersion}
 AppPublisher=Lamsa
 DefaultDirName={autopf}\Lamsa Local
-DefaultGroupName=Lamsa Local
+DefaultGroupName=Lamsa Desktop
 DisableProgramGroupPage=yes
 OutputDir=..\..\dist\installer
 OutputBaseFilename=Lamsa-Setup-{#AppVersion}
+SetupIconFile=..\..\ops\icons\icon.ico
+VersionInfoVersion={#AppVersion}.0
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
+CloseApplications=yes
+RestartApplications=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+UninstallDisplayName=Lamsa Desktop
 UninstallDisplayIcon={app}\Lamsa Local.exe
 
 [Languages]
@@ -38,9 +43,9 @@ Name: "desktopicon"; Description: "إنشاء أيقونة على سطح الم�
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\Lamsa Local"; Filename: "{app}\Lamsa Local.exe"
+Name: "{group}\Lamsa Desktop"; Filename: "{app}\Lamsa Local.exe"
 Name: "{group}\مجلد بيانات Lamsa"; Filename: "%LOCALAPPDATA%\Lamsa Desktop\data"
-Name: "{autodesktop}\Lamsa Local"; Filename: "{app}\Lamsa Local.exe"; Tasks: desktopicon
+Name: "{autodesktop}\Lamsa Desktop"; Filename: "{app}\Lamsa Local.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Lamsa Local.exe"; Description: "تشغيل Lamsa Local"; Flags: nowait postinstall skipifsilent

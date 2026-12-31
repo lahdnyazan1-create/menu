@@ -11,10 +11,10 @@
 
 | الأمر | النتيجة | ملاحظة |
 |---|---|---|
-| `npm test` | ✅ **486 ناجح / 0 فشل / 9 تخطٍ** (495) | التخطي = rules emulator بلا Java |
+| `npm test` | ✅ **509 ناجح / 0 فشل / 9 تخطٍ** (518) | التخطي = rules emulator بلا Java |
 | `npm run check` | ✅ **15/15** | محاسبة/مخزون/ضريبة/صالة/تقارير/واجهات (21 شاشة) |
 | `npm run smoke` | ✅ **29/29** | 20 مساراً + بيع + سجل + صالة/نادل/KDS/طباعة/تقارير + لا أخطاء JS |
-| `npm run pwa:build` | ✅ 89 أصلاً · `863327904cf2` | بعد تعديلات الدفعة 6 |
+| `npm run pwa:build` | ✅ 89 أصلاً · `6c7932269d36` | بعد تعديلات A/B/C |
 | `npm run test:rules` | ⚠️ 0 ناجح / 9 تخطٍ محلياً | Java غير مثبت محلياً |
 | PR `emulator` | ✅ pass (39s) | run `51644469208` على `8b2a734` |
 | `node --check` | ✅ | كل الملفات المعدلة/الجديدة |
@@ -24,12 +24,12 @@
 
 ## 2. اختبارات هذه الدورة
 
-> الجدول التالي لقطة تاريخية من الدفعة 4 وما قبلها؛ أحدث إضافة هي `tests/reports.test.mjs` (4) و`tests/kitchen-unified.test.mjs` (4).
+> الجدول التالي لقطة تاريخية من الدفعة 4 وما قبلها. أحدث لقطة بعد A/B/C/G: `518` اختباراً، `509` نجح، `0` فشل، `9` skip.
 
 | الملف | العدد | يثبت |
 |---|---|---|
 | `tests/order-delivery.test.mjs` | 7 | توقيع v2، رفض v1/قديم/مستقبلي، ACK صارم، 26 طلباً بنفس الوقت، تجميد المؤشر |
-| `tests/order-inbox-v1.test.mjs` | 5 | التثبيت idempotent، ACK، الحالات، عدم التكرار |
+| `tests/order-inbox-v1.test.mjs` | 6 | التثبيت idempotent، ACK، الحالات، عدم التكرار، ترقيم بعد ترشيح الفرع |
 | `tests/public-order.test.mjs` | 9 | المنشور فقط، إعادة التسعير، `pending_delivery`، `createdAtIso` |
 | `tests/outbox-v1.test.mjs` | 3 | idempotency، `payloadFingerprint`، 409، recover stale |
 | `tests/license-worker.test.mjs` | 3 | تسجيل مرة، تجديد يومي، إلغاء يوقف الكتابة، لا مهام بلا إعداد |
@@ -46,6 +46,14 @@
 | `tests/desktop-license.test.mjs` | 5 | ترخيص إلزامي للديسكتوب |
 | `tests/tables.test.mjs` | 18 | صالة/طاولات/جلسات/تذاكر/تسوية/حجوزات/نقل/دمج/تقسيم/صلاحيات |
 | `tests/tables-api.test.mjs` | 3 | API حقيقي: idempotency، من الطاولة للفاتورة، صلاحيات النادل |
+| `tests/branch-acl-sse.test.mjs` | 3 | عزل فروع السيرفر للطابعات/المهام/SSE، ومنع kitchen من قناة all |
+| `tests/print-integrity.test.mjs` | 1 | حجز ذرّي، إلغاء/حذف طابعة، وخطأ مستمع لا يقلب نجاح الطباعة |
+| `tests/reports.test.mjs` | 6 | توزيع الصافي/التكلفة بوحدات صغرى ومطابقة الملخص، XLSX/CRC |
+| `tests/state-scope.test.mjs` | 2 | سياسة مخازن `/api/state`، نطاق الفرع، وحجب التكلفة عن الكاشير |
+| `tests/branch-routes.test.mjs` | 3 | فرض الفرع على البيع/الاسترداد/الصالة/المخزون/أوامر الشراء/الورديات/الكتابة القديمة/تقارير المالية |
+| `tests/menu-admin.test.mjs` | 5 | تطبيع المنيو المستقل، النشر، حذف حقول التشغيل، العضوية، النشر بلا ترخيص (Firestore وهمي) |
+| `tests/cloud-boundary.test.mjs` | 3 | منع قراءة التشغيل من Firestore، تعطيل النسخ السحابي، حدود حقول النشر |
+| `tests/desktop-print.test.mjs` | 3 | طابعة النظام في Desktop، إغلاق آمن/أيقونة/اختصارات، نسخة أمان قبل الترقية |
 
 ## 3. ما يغطيه `npm test`
 
@@ -69,13 +77,14 @@
 ## 5. سجل العينة
 
 ```text
-# tests 397
-# pass 388
+# tests 502
+# pass 493
 # fail 0
 # skipped 9
 
-14/14 فحصاً ناجحاً • 299ms
-18/18 فحص متصفح ناجح
+15/15 فحصاً ناجحاً
+29/29 فحص متصفح ناجح
+XLSX: unzip -t + XML parse ناجحان؛ لم يُفتح في LibreOffice (غير مثبت)
 ```
 
 ## 6. مخاطر غير مغطاة آلياً

@@ -28,6 +28,7 @@ import { createBackupUploadHandler } from './backups.js';
 import { createMonitoringHandler } from './monitoring.js';
 import { createOrderDeliveryHandler } from './order-delivery.js';
 import { createLicenseHandler } from './licensing.js';
+import { createMenuAdminFunctions } from './menu-admin.js';
 
 initializeApp();
 const db = getFirestore();
@@ -137,11 +138,22 @@ function secretValue(secretParam) {
 //  مزامنة السحابة ووظائف المنصة — نفس طبقة القواعد المختبَرة
 // ------------------------------------------------------------------
 export const publishMenu = createPublishHandler({ db, getSecret: () => secretValue(publishSecret), secrets: [publishSecret] });
-export const uploadEncryptedBackup = createBackupUploadHandler({
-    bucket: getStorage().bucket(),
-    getSecret: () => secretValue(backupUploadSecret),
-    secrets: [backupUploadSecret]
-});
+// النسخ السحابي معطّل افتراضياً: بيانات المطعم لا تُخزَّن في السحابة.
+// لا يُفعَّل إلا بقرار صريح من المالك (LAMSA_CLOUD_BACKUP=1) مع مفتاح سري.
+const cloudBackupEnabled = process.env.LAMSA_CLOUD_BACKUP === '1';
+export const uploadEncryptedBackup = cloudBackupEnabled
+    ? createBackupUploadHandler({
+        bucket: getStorage().bucket(),
+        getSecret: () => secretValue(backupUploadSecret),
+        secrets: [backupUploadSecret]
+    })
+    : onRequest((req, res) => {
+        res.status(410).json({
+            ok: false,
+            error: 'CLOUD_BACKUP_DISABLED',
+            message: 'Lamsa Desktop لا يرفع نسخاً احتياطية إلى السحابة. استخدم نسخاً محلياً مشفّراً.'
+        });
+    });
 export const monitoringHeartbeat = createMonitoringHandler({ db, getSecret: () => secretValue(monitoringSecret), secrets: [monitoringSecret] });
 export const orderDelivery = createOrderDeliveryHandler({
     db,
@@ -153,6 +165,13 @@ export const licenseStatus = createLicenseHandler({
     getSecret: () => secretValue(licenseSecret),
     secrets: [licenseSecret]
 });
+
+// المنيو الإلكتروني المستقل: يعمل بلا Desktop وبلا ترخيص.
+const menuAdminFunctions = createMenuAdminFunctions({ db });
+export const menuAdminGet = menuAdminFunctions.menuAdminGet;
+export const menuAdminSave = menuAdminFunctions.menuAdminSave;
+export const menuAdminPublish = menuAdminFunctions.menuAdminPublish;
+export const menuAdminVersions = menuAdminFunctions.menuAdminVersions;
 
 const platformFunctions = createPlatformFunctions({
     db,

@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import { runMigrations } from './migrations/index.mjs';
 import { encryptBackup, decryptBackup, isEncryptedBackup } from './backup-crypto.mjs';
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 export const STATE_MAX_PAGE = 1000;
 const APPEND_ONLY_STORES = new Set(['sales', 'journals', 'stockMoves', 'payments', 'refunds', 'auditLog', 'deliveries', 'purchaseOrders']);
 const SAFE_ID = /^[a-zA-Z0-9:_\-.]{1,120}$/;
@@ -46,6 +46,8 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
     db.exec('PRAGMA journal_mode = WAL;');
     db.exec('PRAGMA synchronous = FULL;');
     db.exec('PRAGMA foreign_keys = ON;');
+    // انتظار قصير بدل فشل فوري إذا كان نسخ احتياطي/عملية أخرى تقرأ الملف.
+    db.exec('PRAGMA busy_timeout = 5000;');
     db.exec(`
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS docs (
@@ -121,6 +123,21 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         );
         CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start);
     `);
+    // نسخة أمان قبل أي ترقية مخطط — الترقية لا تحذف بيانات، لكن النسخة
+    // تضمن إمكانية الرجوع إذا فشل ترحيل على جهاز قديم.
+    const previousSchema = Number(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value || 0);
+    if (!created && previousSchema > 0 && previousSchema < SCHEMA_VERSION) {
+        try {
+            db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+            const safety = `${file}.pre-v${previousSchema}-${new Date().toISOString().replace(/[:.]/g, '-')}.bak`;
+            copyFileSync(file, safety);
+            const old = readdirSync(dir)
+                .filter(name => /^tenant\.db\.pre-v\d+-.*\.bak$/.test(name))
+                .sort()
+                .slice(0, -3);
+            for (const name of old) rmSync(path.join(dir, name), { force: true });
+        } catch { /* لا نمنع الترقية إن تعذّر النسخ؛ الترحيلات نفسها ذرّية */ }
+    }
     // ترحيلات البنية: فهارس قراءة من docs مع Triggers تحفظ التطابق (M1.11)
     runMigrations(db);
 
@@ -268,6 +285,15 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         db.prepare("UPDATE devices SET status = 'revoked', revoked_at = ?, revoked_by = ?, revoked_reason = ? WHERE id = ?")
             .run(new Date().toISOString(), String(actor), String(reason).slice(0, 200), id);
         audit({ actor, action: 'device.revoke', detail: id, meta: { reason } });
+        return getDevice(id);
+    }
+
+    function reactivateDevice(id, { actor = 'system' } = {}) {
+        const row = db.prepare('SELECT * FROM devices WHERE id = ?').get(id);
+        if (!row) throw Object.assign(new Error('الجهاز غير موجود'), { status: 404 });
+        db.prepare("UPDATE devices SET status = 'active', revoked_at = NULL, revoked_by = NULL, revoked_reason = NULL WHERE id = ?")
+            .run(id);
+        audit({ actor, action: 'device.reactivate', detail: id });
         return getDevice(id);
     }
 
@@ -878,21 +904,31 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         if (!row) return null;
         let permissions = [];
         try { permissions = JSON.parse(row.permissions || '[]'); } catch { permissions = []; }
+        let branchIds = null;
+        if (row.branch_ids != null) {
+            try {
+                const parsed = JSON.parse(row.branch_ids);
+                branchIds = Array.isArray(parsed) ? parsed.filter(value => typeof value === 'string').slice(0, 50) : [];
+            } catch { branchIds = []; }
+        }
         return {
             id: row.id, email: row.email, name: row.name, role: row.role,
-            permissions, active: row.active === 1,
+            permissions, branchIds, active: row.active === 1,
             createdAt: row.created_at, updatedAt: row.updated_at
         };
     }
 
-    function createUser({ email, name, role = 'cashier', permissions = [], passwordHash, salt, active = true }) {
+    function createUser({ email, name, role = 'cashier', permissions = [], branchIds = null, passwordHash, salt, active = true }) {
         if (!email || !name || !passwordHash || !salt) throw badRequest('بيانات مستخدم ناقصة');
         const id = `usr_${crypto.randomUUID()}`;
         const now = new Date().toISOString();
+        const scope = Array.isArray(branchIds)
+            ? JSON.stringify(branchIds.filter(value => typeof value === 'string').slice(0, 50))
+            : null;
         try {
-            db.prepare(`INSERT INTO users(id, email, name, role, permissions, password_hash, salt, active, created_at, updated_at)
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-                .run(id, String(email).toLowerCase(), name, role, JSON.stringify(permissions), passwordHash, salt, active ? 1 : 0, now, now);
+            db.prepare(`INSERT INTO users(id, email, name, role, permissions, branch_ids, password_hash, salt, active, created_at, updated_at)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                .run(id, String(email).toLowerCase(), name, role, JSON.stringify(permissions), scope, passwordHash, salt, active ? 1 : 0, now, now);
         } catch (err) {
             if (String(err.message).includes('UNIQUE')) throw Object.assign(new Error('يوجد مستخدم بهذا البريد'), { status: 409 });
             throw err;
@@ -921,12 +957,20 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
             name: patch.name !== undefined ? patch.name : row.name,
             role: patch.role !== undefined ? patch.role : row.role,
             permissions: patch.permissions !== undefined ? JSON.stringify(patch.permissions) : row.permissions,
+            branchIds: patch.branchIds !== undefined
+                ? (Array.isArray(patch.branchIds) ? JSON.stringify(patch.branchIds.filter(value => typeof value === 'string').slice(0, 50)) : null)
+                : row.branch_ids,
             active: patch.active !== undefined ? (patch.active ? 1 : 0) : row.active
         };
-        const epochBump = next.active !== row.active ? 1 : 0;
-        db.prepare('UPDATE users SET name = ?, role = ?, permissions = ?, active = ?, session_epoch = session_epoch + ?, updated_at = ? WHERE id = ?')
-            .run(next.name, next.role, next.permissions, next.active, epochBump, new Date().toISOString(), id);
-        audit({ actor: 'system', action: 'user.update', detail: row.email, meta: { role: next.role, active: next.active === 1 } });
+        // أي تغيير في الصلاحيات/الدور/الفروع/التفعيل يُبطل الجلسات القائمة؛
+        // وإلا بقي مستخدم SSE قديم يرى ما فقد صلاحيته.
+        const epochBump = (next.active !== row.active
+            || next.role !== row.role
+            || next.permissions !== row.permissions
+            || next.branchIds !== row.branch_ids) ? 1 : 0;
+        db.prepare('UPDATE users SET name = ?, role = ?, permissions = ?, branch_ids = ?, active = ?, session_epoch = session_epoch + ?, updated_at = ? WHERE id = ?')
+            .run(next.name, next.role, next.permissions, next.branchIds, next.active, epochBump, new Date().toISOString(), id);
+        audit({ actor: 'system', action: 'user.update', detail: row.email, meta: { role: next.role, active: next.active === 1, branches: next.branchIds } });
         return getUser(id);
     }
 
@@ -1005,6 +1049,7 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         countDevices,
         touchDevice,
         revokeDevice,
+        reactivateDevice,
         rotateDeviceKey,
         renameDevice,
         sessionEpoch,

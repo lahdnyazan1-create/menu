@@ -1,7 +1,7 @@
 # Lamsa — مخطط قاعدة البيانات والترحيل (Database Schema)
 
 > **حالة المستند:** تدقيق فقط — لا migrations منفذة ولا تعديل على المخطط.
-> **المصدر الفعلي:** `platform-service/db.mjs` (`SCHEMA_VERSION = 2`) وفحص
+> **المصدر الفعلي:** `platform-service/db.mjs` (`SCHEMA_VERSION = 5`) وفحص
 > `sqlite_master` على قاعدة جديدة. **Firestore:** من الشيفرة والقواعد.
 
 ---
@@ -14,7 +14,7 @@
 - عزل بنيوي: ملف مستقل لكل مطعم.
 - WAL: `journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`.
 - معاملات الكتابة: `BEGIN IMMEDIATE` حول دفعة `applyCommit`.
-- `SCHEMA_VERSION = 2`، مع ترقية عمودية بسيطة (`session_epoch`, `key_epoch`).
+- `SCHEMA_VERSION = 5`، مع ترقيات عمودية بسيطة (`session_epoch`, `key_epoch`, `branch_ids`).
 
 ### 1.2 الجداول الفعلية
 
@@ -23,7 +23,7 @@
 | `meta` | `key TEXT PK`, `value TEXT NOT NULL` | — | إصدار المخطط، سر الخدمة، seq، تاريخ الإنشاء، آخر نسخة |
 | `docs` | `store`, `id`, `data TEXT`, `version`, `seq`, `deleted`, `updated_at` | PK(`store`,`id`), `idx_docs_seq(seq)` | **كل** بيانات التشغيل كوثائق JSON |
 | `ops_log` | `key PK`, `type`, `store`, `id`, `payload`, `base_version`, `append_only`, `created_at`, `applied_at`, `result`, `pushed`, `pushed_at` | `idx_ops_pending(pushed, applied_at)` | idempotency + outbox + سجل العمليات |
-| `users` | `id PK`, `email UNIQUE`, `name`, `role`, `permissions JSON`, `password_hash`, `salt`, `active`, `created_at`, `updated_at`, `session_epoch` | UNIQUE(email) | مستخدمون وصلاحيات محلية |
+| `users` | `id PK`, `email UNIQUE`, `name`, `role`, `permissions JSON`, `branch_ids JSON NULL`, `password_hash`, `salt`, `active`, `created_at`, `updated_at`, `session_epoch` | UNIQUE(email) | مستخدمون وصلاحيات محلية + نطاق فروع |
 | `audit_log` | `id AUTOINCREMENT PK`, `at`, `actor`, `action`, `detail`, `meta` | `idx_audit_at(at DESC)` | تدقيق |
 | `devices` | `id PK`, `name`, `key_hash UNIQUE`, `key_hint`, `key_epoch`, `status`, `app_version`, `platform`, `last_seen_at`, `last_ip`, `created_at`, `revoked_at`, `revoked_by`, `revoked_reason` | `idx_devices_status(status)` | أجهزة ومفاتيح قابلة للإلغاء |
 
@@ -268,7 +268,7 @@ customers, coupons, drivers, deliveries, sessions, domains`، إضافة إلى
 - لا مفاتيح أجنبية على مستوى SQLite لهذه المخازن؛ التحقق في `js/ops/domain/tables.js` قبل الكتابة.
 - الفهارس الحالية لا تشملها؛ الاستعلامات تمر بالحالة الكاملة مثل بقية مخازن Ops.
 
-## تشغيل المطبخ (Batch 5) — `SCHEMA_VERSION = 4`
+## تشغيل المطبخ (Batch 5) — أُضيف في `SCHEMA_VERSION = 4` ثم ارتفع إلى 5 مع ترحيل 006
 
 الترحيل `005-kitchen-operations` يضيف جدولين تشغيليين فقط، ولا يحذف/يعيد تسمية
 أي عمود قائم. `docs` يبقى مصدر الحالة التشغيلية.
@@ -325,6 +325,17 @@ updatedBy, cancelledAt, cancelReason, reopenedAt, guestCount` — كلها إض�
 
 ## تقارير الدفعة 6
 
-لا ترحيل ولا تغيير في `SCHEMA_VERSION` (يبقى 4). التقارير تقرأ من:
+لا ترحيل خاص بالتقارير؛ `SCHEMA_VERSION` الحالي 5 بسبب ترحيل نطاق الفروع. التقارير تقرأ من:
 `sales`, `sessions`, `branches`, `products`, `recipes` عبر `buildOperationsReport`
 دون كتابة أي جدول. XLSX/CSV يُبنيان في الذاكرة من نتيجة التقرير.
+
+
+## نطاق فروع المستخدم (إصلاح تدقيق 5/6) — الترحيل `006`
+
+- `users.branch_ids TEXT NULL` يحمل مصفوفة JSON من معرّفات الفروع.
+- `null` = مستخدم قديم؛ يُحسم وقت الطلب من `members.branchIds` بنفس البريد
+  ثم سياسة الدور (إداري = الكل، تشغيلي = الفرع الأساسي).
+- `[]` = كل الفروع للأدوار الإدارية (`owner/manager/accountant`).
+- تعبئة اختيارية عند الترحيل من `members` بنفس البريد.
+- تغيير `branch_ids`/الدور/الصلاحيات/التفعيل يزيد `session_epoch` فيُبطل
+  الجلسات القائمة. لا يحذف الترحيل أي عمود.
