@@ -326,6 +326,8 @@ export function createEmptyState(tenant = {}) {
         levels: [],
         stockMoves: [],
         suppliers: [],
+        zones: [],
+        expenses: [],
         purchaseOrders: [],
         recipes: [],
         fees: [],

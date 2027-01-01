@@ -10,9 +10,10 @@ import { mkdirSync, existsSync, readdirSync, statSync, copyFileSync, rmSync, rea
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { runMigrations } from './migrations/index.mjs';
+import { writeDoc, stableStringify, relationalStats, hydrateNulls } from './relational-schema.mjs';
 import { encryptBackup, decryptBackup, isEncryptedBackup } from './backup-crypto.mjs';
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 export const STATE_MAX_PAGE = 1000;
 const APPEND_ONLY_STORES = new Set(['sales', 'journals', 'stockMoves', 'payments', 'refunds', 'auditLog', 'deliveries', 'purchaseOrders']);
 const SAFE_ID = /^[a-zA-Z0-9:_\-.]{1,120}$/;
@@ -60,7 +61,6 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
             updated_at TEXT NOT NULL,
             PRIMARY KEY (store, id)
         );
-        CREATE INDEX IF NOT EXISTS idx_docs_seq ON docs(seq);
         CREATE TABLE IF NOT EXISTS ops_log (
             key TEXT PRIMARY KEY,
             type TEXT NOT NULL,
@@ -338,7 +338,7 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         const docs = page.map(row => ({
             store: row.store,
             id: row.id,
-            data: row.data ? JSON.parse(row.data) : null,
+            data: row.data ? hydrateNulls(JSON.parse(row.data)) : null,
             version: row.version,
             seq: row.seq,
             deleted: !!row.deleted,
@@ -414,7 +414,7 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
     function getDoc(store, id) {
         const row = db.prepare('SELECT store, id, data, version, deleted, updated_at FROM docs WHERE store = ? AND id = ?').get(store, id);
         if (!row || row.deleted) return null;
-        return { store: row.store, id: row.id, data: JSON.parse(row.data), version: row.version, updatedAt: row.updated_at };
+        return { store: row.store, id: row.id, data: hydrateNulls(JSON.parse(row.data)), version: row.version, updatedAt: row.updated_at };
     }
 
     /**
@@ -461,8 +461,11 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
                 const current = db.prepare('SELECT version, deleted, data FROM docs WHERE store = ? AND id = ?').get(op.store, op.id);
 
                 if (appendOnly && current && !current.deleted) {
-                    // نفس السجل المالي بنفس المحتوى = إعادة إرسال → لا تكرار
-                    const same = JSON.stringify(JSON.parse(current.data)) === JSON.stringify(op.payload);
+                    // نفس السجل المالي بنفس المحتوى = إعادة إرسال → لا تكرار.
+                    // المقارنة قانونية (مفاتيح مرتبة) لأن view يعيد بناء الحقول.
+                    let currentPayload = null;
+                    try { currentPayload = hydrateNulls(JSON.parse(current.data || 'null')); } catch { currentPayload = null; }
+                    const same = stableStringify(currentPayload) === stableStringify(op.payload);
                     if (same) {
                         duplicates.push({ store: op.store, id: op.id, reason: 'duplicate' });
                         continue;
@@ -491,16 +494,11 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
 
                 const version = current && !current.deleted ? current.version + 1 : 1;
                 const seq = nextSeq();
+                const nowIso = new Date().toISOString();
                 if (op.type === 'delete') {
-                    db.prepare(`INSERT INTO docs(store, id, data, version, seq, deleted, updated_at)
-                        VALUES(?, ?, NULL, ?, ?, 1, ?)
-                        ON CONFLICT(store, id) DO UPDATE SET data = NULL, version = excluded.version, seq = excluded.seq, deleted = 1, updated_at = excluded.updated_at`)
-                        .run(op.store, op.id, version, seq, new Date().toISOString());
+                    writeDoc(db, op.store, op.id, {}, { version, seq, deleted: true, updatedAt: nowIso, existing: true });
                 } else {
-                    db.prepare(`INSERT INTO docs(store, id, data, version, seq, deleted, updated_at)
-                        VALUES(?, ?, ?, ?, ?, 0, ?)
-                        ON CONFLICT(store, id) DO UPDATE SET data = excluded.data, version = excluded.version, seq = excluded.seq, deleted = 0, updated_at = excluded.updated_at`)
-                        .run(op.store, op.id, JSON.stringify(op.payload), version, seq, new Date().toISOString());
+                    writeDoc(db, op.store, op.id, op.payload, { version, seq, deleted: false, updatedAt: nowIso, existing: true });
                 }
                 applied.push({ store: op.store, id: op.id, version });
             }
@@ -604,23 +602,12 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
     /** عدد الطلبات (فواتير البيع) في الشهر الحالي — بالتاريخ الميلادي UTC */
     function countMonthlySales({ month = new Date().toISOString().slice(0, 7) } = {}) {
         try {
-            const row = db.prepare(`SELECT COUNT(*) AS total FROM docs
-                WHERE store = 'sales' AND deleted = 0
-                  AND substr(COALESCE(
-                        json_extract(data, '$.createdAt'),
-                        json_extract(data, '$.date'),
-                        json_extract(data, '$.issuedAt'),
-                        updated_at), 1, 7) = ?`).get(month);
+            const row = db.prepare(`SELECT COUNT(*) AS total FROM sales
+                WHERE record_deleted = 0
+                  AND substr(COALESCE(created_at, paid_at, record_updated_at), 1, 7) = ?`).get(month);
             return Number(row?.total || 0);
-        } catch (error) {
-            // احتياطي إن لم تكن JSON1 متاحة
-            const rows = db.prepare("SELECT data, updated_at FROM docs WHERE store = 'sales' AND deleted = 0").all();
-            return rows.filter(row => {
-                let payload = {};
-                try { payload = JSON.parse(row.data || '{}'); } catch { /* تجاهل */ }
-                const at = payload.createdAt || payload.date || payload.issuedAt || row.updated_at;
-                return String(at || '').slice(0, 7) === month;
-            }).length;
+        } catch {
+            return 0;
         }
     }
 
@@ -640,7 +627,11 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         const ops = db.prepare('SELECT COUNT(*) AS n FROM ops_log').get().n;
         const pending = db.prepare('SELECT COUNT(*) AS n FROM ops_log WHERE pushed = 0').get().n;
         const auditCount = db.prepare('SELECT COUNT(*) AS n FROM audit_log').get().n;
-        return { tenantId: tenant, docs, ops, pending, audit: auditCount, cursor: Number(getMeta('seq') || 0) };
+        const salesCount = Number(db.prepare('SELECT COUNT(*) AS n FROM sales WHERE record_deleted = 0').get().n);
+        return {
+            tenantId: tenant, docs, ops, pending, audit: auditCount, sales: salesCount,
+            schemaVersion: Number(getMeta('schema_version') || 0), cursor: Number(getMeta('seq') || 0)
+        };
     }
 
     function backupMetaPath(file) {
@@ -880,6 +871,9 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         if (verdict.integrity !== 'ok') {
             throw Object.assign(new Error(`النسخة تالفة: ${verdict.integrity}`), { status: 409, code: 'BACKUP_CORRUPT' });
         }
+        if (Number(verdict.schemaVersion || 0) > SCHEMA_VERSION) {
+            throw Object.assign(new Error(`النسخة أحدث من مخطط الخدمة (${verdict.schemaVersion} > ${SCHEMA_VERSION})`), { status: 409, code: 'BACKUP_SCHEMA_NEWER' });
+        }
         db.close();
         copyFileSync(backupFile, file);
         rmSync(`${file}-wal`, { force: true });
@@ -1068,6 +1062,8 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         listAudit,
         audit,
         stats,
+        relational: () => relationalStats(db),
+        schemaVersion: SCHEMA_VERSION,
         createBackup,
         listBackups,
         listEncryptedBackups,

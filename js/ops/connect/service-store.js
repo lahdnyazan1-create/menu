@@ -9,6 +9,8 @@
 // ============================================================
 
 import { validateImport, applyImportOps, buildExport } from '../domain/import-schema.js';
+import { docIdFor } from '../core/doc-id.js';
+import { canonicalJson } from '../core/canonical-json.js';
 import { mergeChartOfAccounts } from '../domain/coa.js';
 
 const STATE_STORES = {
@@ -20,6 +22,8 @@ const STATE_STORES = {
     levels: 'levels',
     stockMoves: 'stockMoves',
     suppliers: 'suppliers',
+    zones: 'zones',
+    expenses: 'expenses',
     purchaseOrders: 'purchaseOrders',
     fees: 'fees',
     employeeAdvances: 'employeeAdvances',
@@ -65,7 +69,7 @@ export function stateFromDocs(docs = []) {
         if (doc.store === 'auditLog') { state.auditLog.push({ id: doc.id, ...(doc.data || {}) }); continue; }
         const key = Object.keys(STATE_STORES).find(k => STATE_STORES[k] === doc.store);
         if (!key) continue;
-        state[key].push({ id: doc.id, ...(doc.data || {}) });
+        state[key].push({ id: doc.id || docIdFor(doc.store, doc.data || {}), ...(doc.data || {}) });
     }
     for (const key of Object.keys(STATE_STORES)) {
         state[key].sort((a, b) => String(a.id).localeCompare(String(b.id)));
@@ -80,9 +84,10 @@ function docMap(state) {
     const map = new Map();
     for (const [key, store] of Object.entries(STATE_STORES)) {
         for (const doc of state[key] || []) {
-            if (!doc?.id) continue;
-            const { id, ...payload } = doc;
-            map.set(`${store}|${id}`, { store, id, payload });
+            const docId = docIdFor(store, doc);
+            if (!docId) continue;
+            const { id: _ignored, ...payload } = doc;
+            map.set(`${store}|${docId}`, { store, id: docId, payload });
         }
     }
     const { id: _settingsId, ...settingsPayload } = state.settings || {};
@@ -99,7 +104,7 @@ export function diffState(previous, next) {
     const ops = [];
     for (const [key, doc] of after) {
         const old = before.get(key);
-        if (!old || JSON.stringify(old.payload) !== JSON.stringify(doc.payload)) {
+        if (!old || canonicalJson(old.payload) !== canonicalJson(doc.payload)) {
             ops.push({ type: 'set', store: doc.store, id: doc.id, payload: doc.payload, baseVersion: null });
         }
     }

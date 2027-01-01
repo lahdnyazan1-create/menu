@@ -287,6 +287,8 @@ const STATE_STORE_POLICIES = Object.freeze({
     levels: { permissions: ['inventory.view', 'inventory.count'] },
     stockMoves: { permissions: ['inventory.view', 'inventory.receive', 'inventory.count', 'inventory.waste'], branch: 'branchId' },
     suppliers: { permissions: ['purchasing.view', 'purchasing.manage'] },
+    zones: { any: true },
+    expenses: { permissions: ['accounting.view', 'accounting.journal', 'reports.view'], branch: 'branchId' },
     purchaseOrders: { permissions: ['purchasing.view', 'purchasing.manage'], branch: 'branchId' },
     recipes: { permissions: ['recipes.view', 'recipes.manage'] },
     accounts: { permissions: ['accounting.view', 'accounting.journal', 'finance.accounts.view', 'finance.accounts.manage', 'reports.view'] },

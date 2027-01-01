@@ -239,6 +239,10 @@ export function down(db) {
 }
 
 export function counts(db) {
+    const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+    if (!hasTable('sales_index')) {
+        return { supersededBy: '007-relational-core', note: 'فهارس docs القديمة أُزيلت لصالح الجداول العلائقية' };
+    }
     const docsCount = store => Number(db.prepare('SELECT COUNT(*) AS n FROM docs WHERE store = ? AND deleted = 0').get(store).n);
     const tableCount = table => Number(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n);
     return {

@@ -5,8 +5,9 @@ import * as outboxJobs from './003-outbox.mjs';
 import * as outboxFingerprint from './004-outbox-fingerprint.mjs';
 import * as kitchenOperations from './005-kitchen-operations.mjs';
 import * as userBranchAcl from './006-user-branch-acl.mjs';
+import * as relationalCore from './007-relational-core.mjs';
 
-export const MIGRATIONS = [normalizedIndexes, onlineOrderInbox, outboxJobs, outboxFingerprint, kitchenOperations, userBranchAcl];
+export const MIGRATIONS = [normalizedIndexes, onlineOrderInbox, outboxJobs, outboxFingerprint, kitchenOperations, userBranchAcl, relationalCore];
 
 export function ensureMigrationTable(db) {
     db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');
