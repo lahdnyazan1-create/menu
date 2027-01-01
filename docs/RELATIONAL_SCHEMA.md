@@ -190,3 +190,23 @@ SELECT 'customers', doc_id, record_extra FROM customers
   `record_extra` وتُفقد من الـView.
 - كل خريطة جديدة تحتاج `kind:'map'` للحفاظ على `{}` الفارغ.
 - `null` الصريح يحتاج `record_nulls`؛ لا يُعاد بإضافته في SQL الـView.
+
+---
+
+## 9. تقوية 2026-12-21
+
+- **`set` استبدال كامل**: `writeDoc` ينادي `purgeChildRows` بعد تحديث الأب وقبل إعادة الإدراج.
+  يشمل كل `children`, `children[*].nested`, و`flatten.maps`. لا صفوف يتيمة بعد `items: []` أو `fees: []`.
+- **FK**: `ON DELETE RESTRICT` لكل `parent_id`، وليس CASCADE. الحذف الناعم فقط عبر `record_deleted`.
+  `foreign_keys=ON` على كل اتصال كتابة.
+- **تدقيق الشبكة**: `EXTRA_ALLOWLIST` = `history, closeReport, preflight, lastAppend, variances,
+  internalIds, matchedInternalIds, importErrors`. أي مفتاح آخر غير فارغ يُبلَّغ عنه
+  عبر `relationalExtraAudit(db)`.
+- **جداول جديدة**: `supplier_prepayments`, `customer_tags`.
+- **أعمدة جديدة**: `members.salary_monthly`, `members.salary_allowances`,
+  `customers.email/address/birthday/credit_limit/credit_balance/payment_terms_days`,
+  `suppliers.balance/opening_balance/prepaid_balance`.
+- **قراءة مباشرة**: `readDoc` يبني المستند من جدول المتجر (لا UNION على `docs`)،
+  و`applyCommit` يقرأ النسخة الحالية بنفس الطريقة.
+- **`null` الصريح**: يبقى في `record_nulls` ويظهر كـ`$.__nulls` في الـView؛
+  `hydrateNulls` يعيده، و`exportViewToDocs` يصدّر JSON نظيفاً بلا العلامة.

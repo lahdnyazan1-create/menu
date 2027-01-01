@@ -97,3 +97,17 @@ SELECT COUNT(*) FROM migration_ledger;                    -- 0 للجديد
 SELECT COUNT(*) FROM session_payment_methods;             -- byMethod مفصولة
 SELECT totals_gross, totals_stored FROM sessions LIMIT 1; -- أعمدة صريحة
 ```
+
+---
+
+## تحديث 2026-12-21 — الإقلاع النظيف
+
+- **قاعدة جديدة**: لم يعد يُنشأ جدول `docs` JSON إطلاقاً. `001` و`006`
+  يتجاوزان عند غياب الجدول، و`007` ينشئ الجداول العلائقية و`docs` View
+  مباشرة. لا `legacy_docs_v5` فارغ.
+- **قاعدة v5**: نسخة أمان موثقة (`VACUUM INTO` + SHA-256) قبل الترقية،
+  ثم `legacy_docs_v5` كأرشيف، ولا حذف تلقائي.
+- **رجوع**: `exportViewToDocs` يصدّر JSON نظيفاً، وينقل الأرشيف القديم إلى
+  `legacy_docs_v5_archive_<timestamp>` بدل حذفه. إعادة التطبيق لا تفقد وثيقة.
+- **فشل ترحيل**: `migration_failures` يبقى بعد `ROLLBACK`، والنسخة `.bak`
+  تبقى للتشخيص. لا نصف قاعدة علائقية.

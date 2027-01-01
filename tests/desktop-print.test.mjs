@@ -51,8 +51,10 @@ test('تثبيت سطح المكتب: خدمة خلفية مستقلة، Tray، 
 test('ترقيات المخطط: نسخة أمان قبل الترقية وكل ترحيل داخل معاملة', async () => {
     const { readFileSync } = await import('node:fs');
     const db = readFileSync(new URL('../platform-service/db.mjs', import.meta.url), 'utf8');
-    assert.match(db, /pre-v\$\{previousSchema\}/);
-    assert.match(db, /wal_checkpoint\(TRUNCATE\)/);
+    assert.match(db, /VACUUM INTO/);
+    assert.match(db, /SAFETY_BACKUP_FAILED/);
+    assert.match(db, /integrity_check/);
+    assert.match(db, /foreign_key_check/);
     const migrations = readFileSync(new URL('../platform-service/migrations/index.mjs', import.meta.url), 'utf8');
     assert.match(migrations, /BEGIN IMMEDIATE/);
     assert.match(migrations, /ROLLBACK/);

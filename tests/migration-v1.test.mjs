@@ -37,7 +37,7 @@ test('migration 007: docs أصبح view علائقياً والجداول تحم
         await seed(t);
         const db = t.service.db().raw;
         assert.equal(db.prepare("SELECT type FROM sqlite_master WHERE name = 'docs'").get().type, 'view');
-        assert.equal(db.prepare("SELECT type FROM sqlite_master WHERE name = 'legacy_docs_v5'").get().type, 'table');
+        assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'legacy_docs_v5'").get().n, 0, 'قاعدة جديدة بلا جدول docs قديم');
         assert.equal(count(db, 'sales'), Number(db.prepare("SELECT COUNT(*) AS n FROM docs WHERE store='sales' AND deleted=0").get().n));
         assert.equal(count(db, 'sale_lines'), 1);
         assert.equal(count(db, 'sale_payments'), 1);
@@ -47,8 +47,7 @@ test('migration 007: docs أصبح view علائقياً والجداول تحم
         assert.equal(Number(balance.d), Number(balance.c), 'سطور القيود متوازنة');
         const salesTotal = db.prepare('SELECT SUM(total) AS total FROM sales').get();
         assert.equal(Number(salesTotal.total), 2000);
-        const run = db.prepare("SELECT status FROM migration_runs ORDER BY started_at DESC LIMIT 1").get();
-        assert.equal(run.status, 'complete');
+        assert.equal(count(db, 'migration_runs'), 0, 'قاعدة جديدة: لا ترحيل docs قديم إطلاقاً');
         assert.equal(count(db, 'migration_ledger'), 0, 'قاعدة جديدة: الترحيل مختصر ولا توجد وثائق قديمة في السجل');
     } finally { await t.stop(); }
 });

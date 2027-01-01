@@ -237,3 +237,32 @@ deliveredAt`. `cod` منطقي 0/1.
 لا يوجد مبلغ مالي أو كمية أو حالة أو معرّف كيان أو تاريخ عمل في
 `record_extra` على بيانات العرض. أي إضافة جديدة تُراجع مقابل
 `RELATIONAL_SCHEMA.md §6`.
+
+---
+
+## تحديث 2026-12-21 — إغلاق تغطية `record_extra`
+
+### عملاء
+| الحقل | العمود/الجدول |
+|---|---|
+| `email`, `address`, `birthday` | `customers.email/address/birthday` |
+| `creditLimit`, `creditBalance`, `paymentTermsDays` | أعمدة INTEGER |
+| `tags[]` | `customer_tags(parent_id, pos, value)` |
+| `couponUses{}` | `customer_coupon_uses(parent_id, map_key, value)` |
+
+### موردون
+| الحقل | العمود/الجدول |
+|---|---|
+| `balance`, `openingBalance`, `prepaidBalance` | أعمدة INTEGER |
+| `prepaidLedger[]` | `supplier_prepayments` مع كل حقول القيد (token, fingerprint, type, amount, balance, journalId, at, date, memo, by) |
+
+### موظفون
+| الحقل | العمود |
+|---|---|
+| `salaryMonthly`, `salaryAllowances` | `members.salary_monthly`, `members.salary_allowances` |
+
+### تدقيق بدل الصمت
+`relationalExtraAudit(db)` يعيد `{clean, findings}`. المسموح فقط:
+`history, closeReport, preflight, lastAppend, variances, internalIds,
+matchedInternalIds, importErrors` أو علامات فارغة (`[]`, `{}`).
+أي مفتاح آخر يُعدّ حاجة نمذجة جديدة، لا يُحذف تلقائياً.

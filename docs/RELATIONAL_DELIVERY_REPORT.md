@@ -115,3 +115,43 @@ npm run smoke
 
 المراجع: `RELATIONAL_SCHEMA.md` · `RELATIONAL_MIGRATION.md` ·
 `RELATIONAL_DATA_MAPPING.md` · `LEGACY_JSON_RETIREMENT.md`.
+
+---
+
+# جولة التقوية النهائية — 2026-12-21
+
+## ما أُغلق في هذه الجولة
+
+| البند | الإثبات |
+|---|---|
+| `set` = استبدال كامل | `purgeChildRows` يحذف كل صفوف الأبناء/المتداخل/الخرائط قبل الإدراج؛ 13/13 اختبار مخطط |
+| تغطية `record_extra` | حقول العميل/المورد/الموظف صارت أعمدة أو جداول؛ `relationalExtraAudit` يكشف أي حقل تشغيلي جديد |
+| ترحيل v5 حقيقي | 3,116 وثيقة (منها محذوفة و`null` صريحة) في **2.08 ثانية**، 0 اختلاف |
+| تحقق فعلي قبل `complete` | مقارنة كل وثيقة + مبيعات + قيود متوازنة + مخزون + `integrity_check` + `foreign_key_check` |
+| نسخة أمان | `VACUUM INTO` + فحص + SHA-256؛ فشلها يرمي `SAFETY_BACKUP_FAILED` ويمنع الترقية |
+| سجل فشل دائم | `migration_failures` خارج معاملة 007، يبقى بعد `ROLLBACK` |
+| قاعدة جديدة | لا جدول `docs` JSON ولا `legacy_docs_v5` إطلاقاً؛ `docs` View من أول إقلاع |
+| FK | `ON DELETE RESTRICT` بدل CASCADE، وحذف المتداخل قبل الأب |
+| أداء القراءة | `readDoc` و`current` في commit مباشرة من الجدول بدل UNION على الـView |
+
+## النتائج المقاسة
+
+- `npm test`: **560 اختباراً · 551 ناجح · 0 فاشل · 9 متجاوز**.
+- `npm run check`: **15/15**.
+- `npm run smoke`: **34/34**.
+- `npm run pwa:check`: 92 أصلاً · `6449ad4f8164`.
+- قاعدة جديدة: 2,710,776 بايت (WAL/SHM) · 85 جدولاً · 223 فهرساً (بما فيها autoindex) · View واحد.
+- اختبار الترحيل: 3,116 وثيقة · 2.08s · `migration_ledger` = 3,116 · `migration_failures` = 0.
+- فشل متعمد لوثيقة واحدة: الترقية تتوقف، `docs` القديم سليم، لا `sales` نصف مُنشأة، والنسخة `.bak` موجودة.
+
+## الحقول التي خرجت من `record_extra`
+
+- `members.salaryMonthly` · `members.salaryAllowances` (INTEGER قروش).
+- `customers.email` · `address` · `birthday` · `creditLimit` · `creditBalance` · `paymentTermsDays`، و`customers.tags[]` في `customer_tags`.
+- `suppliers.balance` · `openingBalance` · `prepaidBalance`، و`suppliers.prepaidLedger[]` في `supplier_prepayments`.
+
+## ما بقي خارج هذه الجولة
+
+- حذف `legacy_docs_v5` نهائياً (مؤجل بقرار صريح بعد نافذة أرشيف).
+- إعادة بناء FK لقواعد v6 التي أُنشئت قبل هذه الجولة (الكود الجديد لا يحذف مستندات أب أصلاً).
+- ترقية إنتاج/نشر — يحتاج موافقة منفصلة.

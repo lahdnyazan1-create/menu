@@ -227,9 +227,16 @@ DROP TABLE IF EXISTS stock_move_index;
 `;
 
 export function up(db) {
+    const hasDocs = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'docs'").get();
+    if (!hasDocs) {
+        // قاعدة جديدة: لا جدول docs JSON أصلاً، فلا فهارس توافقية ولا Triggers.
+        db.prepare('INSERT OR REPLACE INTO schema_migrations(id, applied_at) VALUES(?, ?)').run(id, new Date().toISOString());
+        return { skipped: 'no-legacy-docs' };
+    }
     db.exec(CREATE);
     db.exec(BACKFILL);
     db.prepare('INSERT OR REPLACE INTO schema_migrations(id, applied_at) VALUES(?, ?)').run(id, new Date().toISOString());
+    return { applied: true };
 }
 
 export function down(db) {

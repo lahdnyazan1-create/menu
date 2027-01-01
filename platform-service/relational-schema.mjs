@@ -44,7 +44,7 @@ const MONEY_FIELDS = new Set([
     'amount', 'total', 'subtotal', 'vat', 'tax', 'taxTotal', 'taxRate', 'price', 'unitPrice',
     'unitCost', 'avgCost', 'cost', 'costTotal', 'fee', 'feeTotal', 'costFeeTotal', 'deliveryFee',
     'serviceCharge', 'tip', 'tipBack', 'taxBack', 'discount', 'discountTotal', 'gross', 'net',
-    'salary', 'allowances', 'advanceDeduction', 'advanceOutstanding', 'advanceOutstanding',
+    'salary', 'allowances', 'salaryMonthly', 'salaryAllowances', 'advanceDeduction', 'advanceOutstanding', 'advanceOutstanding', 'creditLimit', 'creditBalance', 'balance', 'prepaidBalance',
     'openingFloat', 'countedCash', 'expectedCash', 'variance', 'cashIn', 'cashOut', 'cashOnHand',
     'earningsPending', 'paid', 'paidAmount', 'remaining', 'change', 'due', 'debit', 'credit',
     'points', 'totalSpend', 'totalSaved', 'value', 'openingBalance', 'baseFee',
@@ -55,7 +55,7 @@ const TEXT_FIELDS = new Set([
     'reason', 'detail', 'address', 'phone', 'email', 'date', 'at', 'createdAt', 'updatedAt',
     'deletedAt', 'paidAt', 'closedAt', 'openedAt', 'assignedAt', 'deliveredAt', 'startedAt',
     'readyAt', 'servedAt', 'cancelledAt', 'reopenedAt', 'expectedAt', 'receivedAt', 'dueDate',
-    'expiresAt', 'lastVisitAt', 'lastEarnAt', 'verifiedAt', 'shiftEndsAt', 'joinedAt', 'approvedAt',
+    'expiresAt', 'lastVisitAt', 'lastEarnAt', 'birthday', 'verifiedAt', 'shiftEndsAt', 'joinedAt', 'approvedAt',
     'journalId', 'branchId', 'supplierId', 'customerId', 'driverId', 'sessionId', 'tableId',
     'tableSessionId', 'reservationId', 'saleId', 'productId', 'itemId', 'employeeId', 'memberId',
     'categoryId', 'cat', 'zoneId', 'parentId', 'costCenterId', 'glAccount', 'account', 'accountCode',
@@ -64,7 +64,7 @@ const TEXT_FIELDS = new Set([
     'fingerprint', 'refType', 'refId', 'createdBy', 'updatedBy', 'by', 'cashier', 'waiter',
     'customerName', 'customerPhone', 'employeeName', 'memberName', 'driverName', 'tableNumber',
     'tableName', 'saleNumber', 'reasonCode', 'place', 'shape', 'color', 'vehicle', 'host',
-    'commissionModel', 'tier', 'couponCode', 'deliveryZone', 'paymentMethod', 'offsetAccount', 'accountRef', 'reference', 'ref', 'externalId', 'matchType', 'matchReason', 'matchedBy', 'direction', 'refType', 'sourceCenterId', 'provider'
+    'commissionModel', 'tier', 'terms', 'couponCode', 'deliveryZone', 'paymentMethod', 'offsetAccount', 'accountRef', 'reference', 'ref', 'externalId', 'matchType', 'matchReason', 'matchedBy', 'direction', 'refType', 'sourceCenterId', 'provider'
 ]);
 
 function snake(value) {
@@ -127,7 +127,7 @@ const SALE_FEE_FIELDS = ['code', 'name', 'amount', 'type', 'account', 'id', 'kin
 
 export const STORE_SCHEMA = Object.freeze({
     branches: entry('branches', ['name', 'code', 'address', 'phone', 'activeDeliveries', 'warehouse', 'active', 'managerId', 'createdAt', 'updatedAt'], { order: 10 }),
-    members: entry('members', ['name', 'role', 'active', 'email', 'phone', 'salary', 'allowances', 'commissionPct', 'branchIds', 'createdAt', 'updatedAt'], {
+    members: entry('members', ['name', 'role', 'active', 'email', 'phone', 'salary', 'allowances', 'salaryMonthly', 'salaryAllowances', 'commissionPct', 'branchIds', 'createdAt', 'updatedAt'], {
         order: 20,
         children: { branchIds: child('branchIds', 'member_branches', [], { kind: 'values', value: 'branch_id' }) }
     }),
@@ -142,7 +142,10 @@ export const STORE_SCHEMA = Object.freeze({
     items: entry('items', ['name', 'unit', 'unitCost', 'category', 'parLevel', 'reorderPoint', 'shelfLifeDays', 'storage', 'supplierId', 'sku', 'active', 'packSize', 'notes', 'createdAt', 'updatedAt'], { order: 45 }),
     levels: entry('inventory_levels', ['branchId', 'itemId', 'qty', 'avgCost', 'updatedAt'], { order: 50 }),
     stockMoves: entry('stock_moves', ['itemId', 'branchId', 'type', 'qty', 'unitCost', 'value', 'refType', 'refId', 'note', 'by', 'at', 'balanceAfter', 'createdAt'], { order: 55 }),
-    suppliers: entry('suppliers', ['name', 'phone', 'terms', 'rating', 'email', 'address', 'active', 'notes', 'createdAt', 'updatedAt'], { order: 60 }),
+    suppliers: entry('suppliers', ['name', 'phone', 'terms', 'rating', 'email', 'address', 'active', 'balance', 'openingBalance', 'prepaidBalance', 'notes', 'createdAt', 'updatedAt'], {
+        order: 60,
+        children: { prepaidLedger: child('prepaidLedger', 'supplier_prepayments', ['id', 'token', 'fingerprint', 'type', 'amount', 'balance', 'journalId', 'at', 'date', 'memo', 'by']) }
+    }),
     purchaseOrders: entry('purchase_orders', ['number', 'supplierId', 'branchId', 'subtotal', 'vat', 'total', 'status', 'expectedAt', 'notes', 'createdBy', 'createdAt', 'receivedAt', 'journalId', 'paid'], {
         order: 70,
         children: { lines: child('lines', 'purchase_order_lines', ['itemId', 'qty', 'unitCost', 'taxPct', 'receivedQty']) },
@@ -205,9 +208,12 @@ export const STORE_SCHEMA = Object.freeze({
     }),
     payments: entry('payments', ['saleId', 'branchId', 'method', 'amount', 'tendered', 'change', 'status', 'at', 'createdAt', 'by', 'reference', 'journalId', 'customerId'], { order: 125 }),
     refunds: entry('refunds', ['saleId', 'branchId', 'amount', 'taxBack', 'tipBack', 'reason', 'status', 'at', 'by', 'journalId', 'method', 'createdAt'], { order: 130 }),
-    customers: entry('customers', ['name', 'phone', 'points', 'totalSpend', 'visits', 'ordersCount', 'totalSaved', 'tier', 'createdAt', 'lastVisitAt', 'lastEarnAt', 'lastBirthdayRewardYear', 'source', 'notes'], {
+    customers: entry('customers', ['name', 'phone', 'email', 'address', 'birthday', 'points', 'totalSpend', 'visits', 'ordersCount', 'totalSaved', 'tier', 'creditLimit', 'creditBalance', 'paymentTermsDays', 'createdAt', 'lastVisitAt', 'lastEarnAt', 'lastBirthdayRewardYear', 'source', 'notes'], {
         order: 140,
-        children: { couponUses: child('couponUses', 'customer_coupon_uses', [], { kind: 'map' }) }
+        children: {
+            couponUses: child('couponUses', 'customer_coupon_uses', [], { kind: 'map' }),
+            tags: child('tags', 'customer_tags', [], { kind: 'values', value: 'value' })
+        }
     }),
     coupons: entry('coupons', ['code', 'type', 'value', 'minSubtotal', 'maxDiscount', 'maxUses', 'uses', 'active', 'stackable', 'expiresAt', 'perCustomerLimit', 'description', 'createdAt', 'updatedAt'], { order: 145 }),
     drivers: entry('drivers', ['name', 'phone', 'vehicle', 'status', 'active', 'maxConcurrent', 'activeDeliveries', 'rating', 'cashOnHand', 'earningsPending', 'deliveriesToday', 'shiftEndsAt', 'commissionModel', 'joinedAt', 'zoneIds'], {
@@ -322,7 +328,16 @@ function bindValue(value, type) {
     if (value === undefined) return null;
     if (value === null) return null;
     if (typeof value === 'boolean') return value ? 1 : 0;
-    if (type === 'INTEGER' && typeof value === 'number') return Math.trunc(value);
+    if (typeof value === 'number' && !Number.isFinite(value)) {
+        throw Object.assign(new Error('قيمة رقمية غير منتهية لا يمكن حفظها'), { status: 400, code: 'INVALID_NUMBER' });
+    }
+    if (type === 'INTEGER' && typeof value === 'number') {
+        const integer = Math.trunc(value);
+        if (!Number.isSafeInteger(integer)) {
+            throw Object.assign(new Error('قيمة عددية خارج نطاق SQLite الآمن'), { status: 400, code: 'INTEGER_OUT_OF_RANGE' });
+        }
+        return integer;
+    }
     if (type === 'TEXT' && typeof value !== 'string') return JSON.stringify(value);
     return value;
 }
@@ -356,7 +371,7 @@ export function createRelationalTables(db) {
         }
         for (const [field, definition] of Object.entries(schema.children || {})) {
             const meta = childMeta(schema, field);
-            const childDefs = [`parent_id TEXT NOT NULL REFERENCES ${quote(schema.table)}(doc_id) ON DELETE CASCADE`, 'pos INTEGER NOT NULL'];
+            const childDefs = [`parent_id TEXT NOT NULL REFERENCES ${quote(schema.table)}(doc_id) ON DELETE RESTRICT`, 'pos INTEGER NOT NULL'];
             if (meta.kind === 'values') {
                 childDefs.push(`${quote(meta.value)} ${columnType(meta.value)}`);
             } else if (meta.kind === 'map') {
@@ -389,7 +404,7 @@ export function createRelationalTables(db) {
                     'extra TEXT',
                     'nulls TEXT',
                     'PRIMARY KEY(parent_id, parent_pos, pos)',
-                    `FOREIGN KEY(parent_id, parent_pos) REFERENCES ${quote(table)}(parent_id, pos) ON DELETE CASCADE`
+                    `FOREIGN KEY(parent_id, parent_pos) REFERENCES ${quote(table)}(parent_id, pos) ON DELETE RESTRICT`
                 ];
                 db.exec(`CREATE TABLE IF NOT EXISTS ${quote(nested.table)} (\n  ${nestedDefs.join(',\n  ')}\n)`);
                 db.exec(`CREATE INDEX IF NOT EXISTS ${quote(`idx_${nested.table}_parent`)} ON ${quote(nested.table)}(parent_id, parent_pos, pos)`);
@@ -397,7 +412,7 @@ export function createRelationalTables(db) {
         }
         for (const table of Object.values(schema.flatten?.maps || {})) {
             db.exec(`CREATE TABLE IF NOT EXISTS ${quote(table)} (
-                parent_id TEXT NOT NULL REFERENCES ${quote(schema.table)}(doc_id) ON DELETE CASCADE,
+                parent_id TEXT NOT NULL REFERENCES ${quote(schema.table)}(doc_id) ON DELETE RESTRICT,
                 map_key TEXT NOT NULL,
                 value ANY,
                 PRIMARY KEY(parent_id, map_key)
@@ -534,6 +549,20 @@ export function createDocsView(db) {
     db.exec(`CREATE VIEW docs AS ${parts.join('\nUNION ALL\n')}`);
 }
 
+/** حذف كل الصفوف التابعة لمستند — set تعني استبدال الوثيقة بالكامل. */
+function purgeChildRows(db, schema, docId) {
+    // الجداول المتداخلة أولاً لأن FK إليها RESTRICT: لا CASCADE يحذف مستنداً محاسبياً.
+    const tables = [];
+    for (const definition of Object.values(schema.children || {})) {
+        if (definition.nested) tables.push(definition.nested.table);
+        tables.push(definition.table);
+    }
+    for (const table of Object.values(schema.flatten?.maps || {})) tables.push(table);
+    for (const table of new Set(tables)) {
+        db.prepare(`DELETE FROM ${quote(table)} WHERE parent_id = ?`).run(docId);
+    }
+}
+
 /** كتابة مستند واحد داخل الجداول العلائقية. يجب أن تُستدعى داخل معاملة. */
 export function writeDoc(db, store, id, payload, { version = 1, seq = 0, deleted = false, updatedAt = new Date().toISOString() } = {}) {
     if (!isRelationalStore(store)) {
@@ -555,6 +584,7 @@ export function writeDoc(db, store, id, payload, { version = 1, seq = 0, deleted
             db.prepare(`UPDATE ${quote(schema.table)}
                 SET record_deleted = 1, record_version = ?, record_seq = ?, record_updated_at = ?
                 WHERE doc_id = ?`).run(Number(version), Number(seq), updatedAt, String(id));
+            purgeChildRows(db, schema, String(id));
             return;
         }
     }
@@ -630,6 +660,8 @@ export function writeDoc(db, store, id, payload, { version = 1, seq = 0, deleted
             ...columns.map(column => values.get(column.name) ?? null),
             deleted ? 1 : 0, Number(version), Number(seq), updatedAt, extraJson, nullFields.length ? JSON.stringify(nullFields) : null
         );
+    // set = استبدال كامل: أي حقل تابع غير موجود/فارغ/null لا يترك صفوفاً قديمة.
+    purgeChildRows(db, schema, docId);
     for (const { table, entries } of flattenMaps) {
         db.prepare(`DELETE FROM ${quote(table)} WHERE parent_id = ?`).run(docId);
         const insert = db.prepare(`INSERT INTO ${quote(table)}(parent_id, map_key, value) VALUES(?, ?, ?)`);
@@ -681,6 +713,9 @@ export function writeDoc(db, store, id, payload, { version = 1, seq = 0, deleted
                     childExtra.delete(meta.nested.field);
                 }
             }
+            for (const [key, extraValue] of [...childExtra.entries()]) {
+                if (extraValue === null) { childNulls.push(key); childExtra.delete(key); }
+            }
             if (table === 'sale_fees') params.push(childRow.field);
             params.push(childExtra.size ? JSON.stringify(Object.fromEntries(childExtra)) : null);
             params.push(childNulls.length ? JSON.stringify(childNulls) : null);
@@ -708,6 +743,9 @@ export function writeDoc(db, store, id, payload, { version = 1, seq = 0, deleted
                                 }
                             }
                         }
+                        for (const [key, extraValue] of [...nestedExtra.entries()]) {
+                            if (extraValue === null) { nestedNulls.push(key); nestedExtra.delete(key); }
+                        }
                         nestedParams.push(nestedExtra.size ? JSON.stringify(Object.fromEntries(nestedExtra)) : null);
                         nestedParams.push(nestedNulls.length ? JSON.stringify(nestedNulls) : null);
                         nestedStmt.run(...nestedParams);
@@ -718,8 +756,19 @@ export function writeDoc(db, store, id, payload, { version = 1, seq = 0, deleted
     }
 }
 
-/** قراءة مستند واحد من الجداول (عبر view). */
+/** قراءة مستند واحد مباشرة من جدوله (بلا UNION عبر view) مع رجوع آمن. */
 export function readDoc(db, store, id) {
+    const schema = STORE_SCHEMA[store];
+    if (schema) {
+        const row = db.prepare(`SELECT ${docDataExpression(schema, 't')} AS data, record_version AS version,
+            record_deleted AS deleted, record_updated_at AS updated_at FROM ${quote(schema.table)} t WHERE doc_id = ?`)
+            .get(String(id));
+        if (!row || row.deleted) return null;
+        return {
+            store, id: String(id), data: row.data ? hydrateNulls(JSON.parse(row.data)) : {},
+            version: row.version, updatedAt: row.updated_at
+        };
+    }
     const row = db.prepare('SELECT store, id, data, version, deleted, updated_at FROM docs WHERE store = ? AND id = ?').get(store, String(id));
     if (!row || row.deleted) return null;
     return { store: row.store, id: row.id, data: row.data ? hydrateNulls(JSON.parse(row.data)) : {}, version: row.version, updatedAt: row.updated_at };
@@ -742,8 +791,148 @@ export function stableStringify(value) {
 }
 
 
+/** JSON قانوني صارم للمقارنة: يحفظ null ويرتب المفاتيح. */
+function strictCanonical(value) {
+    if (value === null || value === undefined) return 'null';
+    if (Array.isArray(value)) return `[${value.map(strictCanonical).join(',')}]`;
+    if (typeof value === 'object') {
+        return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${strictCanonical(value[key])}`).join(',')}}`;
+    }
+    return JSON.stringify(value);
+}
+
+function jsonRoundTrip(value) {
+    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function storeDocs(rows, store) {
+    return rows.filter(row => row.store === store && !row.deleted);
+}
+
+function sourcePayload(row) {
+    if (row.deleted) return null;
+    if (row.data == null) return {};
+    return jsonRoundTrip(JSON.parse(row.data));
+}
+
+function sumField(items, field) {
+    return (items || []).reduce((total, item) => total + (Number(item?.[field]) || 0), 0);
+}
+
+/** تحقق شامل من الترحيل قبل إعلان النجاح. يرمي MIGRATION_VALIDATION_FAILED. */
+function validateMigration(db, sourceRows, runId) {
+    const issues = [];
+    const add = (scope, detail) => { issues.push({ scope, detail }); issueScopes[scope] = (issueScopes[scope] || 0) + 1; };
+    const actualRows = db.prepare('SELECT store, id, data, version, seq, deleted, updated_at FROM docs').all();
+    const sourceMap = new Map(sourceRows.map(row => [`${row.store}|${row.id}`, row]));
+    const payloads = new Map();
+    for (const [key, row] of sourceMap) {
+        try { payloads.set(key, sourcePayload(row)); } catch { payloads.set(key, null); }
+    }
+    const payloadOf = (store, id) => payloads.get(`${store}|${id}`) || {};
+    const actualMap = new Map(actualRows.map(row => [`${row.store}|${row.id}`, row]));
+    if (sourceMap.size !== actualMap.size) add('documents', `count ${sourceMap.size} != ${actualMap.size}`);
+
+    let active = 0; let deleted = 0;
+    const failedStores = {};
+    const issueScopes = {};
+    for (const [key, source] of sourceMap) {
+        const actual = actualMap.get(key);
+        if (!actual) { add('document', `missing ${key}`); continue; }
+        if (source.deleted) deleted++; else active++;
+        for (const field of ['version', 'seq', 'deleted', 'updated_at']) {
+            const left = field === 'deleted' ? (source.deleted ? 1 : 0) : source[field];
+            const right = field === 'deleted' ? Number(actual.deleted) : actual[field];
+            if (Number.isFinite(Number(left)) && Number(left) !== Number(right)) add('document', `${key}: ${field} ${left} != ${right}`);
+        }
+        const expectedData = sourcePayload(source);
+        const actualData = !actual.deleted && actual.data ? hydrateNulls(JSON.parse(actual.data)) : null;
+        if (strictCanonical(expectedData) !== strictCanonical(actualData)) {
+            add('document-data', key);
+            failedStores[source.store] = (failedStores[source.store] || 0) + 1;
+        }
+    }
+    for (const key of actualMap.keys()) if (!sourceMap.has(key)) add('document', `unexpected ${key}`);
+
+    const checkSum = (scope, expected, actual) => {
+        if (Number(expected) !== Number(actual)) add(scope, `${expected} != ${actual}`);
+    };
+    const salesRows = storeDocs(sourceRows, 'sales').map(row => ({ ...row, ...payloadOf('sales', row.id) }));
+    const paymentsRows = storeDocs(sourceRows, 'payments').map(row => ({ ...row, ...payloadOf('payments', row.id) }));
+    const refundsRows = storeDocs(sourceRows, 'refunds').map(row => ({ ...row, ...payloadOf('refunds', row.id) }));
+    const salesTable = db.prepare('SELECT COUNT(*) c, COALESCE(SUM(total),0) total, COALESCE(SUM(subtotal),0) subtotal, COALESCE(SUM(discount_total),0) discountTotal, COALESCE(SUM(tax_total),0) taxTotal, COALESCE(SUM(fee_total),0) feeTotal, COALESCE(SUM(cost_total),0) costTotal FROM sales WHERE record_deleted = 0').get();
+    checkSum('sales.count', salesRows.length, salesTable.c);
+    for (const field of ['total', 'subtotal', 'discountTotal', 'taxTotal', 'feeTotal', 'costTotal']) {
+        checkSum(`sales.${field}`, sumField(salesRows, field), salesTable[field]);
+    }
+    checkSum('sales.lines', salesRows.reduce((total, sale) => total + (Array.isArray(sale.items) ? sale.items.length : 0), 0),
+        db.prepare('SELECT COUNT(*) c FROM sale_lines').get().c);
+    checkSum('sales.modifiers', salesRows.reduce((total, sale) => total + (sale.items || []).reduce((n, line) => n + (Array.isArray(line?.modifiers) ? line.modifiers.length : 0), 0), 0),
+        db.prepare('SELECT COUNT(*) c FROM sale_line_modifiers').get().c);
+    checkSum('sales.embeddedPayments', salesRows.reduce((total, sale) => total + (Array.isArray(sale.payments) ? sale.payments.reduce((n, payment) => n + (Number(payment?.amount) || 0), 0) : 0), 0),
+        db.prepare('SELECT COALESCE(SUM(amount),0) v FROM sale_payments').get().v);
+    checkSum('payments.count', paymentsRows.length, db.prepare('SELECT COUNT(*) c FROM payments WHERE record_deleted = 0').get().c);
+    checkSum('payments.amount', paymentsRows.reduce((total, row) => total + (Number(row.amount) || 0), 0),
+        db.prepare('SELECT COALESCE(SUM(amount),0) v FROM payments WHERE record_deleted = 0').get().v);
+    checkSum('sales.refunds', refundsRows.reduce((total, row) => total + (Number(row.amount) || 0), 0),
+        db.prepare('SELECT COALESCE(SUM(amount),0) v FROM refunds WHERE record_deleted = 0').get().v);
+    checkSum('sales.fees', salesRows.reduce((total, sale) => total + (Array.isArray(sale.fees) ? sale.fees.length : 0) + (Array.isArray(sale.costFees) ? sale.costFees.length : 0) + (Array.isArray(sale.waivedFees) ? sale.waivedFees.length : 0), 0),
+        db.prepare('SELECT COUNT(*) c FROM sale_fees').get().c);
+
+    const journals = storeDocs(sourceRows, 'journals').map(row => ({ ...row, ...payloadOf('journals', row.id) }));
+    checkSum('journals.count', journals.length, db.prepare('SELECT COUNT(*) c FROM journals WHERE record_deleted = 0').get().c);
+    for (const journal of journals) {
+        const lines = Array.isArray(journal.lines) ? journal.lines : [];
+        const expectedDebit = sumField(lines, 'debit');
+        const expectedCredit = sumField(lines, 'credit');
+        if (expectedDebit !== expectedCredit) add('journal-source', `${journal.id}: unbalanced ${expectedDebit} != ${expectedCredit}`);
+        const actual = db.prepare('SELECT COALESCE(SUM(debit),0) d, COALESCE(SUM(credit),0) c, COUNT(*) n FROM journal_lines WHERE parent_id = ?').get(String(journal.id));
+        checkSum(`journal.${journal.id}.lines`, lines.length, actual.n);
+        checkSum(`journal.${journal.id}.debit`, expectedDebit, actual.d);
+        checkSum(`journal.${journal.id}.credit`, expectedCredit, actual.c);
+    }
+    const badLines = db.prepare('SELECT parent_id FROM journal_lines WHERE COALESCE(debit,0) > 0 AND COALESCE(credit,0) > 0 LIMIT 5').all();
+    if (badLines.length) add('journal-lines', `both debit and credit: ${badLines.map(row => row.parent_id).join(',')}`);
+    const warnings = [];
+    const orphanAccounts = db.prepare("SELECT COUNT(*) c FROM journal_lines l WHERE l.account NOT IN (SELECT doc_id FROM accounts) AND l.account IS NOT NULL").get().c;
+    if (orphanAccounts && db.prepare('SELECT COUNT(*) c FROM accounts').get().c) {
+        warnings.push({ scope: 'journal-accounts', detail: `${orphanAccounts} line(s) reference missing accounts` });
+    }
+
+    const moves = storeDocs(sourceRows, 'stockMoves').map(row => ({ ...row, ...payloadOf('stockMoves', row.id) }));
+    checkSum('stock.count', moves.length, db.prepare('SELECT COUNT(*) c FROM stock_moves WHERE record_deleted = 0').get().c);
+    checkSum('stock.qty', moves.reduce((total, row) => total + (Number(row.qty) || 0), 0),
+        db.prepare('SELECT COALESCE(SUM(qty),0) v FROM stock_moves WHERE record_deleted = 0').get().v);
+    const levels = storeDocs(sourceRows, 'levels').map(row => ({ ...row, ...payloadOf('levels', row.id) }));
+    const expectedLevels = new Map(levels.map(row => [`${row.branchId}|${row.itemId}`, Number(row.qty) || 0]));
+    for (const row of db.prepare('SELECT branch_id, item_id, qty FROM inventory_levels WHERE record_deleted = 0').all()) {
+        const key = `${row.branch_id}|${row.item_id}`;
+        if (!expectedLevels.has(key) || Number(expectedLevels.get(key)) !== Number(row.qty)) add('inventory-level', `${key}: ${expectedLevels.get(key)} != ${row.qty}`);
+        expectedLevels.delete(key);
+    }
+    for (const key of expectedLevels.keys()) add('inventory-level', `missing ${key}`);
+
+    const integrity = db.prepare('PRAGMA integrity_check').all().map(row => Object.values(row)[0]);
+    if (!(integrity.length === 1 && integrity[0] === 'ok')) add('integrity_check', integrity.slice(0, 5).join(' | '));
+    const foreignKeys = db.prepare('PRAGMA foreign_key_check').all();
+    if (foreignKeys.length) add('foreign_key_check', `${foreignKeys.length} violation(s)`);
+
+    const summary = { documents: sourceMap.size, active, deleted, issues: issues.length, failedStores, issueScopes, warnings };
+    if (issues.length) {
+        const detail = issues.slice(0, 50);
+        db.prepare('UPDATE migration_runs SET status = ?, detail = ? WHERE id = ?')
+            .run('validation-failed', JSON.stringify({ summary, issues: detail }), runId);
+        throw Object.assign(new Error(`فشل تحقق الترحيل: ${issues.length} اختلافاً — ${detail.map(issue => `${issue.scope}: ${issue.detail}`).join(' | ')}`), {
+            status: 500, code: 'MIGRATION_VALIDATION_FAILED', issues: detail, summary
+        });
+    }
+    return summary;
+}
+
 /** تصدير الحالة العلائقية إلى جدول docs قديم الشكل (مسار رجوع صريح). */
 export function exportViewToDocs(db) {
+    const current = db.prepare("SELECT type FROM sqlite_master WHERE name = 'docs'").get();
+    if (!current || current.type !== 'view') throw new Error('الرجوع يحتاج docs View نشطاً');
     db.exec('DROP TABLE IF EXISTS docs_restore');
     db.exec(`CREATE TABLE docs_restore (
         store TEXT NOT NULL, id TEXT NOT NULL, data TEXT,
@@ -751,10 +940,23 @@ export function exportViewToDocs(db) {
         deleted INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
         PRIMARY KEY(store, id)
     )`);
-    db.exec(`INSERT INTO docs_restore(store, id, data, version, seq, deleted, updated_at)
-        SELECT store, id, data, version, seq, deleted, updated_at FROM docs`);
-    db.exec('DROP VIEW IF EXISTS docs');
-    db.exec('DROP TABLE IF EXISTS legacy_docs_v5');
+    // نصدّر JSON نظيفاً بلا علامة __nulls الداخلية: جدول docs يجب أن يطابق المستند الأصلي.
+    const insert = db.prepare('INSERT INTO docs_restore(store, id, data, version, seq, deleted, updated_at) VALUES(?,?,?,?,?,?,?)');
+    for (const row of db.prepare('SELECT store, id, data, version, seq, deleted, updated_at FROM docs').all()) {
+        let data = null;
+        if (row.data != null) {
+            try { data = JSON.stringify(hydrateNulls(JSON.parse(row.data))); }
+            catch { data = row.data; }
+        }
+        insert.run(row.store, row.id, data, row.version, row.seq, row.deleted, row.updated_at);
+    }
+    // لا نحذف الأرشيف الأصلي: ننقله باسم مؤرخ قبل إعادة docs.
+    const legacy = db.prepare("SELECT type FROM sqlite_master WHERE name = ?").get(LEGACY_TABLE);
+    if (legacy?.type === 'table') {
+        const archive = `${LEGACY_TABLE}_archive_${new Date().toISOString().replace(/[:.]/g, '-')}`;
+        db.exec(`ALTER TABLE ${quote(LEGACY_TABLE)} RENAME TO ${quote(archive)}`);
+    }
+    db.exec('DROP VIEW docs');
     db.exec('ALTER TABLE docs_restore RENAME TO docs');
     db.exec('CREATE INDEX IF NOT EXISTS idx_docs_seq ON docs(seq)');
 }
@@ -829,10 +1031,12 @@ export function migrateLegacyDocs(db, { schemaFrom = 5, schemaTo = 6, ledger = t
             .run('count-mismatch', JSON.stringify({ legacyCount, viewCount }), runId);
         throw new Error(`فشل التحقق: عدد الوثائق القديمة ${legacyCount} لا يساوي العلائقية ${viewCount}`);
     }
-    db.prepare(`UPDATE migration_runs SET finished_at = ?, status = 'complete', counts = ?, sums = ? WHERE id = ?`)
-        .run(new Date().toISOString(), JSON.stringify(counts), JSON.stringify(sums), runId);
+    // لا يُسجّل complete قبل مقارنة كل وثيقة ومجاميع المبيعات/المحاسبة/المخزون.
+    const validation = validateMigration(db, rows, runId);
+    db.prepare(`UPDATE migration_runs SET finished_at = ?, status = 'complete', counts = ?, sums = ?, detail = ? WHERE id = ?`)
+        .run(new Date().toISOString(), JSON.stringify(counts), JSON.stringify(sums), JSON.stringify({ validation }), runId);
     db.prepare("INSERT INTO meta(key, value) VALUES('relational_migration', 'complete') ON CONFLICT(key) DO UPDATE SET value = excluded.value").run();
-    return { skipped: false, migrated: migrated.length, rejected: 0, runId, counts, sums, legacyCount, viewCount };
+    return { skipped: false, migrated: migrated.length, rejected: 0, runId, counts, sums, legacyCount, viewCount, validation };
 }
 
 export function relationalStats(db) {
@@ -850,4 +1054,56 @@ export function relationalStats(db) {
         }
     }
     return tables;
+}
+
+/** حقول مسموح لها بالبقاء في record_extra/extra: تدقيق أو لقطة تقرير أو ارتباط صغير. */
+export const EXTRA_ALLOWLIST = Object.freeze(new Set([
+    'history', 'closeReport', 'preflight', 'lastAppend', 'variances',
+    'internalIds', 'matchedInternalIds', 'importErrors'
+]));
+
+function extraKeys(raw) {
+    if (!raw) return [];
+    try {
+        const value = JSON.parse(raw);
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return ['<non-object>'];
+        return Object.entries(value).filter(([, entry]) => {
+            if (entry === null) return false;
+            if (Array.isArray(entry) && entry.length === 0) return false;
+            if (entry && typeof entry === 'object' && !Array.isArray(entry) && !Object.keys(entry).length) return false;
+            return true;
+        }).map(([key]) => key);
+    } catch {
+        return ['<invalid-json>'];
+    }
+}
+
+/**
+ * تدقيق شبكة extra: يكشف أي حقل غير مصنّف بدل اعتباره محوّلاً بصمت.
+ * يعيد {clean, findings:[{table,docId,column,keys}]}.
+ */
+export function relationalExtraAudit(db) {
+    const findings = [];
+    const check = (table, column, docColumn = 'doc_id') => {
+        let rows;
+        try {
+            rows = db.prepare(`SELECT ${quote(docColumn)} AS id, ${quote(column)} AS extra FROM ${quote(table)} WHERE ${quote(column)} IS NOT NULL AND ${quote(column)} <> '{}'`).all();
+        } catch {
+            return;
+        }
+        for (const row of rows) {
+            const keys = extraKeys(row.extra).filter(key => !EXTRA_ALLOWLIST.has(key));
+            if (keys.length) findings.push({ table, docId: row.id, column, keys });
+        }
+    };
+    for (const schema of Object.values(STORE_SCHEMA)) {
+        check(schema.table, 'record_extra');
+        if (schema.flatten) check(schema.table, columnName(schema.flatten.extraColumn));
+        for (const definition of Object.values(schema.children || {})) {
+            check(definition.table, 'extra');
+            if (definition.nested) check(definition.nested.table, 'extra');
+        }
+        for (const table of Object.values(schema.flatten?.maps || {})) check(table, 'extra');
+    }
+    return { clean: findings.length === 0, findings };
 }

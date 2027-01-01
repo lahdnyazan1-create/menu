@@ -146,3 +146,36 @@ SELECT status, counts, sums FROM migration_runs ORDER BY started_at DESC LIMIT 1
 SELECT COUNT(*) FROM migration_ledger;                         -- 0 للجديد
 SELECT COUNT(*) FROM legacy_docs_v5;                           -- 0 للجديد
 ```
+
+---
+
+## 10. ترحيل v5 الحقيقي (2026-12-21)
+
+اختبار جديد `tests/relational-migration-v5.test.mjs` يبني قاعدة v5 يدوياً
+(جدول `docs` + `meta.schema_version=5`) ثم يقلع الخدمة:
+
+1. نسخة أمان `VACUUM INTO` موثقة بـ SHA-256 قبل أي ترحيل.
+2. `007` داخل `BEGIN IMMEDIATE`؛ أي فشل يرمي `MIGRATION_REJECTED`.
+3. تحقق قبل `complete`: كل وثيقة (بما فيها المحذوفة) بمقارنة JSON قانونية
+   صارمة، مجاميع المبيعات والمدفوعات والمرتجعات والرسوم، كل قيد متوازن،
+   سطور المخزون ومستوياته، `PRAGMA integrity_check`, `PRAGMA foreign_key_check`.
+4. لا يُسجَّل `complete` ولا `meta.relational_migration` قبل نجاح التحقق.
+5. عند فشل وثيقة: `migration_failures` يُكتب خارج المعاملة ويبقى بعد `ROLLBACK`.
+
+النتيجة: 3,116 وثيقة في 2.08s، 0 فروقات، و2 وثيقة محذوفة محفوظة.
+
+## 11. الرجوع والأرشيف
+
+- `rollbackMigration` أصبح ذرّياً (`BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK`).
+- `exportViewToDocs`:
+  - يصدّر JSON نظيفاً بعد `hydrateNulls` (بلا `__nulls`).
+  - ينقل `legacy_docs_v5` إلى `legacy_docs_v5_archive_<timestamp>` بدل حذفه.
+  - لا يحذف أي أرشيف.
+- إعادة التطبيق بعد الرجوع تُختبر على نفس البيانات بلا فقد وثيقة.
+
+## 12. قاعدة جديدة مقابل قديمة
+
+- جديدة: لا `docs` جدول، لا `legacy_docs_v5`؛ 001 و006 يتجاوزان بأمان،
+  و007 ينشئ الجداول والـView مباشرة.
+- قديمة: `docs` جدول → نسخة أمان → 001/006 ثم 007 → `legacy_docs_v5` + View.
+- جزئية (بعد رجوع): `docs` جدول موجود؛ يُعاد الترحيل والتحقق.
