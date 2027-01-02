@@ -1,0 +1,37 @@
+# 03 — Feature Completion Matrix
+
+Scoring model (per feature): Business logic 25, End-to-end integration 20, Data integrity/persistence 15, Security/permissions 15, Automated tests 10, Error handling/recovery 5, Ops/deployment verification 10. “Impl.” is the weighted implementation score; “Prod.” is the separate production-readiness score after deployment/verification gaps. 100 is reserved for fully verified acceptance — **no feature is scored 100**. Evidence codes point to reports: 04 subsystem trace, 05 API, 06 DB, 07 security, 08 tests, 09 defects.
+
+| # | Feature (subsystem) | Impl. % | Prod. % | Key files / API / tables | Missing / defects | Evidence |
+|---:|---|---:|---:|---|---|---|
+| 1 | POS sales, pricing, payments, credit gate (POS) | 76 | 60 | `server.mjs` POST `/api/v1/sales`, `buildServerSaleDraft`; `operations.js commitSale`; `sales`, `sale_lines`, `sale_payments` | Suspended carts are browser-local drafts (by design); no real multi-device sale verification | 04-A, 05, 08 |
+| 2 | Refunds, receivable collection, customer credit (POS/Finance) | 72 | 54 | POST `/refunds`, `/sales/{id}/collect`, `/customers/{id}/advance|credit-apply` | P1-06 branch-scope gaps on credit paths | 04-A/I, 09 |
+| 3 | Cashier shifts, cash movements, Z-report (POS) | 75 | 58 | `openShift/closeShift/recordShiftCashMovement`; `/api/v1/shifts*`; `sessions` | Drawer hardware not verified | 04-A, 08 |
+| 4 | Tables, waiter sessions, reservations (Dine-in) | 73 | 55 | `dispatchTableAction`; POST `/tables/actions`; `dining_*`, `table_sessions`, `reservations` | Settle permission AND-semantics unclear (P3-06); concurrency only via tests | 04-B |
+| 5 | Kitchen display, stations, printing (KDS) | 71 | 53 | `/api/v1/kitchen*`, SSE `kitchen.*`, print queue/worker; `kitchen_tickets`, `kitchen_print_jobs` | Physical printers/Bluetooth/USB not verified; print is fail-open by design | 04-C, 11 |
+| 6 | Inventory items, levels, moves, count/waste/transfer (Inventory) | 72 | 55 | `/api/v1/inventory/*`; `operations.js` stock ops; `items`, `inventory_levels`, `stock_moves` | Batch/lot & expiry fields exist in schema/UI but no enforced FEFO/batch lifecycle was found | 04-D |
+| 7 | Recipes & costing (Costing) | 69 | 50 | PUT `/api/v1/recipes/{id}`; `domain/recipes.mjs`; `recipes`, `recipe_lines` | Sub-recipes not modelled as recursive BOM; historical cost uses snapshots only on recipe save | 04-E |
+| 8 | Purchasing & suppliers (Purchasing) | 73 | 56 | `/api/v1/purchase-orders*`, supplier prepay; `purchase_orders*`, `suppliers`, `supplier_prepayments` | Supplier returns workflow not found as a distinct endpoint | 04-F |
+| 9 | Delivery zones, drivers, cod/commission (Delivery) | 66 | 47 | Domain `delivery.js` + state sync; `deliveries`, `drivers`, `delivery_zones` | No dedicated server delivery-action API found; operations flow through generic domain/state paths | 04-A, 05 |
+| 10 | Accounting: COA, journals, trial balance, VAT, periods (Accounting) | 70 | 48 | POST `/journals`, `/vat/settlements`; `ledger.js`, `coa.js`, `vat.mjs`, `periods.js` | P1-03/P1-04 branch-scope gaps; no country filing compliance claimed or verified | 04-G, 09 |
+| 11 | Finance centre: accounts, transfers, reconciliation, cost centres (Finance) | 70 | 49 | `/api/v1/finance/*`; `financial-accounts.js`, `reconciliation.js`, `cost-centers.js` | Cashier role includes `finance.transfers.create` (P2-15); account reads not branch-scoped | 04-G, 07 |
+| 12 | Employees, advances & payroll (HR) | 64 | 42 | `/v1/staff/advances*`, `/v1/payroll*` (`staff.advances.*` / `staff.payroll.*`); `employee-advances.js`, `payroll.js` | P1-02 cross-branch advance deduction; P1-05 advance scope; no tax/insurance computation (documented as out of scope in code) | 04-H, 09 |
+| 13 | Customers, loyalty, coupons (CRM) | 69 | 50 | `loyalty.js`, customers endpoints; `customers`, `coupons`, `customer_coupon_uses` | Duplicate-phone detection is procedural, not a DB unique constraint | 04-I |
+| 14 | Reports & exports XLSX/CSV (Reporting) | 67 | 49 | `reports.js`, `finance-reports.js`, `core/xlsx.js` (hand-written writer) | XLSX writer is custom; large-dataset behaviour unverified | 04-J, 13 |
+| 15 | Local catalog & menu publishing (Catalog) | 75 | 57 | `/categories`, `/products`, `/publishing/*`; `catalog.mjs`, publishing agent/function | Rollback/promotion paths tested via mocks, not live cloud | 04-P, 12 |
+| 16 | Users, RBAC, devices, pairing (Identity) | 74 | 57 | `auth.mjs`, devices/pairing routes; `users`, `devices` | P2-05 loopback auto-owner session; no password-reset flow (P2-14) | 04-K, 07 |
+| 17 | Local API, LAN/TLS, SSE realtime (Platform) | 74 | 46 | `server.mjs` listener/TLS/pairing/events; desktop host | No real multi-device LAN verification in this audit; IP-change cert renewal implemented but unverified | 04-M, 11 |
+| 18 | Backup & restore, local encrypted (Resilience) | 76 | 54 | `db.mjs` backup/restore, `backup-crypto.mjs`; `/api/backup*`, `/api/restore` | Automated temp-DB restore passed; USB/external-media drill unverified | 04-O, 08 |
+| 19 | Relational DB & migration 007 (Data) | 73 | 51 | `relational-schema.mjs`, migrations 001–007 | P1-01 TDZ crash on mismatch path; P2-11 extra-audit not a gate | 04-L, 06 |
+| 20 | Desktop app & Windows installer (Desktop) | 70 | 38 | `desktop/main.js`, `server-host.mjs`, `Lamsa.iss` | No real Windows install/uninstall/printer run; CI smoke is not an install proof | 04-N, 11 |
+| 21 | Electronic menu public site (Cloud) | 79 | 64 | `r/index.html`, `menu_versions/published`, `public/profile` | SEO/QR depth varies by template; domain mapping is doc-driven | 04-P, 12 |
+| 22 | Online orders intake → local delivery (Cloud/Local) | 75 | 56 | `publicOrder`, `orderDelivery`, worker + inbox | P1-07 ack timing; poison-order head-of-line behaviour | 04-Q, 12 |
+| 23 | Control plane & Ed25519 licensing (SaaS) | 77 | 60 | `platform-functions.js`, `platform-config.js`, `config.mjs`, `licensing.js` | P2-13 key-bootstrap ambiguity; P3-01 keyIndex cosmetic | 04-R, 07, 12 |
+| 24 | Firebase rules & functions security (Cloud) | 73 | 55 | `firestore.rules`, `storage.rules`, function auth helpers | Rules emulator not executed here (deps missing); operational indexes stale (P2-10) | 04-S, 07 |
+| 25 | Platform admin console UI (Control plane) | 60 | 43 | `admin/index.html`, `platform/index.html`, callable functions | Features tab is an explicit placeholder (P2-07) | 04-R, 09 |
+| 26 | Online payment gateways (Payments) | 32 | 18 | `js/ops/domain/payments.js` catalogue + intent model | **Not integrated**: no provider charge/webhook/refund execution found | 04-A, 09 |
+| 27 | AI / forecast assistant (Insights) | 54 | 29 | `forecast.js` local engine; `ai.js` view | External OpenAI option has no backing function (P2-08); local forecast works | 04-J, 09 |
+| 28 | Import/export & sync protocol (Data) | 68 | 50 | `import-schema.js`, `/api/import/*`, ops pending/ack | Import preview is license-bypassed by design; apply path requires care | 04-J, 05 |
+| 29 | Monitoring & outbox workers (Ops) | 71 | 51 | `sync/outbox.mjs`, monitoring heartbeat | Cloud backup handler intentionally disabled (410) — compliant, not a gap | 04-M/R |
+
+**Functional completion (mean of Impl., weighted toward core POS/finance): 68%.** Production scores are lower wherever real-device, real-Windows, or live-cloud verification is missing — existence of code/tests alone was not scored as proof.
