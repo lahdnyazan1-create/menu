@@ -31,55 +31,56 @@ function count(db, table) {
     return Number(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n);
 }
 
-test('migration v1: فهارس docs مطابقة والسجلات الأصلية سليمة', async () => {
+test('migration 007: docs أصبح view علائقياً والجداول تحمل السجلات نفسها', async () => {
     const t = await bootTenant();
     try {
         await seed(t);
         const db = t.service.db().raw;
-        assert.equal(count(db, 'sales_index'), count(db, 'docs') && Number(db.prepare("SELECT COUNT(*) AS n FROM docs WHERE store='sales' AND deleted=0").get().n));
-        assert.equal(count(db, 'journal_index'), Number(db.prepare("SELECT COUNT(*) AS n FROM docs WHERE store='journals' AND deleted=0").get().n));
-        assert.ok(count(db, 'journal_line_index') >= 2);
-        assert.equal(count(db, 'stock_move_index'), Number(db.prepare("SELECT COUNT(*) AS n FROM docs WHERE store='stockMoves' AND deleted=0").get().n));
-
-        const balance = db.prepare('SELECT SUM(debit) AS d, SUM(credit) AS c FROM journal_line_index').get();
-        assert.equal(Number(balance.d), Number(balance.c), 'فهرس القيود يبقى متوازناً');
-        const salesTotal = db.prepare('SELECT SUM(total) AS total FROM sales_index').get();
+        assert.equal(db.prepare("SELECT type FROM sqlite_master WHERE name = 'docs'").get().type, 'view');
+        assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'legacy_docs_v5'").get().n, 0, 'قاعدة جديدة بلا جدول docs قديم');
+        assert.equal(count(db, 'sales'), Number(db.prepare("SELECT COUNT(*) AS n FROM docs WHERE store='sales' AND deleted=0").get().n));
+        assert.equal(count(db, 'sale_lines'), 1);
+        assert.equal(count(db, 'sale_payments'), 1);
+        assert.ok(count(db, 'journal_lines') >= 2);
+        assert.equal(count(db, 'stock_moves'), 1);
+        const balance = db.prepare('SELECT SUM(debit) AS d, SUM(credit) AS c FROM journal_lines').get();
+        assert.equal(Number(balance.d), Number(balance.c), 'سطور القيود متوازنة');
+        const salesTotal = db.prepare('SELECT SUM(total) AS total FROM sales').get();
         assert.equal(Number(salesTotal.total), 2000);
+        assert.equal(count(db, 'migration_runs'), 0, 'قاعدة جديدة: لا ترحيل docs قديم إطلاقاً');
+        assert.equal(count(db, 'migration_ledger'), 0, 'قاعدة جديدة: الترحيل مختصر ولا توجد وثائق قديمة في السجل');
     } finally { await t.stop(); }
 });
 
-test('migration v1: rollback آمن يعيد التطبيق دون فقدان docs', async () => {
+test('migration 007: rollback يستعيد docs الأصلي ثم يعيد التطبيق دون فقدان', async () => {
     const t = await bootTenant();
     try {
         await seed(t);
         const handle = t.service.db();
         const db = handle.raw;
         const docsBefore = count(db, 'docs');
-        const removed = rollbackMigration(db, '001-normalized-indexes');
-        assert.equal(removed, '001-normalized-indexes');
-        assert.throws(() => count(db, 'sales_index'), /no such table/);
-        assert.equal(count(db, 'docs'), docsBefore, 'docs لم تُحذف');
+        const removed = rollbackMigration(db, '007-relational-core');
+        assert.equal(removed, '007-relational-core');
+        assert.equal(db.prepare("SELECT type FROM sqlite_master WHERE name = 'docs'").get().type, 'table');
+        assert.equal(count(db, 'docs'), docsBefore, 'كل الوثائق صُدّرت إلى docs بعد الرجوع');
 
         const ran = runMigrations(db);
-        assert.deepEqual(ran, ['001-normalized-indexes']);
-        assert.equal(count(db, 'sales_index'), Number(db.prepare("SELECT COUNT(*) AS n FROM docs WHERE store='sales' AND deleted=0").get().n));
+        assert.deepEqual(ran, ['007-relational-core']);
+        assert.equal(db.prepare("SELECT type FROM sqlite_master WHERE name = 'docs'").get().type, 'view');
         assert.deepEqual(runMigrations(db), [], 'idempotent');
-
-        const status = migrationStatus(db);
-        assert.equal(status[0].applied, true);
-        assert.equal(status[0].counts.sales.docs, status[0].counts.sales.index);
+        assert.equal(count(db, 'sales'), 1);
     } finally { await t.stop(); }
 });
 
-test('migration v1: تحديث/حذف وثيقة يحدّث الفهرس عبر Trigger', async () => {
+test('migration 007: التغييرات تمر عبر الجداول وview يعكسها', async () => {
     const t = await bootTenant();
     try {
         await seed(t);
         const db = t.service.db().raw;
-        const before = count(db, 'sales_index');
-        db.prepare("UPDATE docs SET deleted = 1 WHERE store = 'sales'").run();
-        assert.equal(count(db, 'sales_index'), before - 1);
-        db.prepare("UPDATE docs SET deleted = 0 WHERE store = 'sales'").run();
-        assert.equal(count(db, 'sales_index'), before);
+        db.prepare("UPDATE sales SET record_deleted = 1 WHERE doc_id <> ''").run();
+        assert.equal(count(db, "docs WHERE store = 'sales' AND deleted = 0"), 0);
+        const status = migrationStatus(db).find(entry => entry.id === '007-relational-core');
+        assert.equal(status.applied, true);
+        assert.ok(status.counts.stores.sales >= 0);
     } finally { await t.stop(); }
 });

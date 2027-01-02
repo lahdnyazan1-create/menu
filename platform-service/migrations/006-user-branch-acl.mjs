@@ -25,7 +25,10 @@ export function up(db) {
         db.exec('ALTER TABLE users ADD COLUMN branch_ids TEXT');
     }
     // ربط اختياري ببيانات أعضاء التشغيل القائمة (members) عبر البريد.
-    const members = db.prepare("SELECT data FROM docs WHERE store = 'members' AND deleted = 0").all();
+    const hasDocs = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'docs'").get();
+    const members = hasDocs
+        ? db.prepare("SELECT data FROM docs WHERE store = 'members' AND deleted = 0").all()
+        : [];
     const byEmail = new Map();
     for (const row of members) {
         let data = null;

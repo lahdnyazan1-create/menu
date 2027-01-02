@@ -10,9 +10,10 @@ import { mkdirSync, existsSync, readdirSync, statSync, copyFileSync, rmSync, rea
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { runMigrations } from './migrations/index.mjs';
+import { writeDoc, readDoc, stableStringify, relationalStats, hydrateNulls } from './relational-schema.mjs';
 import { encryptBackup, decryptBackup, isEncryptedBackup } from './backup-crypto.mjs';
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 export const STATE_MAX_PAGE = 1000;
 const APPEND_ONLY_STORES = new Set(['sales', 'journals', 'stockMoves', 'payments', 'refunds', 'auditLog', 'deliveries', 'purchaseOrders']);
 const SAFE_ID = /^[a-zA-Z0-9:_\-.]{1,120}$/;
@@ -29,6 +30,78 @@ export function safeTenantFile(tenantId) {
     const clean = String(tenantId || '').toLowerCase().replace(/[^a-z0-9_-]/g, '');
     if (clean.length < 2) throw new Error('معرّف مطعم غير صالح لملف قاعدة البيانات');
     return clean;
+}
+
+function sqlLiteral(value) {
+    return `'${String(value).replace(/'/g, "''")}'`;
+}
+
+/**
+ * نسخة أمان قبل الترقية: VACUUM INTO (لقطة WAL متسقة) ثم فحص النسخة.
+ * أي فشل يرمي SAFETY_BACKUP_FAILED ويمنع تشغيل الترحيلات.
+ */
+function createSafetyBackup(db, { file, dir, previousSchema, hasDocsTable }) {
+    const label = previousSchema > 0 ? `v${previousSchema}` : 'unknown';
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const target = `${file}.pre-${label}-${stamp}.bak`;
+    const sourceDocs = hasDocsTable ? Number(db.prepare('SELECT COUNT(*) AS n FROM docs').get().n) : 0;
+    const fail = (message, cause = null) => {
+        const error = new Error(`تعذر إنشاء نسخة أمان موثوقة قبل الترقية: ${message}`);
+        error.code = 'SAFETY_BACKUP_FAILED';
+        error.status = 500;
+        error.backup = target;
+        if (cause) error.cause = cause;
+        return error;
+    };
+    try {
+        db.exec(`VACUUM INTO ${sqlLiteral(target)}`);
+    } catch (cause) {
+        throw fail('VACUUM INTO فشل', cause);
+    }
+    let copy = null;
+    try {
+        copy = new DatabaseSync(target, { readOnly: true });
+        const integrity = copy.prepare('PRAGMA integrity_check').all().map(row => Object.values(row)[0]);
+        if (!(integrity.length === 1 && integrity[0] === 'ok')) throw new Error(`integrity_check: ${integrity.join(' | ')}`);
+        const foreign = copy.prepare('PRAGMA foreign_key_check').all();
+        if (foreign.length) throw new Error(`foreign_key_check: ${foreign.length} violations`);
+        const copiedSchema = copy.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value;
+        if (Number(copiedSchema || 0) !== Number(previousSchema || 0)) {
+            throw new Error(`schema_version ${copiedSchema} != ${previousSchema}`);
+        }
+        const copiedDocs = copy.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'docs'").get().n
+            ? Number(copy.prepare('SELECT COUNT(*) AS n FROM docs').get().n)
+            : 0;
+        if (copiedDocs !== sourceDocs) throw new Error(`docs ${copiedDocs} != ${sourceDocs}`);
+    } catch (cause) {
+        try { copy?.close(); } catch { /* ignore */ }
+        throw fail('فحص النسخة فشل', cause);
+    } finally {
+        try { copy?.close(); } catch { /* ignore */ }
+    }
+    const bytes = statSync(target).size;
+    if (!bytes) throw fail('النسخة فارغة');
+    const sha256 = crypto.createHash('sha256').update(readFileSync(target)).digest('hex');
+    const meta = {
+        source: file,
+        schemaVersion: previousSchema || null,
+        docs: sourceDocs,
+        bytes,
+        sha256,
+        createdAt: new Date().toISOString(),
+        verified: true
+    };
+    writeFileSync(`${target}.meta.json`, JSON.stringify(meta, null, 2));
+    // سياسة الاحتفاظ: آخر 5 نسخ ناجحة فقط، ولا تُحذف النسخة الجديدة.
+    const backups = readdirSync(dir)
+        .filter(name => /^tenant\.db\.pre-(?:v\d+|unknown)-.*\.bak$/.test(name))
+        .sort();
+    for (const name of backups.slice(0, Math.max(0, backups.length - 5))) {
+        if (path.join(dir, name) === target) continue;
+        rmSync(path.join(dir, name), { force: true });
+        rmSync(path.join(dir, `${name}.meta.json`), { force: true });
+    }
+    return { file: target, ...meta };
 }
 
 /**
@@ -50,17 +123,6 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
     db.exec('PRAGMA busy_timeout = 5000;');
     db.exec(`
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS docs (
-            store TEXT NOT NULL,
-            id TEXT NOT NULL,
-            data TEXT,
-            version INTEGER NOT NULL DEFAULT 1,
-            seq INTEGER NOT NULL DEFAULT 0,
-            deleted INTEGER NOT NULL DEFAULT 0,
-            updated_at TEXT NOT NULL,
-            PRIMARY KEY (store, id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_docs_seq ON docs(seq);
         CREATE TABLE IF NOT EXISTS ops_log (
             key TEXT PRIMARY KEY,
             type TEXT NOT NULL,
@@ -123,23 +185,20 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         );
         CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start);
     `);
-    // نسخة أمان قبل أي ترقية مخطط — الترقية لا تحذف بيانات، لكن النسخة
-    // تضمن إمكانية الرجوع إذا فشل ترحيل على جهاز قديم.
+    // نسخة أمان موثقة قبل أي ترقية مخطط. فشل النسخ أو فحصها يمنع الترقية.
     const previousSchema = Number(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value || 0);
-    if (!created && previousSchema > 0 && previousSchema < SCHEMA_VERSION) {
-        try {
-            db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-            const safety = `${file}.pre-v${previousSchema}-${new Date().toISOString().replace(/[:.]/g, '-')}.bak`;
-            copyFileSync(file, safety);
-            const old = readdirSync(dir)
-                .filter(name => /^tenant\.db\.pre-v\d+-.*\.bak$/.test(name))
-                .sort()
-                .slice(0, -3);
-            for (const name of old) rmSync(path.join(dir, name), { force: true });
-        } catch { /* لا نمنع الترقية إن تعذّر النسخ؛ الترحيلات نفسها ذرّية */ }
+    const hasDocsTable = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'docs'").get());
+    const docsRows = hasDocsTable ? Number(db.prepare('SELECT COUNT(*) AS n FROM docs').get().n) : 0;
+    const needsMigration = !created && (previousSchema < SCHEMA_VERSION || (hasDocsTable && docsRows > 0));
+    let safety = null;
+    try {
+        if (needsMigration) safety = createSafetyBackup(db, { file, dir, previousSchema, hasDocsTable });
+        // ترحيلات البنية: فهارس قراءة من docs مع Triggers تحفظ التطابق (M1.11)
+        runMigrations(db);
+    } catch (error) {
+        try { db.close(); } catch { /* ignore */ }
+        throw error;
     }
-    // ترحيلات البنية: فهارس قراءة من docs مع Triggers تحفظ التطابق (M1.11)
-    runMigrations(db);
 
 
     // ترقية مخطط آمنة: عمود إصدار الجلسة (لإبطال الجلسات عند تغيير كلمة المرور)
@@ -338,7 +397,7 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         const docs = page.map(row => ({
             store: row.store,
             id: row.id,
-            data: row.data ? JSON.parse(row.data) : null,
+            data: row.data ? hydrateNulls(JSON.parse(row.data)) : null,
             version: row.version,
             seq: row.seq,
             deleted: !!row.deleted,
@@ -412,9 +471,8 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
     }
 
     function getDoc(store, id) {
-        const row = db.prepare('SELECT store, id, data, version, deleted, updated_at FROM docs WHERE store = ? AND id = ?').get(store, id);
-        if (!row || row.deleted) return null;
-        return { store: row.store, id: row.id, data: JSON.parse(row.data), version: row.version, updatedAt: row.updated_at };
+        // قراءة مباشرة من جدول المستند بدل UNION ALL على view docs.
+        return readDoc(db, store, id);
     }
 
     /**
@@ -458,11 +516,12 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
             for (const op of ops) {
                 const appendOnly = !overwrite.has(op.store)
                     && (op.appendOnly === true || APPEND_ONLY_STORES.has(op.store));
-                const current = db.prepare('SELECT version, deleted, data FROM docs WHERE store = ? AND id = ?').get(op.store, op.id);
+                const current = readDoc(db, op.store, op.id);
 
                 if (appendOnly && current && !current.deleted) {
-                    // نفس السجل المالي بنفس المحتوى = إعادة إرسال → لا تكرار
-                    const same = JSON.stringify(JSON.parse(current.data)) === JSON.stringify(op.payload);
+                    // نفس السجل المالي بنفس المحتوى = إعادة إرسال → لا تكرار.
+                    // المقارنة قانونية (مفاتيح مرتبة) لأن view يعيد بناء الحقول.
+                    const same = stableStringify(current.data) === stableStringify(op.payload);
                     if (same) {
                         duplicates.push({ store: op.store, id: op.id, reason: 'duplicate' });
                         continue;
@@ -491,16 +550,11 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
 
                 const version = current && !current.deleted ? current.version + 1 : 1;
                 const seq = nextSeq();
+                const nowIso = new Date().toISOString();
                 if (op.type === 'delete') {
-                    db.prepare(`INSERT INTO docs(store, id, data, version, seq, deleted, updated_at)
-                        VALUES(?, ?, NULL, ?, ?, 1, ?)
-                        ON CONFLICT(store, id) DO UPDATE SET data = NULL, version = excluded.version, seq = excluded.seq, deleted = 1, updated_at = excluded.updated_at`)
-                        .run(op.store, op.id, version, seq, new Date().toISOString());
+                    writeDoc(db, op.store, op.id, {}, { version, seq, deleted: true, updatedAt: nowIso, existing: true });
                 } else {
-                    db.prepare(`INSERT INTO docs(store, id, data, version, seq, deleted, updated_at)
-                        VALUES(?, ?, ?, ?, ?, 0, ?)
-                        ON CONFLICT(store, id) DO UPDATE SET data = excluded.data, version = excluded.version, seq = excluded.seq, deleted = 0, updated_at = excluded.updated_at`)
-                        .run(op.store, op.id, JSON.stringify(op.payload), version, seq, new Date().toISOString());
+                    writeDoc(db, op.store, op.id, op.payload, { version, seq, deleted: false, updatedAt: nowIso, existing: true });
                 }
                 applied.push({ store: op.store, id: op.id, version });
             }
@@ -604,23 +658,12 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
     /** عدد الطلبات (فواتير البيع) في الشهر الحالي — بالتاريخ الميلادي UTC */
     function countMonthlySales({ month = new Date().toISOString().slice(0, 7) } = {}) {
         try {
-            const row = db.prepare(`SELECT COUNT(*) AS total FROM docs
-                WHERE store = 'sales' AND deleted = 0
-                  AND substr(COALESCE(
-                        json_extract(data, '$.createdAt'),
-                        json_extract(data, '$.date'),
-                        json_extract(data, '$.issuedAt'),
-                        updated_at), 1, 7) = ?`).get(month);
+            const row = db.prepare(`SELECT COUNT(*) AS total FROM sales
+                WHERE record_deleted = 0
+                  AND substr(COALESCE(created_at, paid_at, record_updated_at), 1, 7) = ?`).get(month);
             return Number(row?.total || 0);
-        } catch (error) {
-            // احتياطي إن لم تكن JSON1 متاحة
-            const rows = db.prepare("SELECT data, updated_at FROM docs WHERE store = 'sales' AND deleted = 0").all();
-            return rows.filter(row => {
-                let payload = {};
-                try { payload = JSON.parse(row.data || '{}'); } catch { /* تجاهل */ }
-                const at = payload.createdAt || payload.date || payload.issuedAt || row.updated_at;
-                return String(at || '').slice(0, 7) === month;
-            }).length;
+        } catch {
+            return 0;
         }
     }
 
@@ -640,7 +683,11 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         const ops = db.prepare('SELECT COUNT(*) AS n FROM ops_log').get().n;
         const pending = db.prepare('SELECT COUNT(*) AS n FROM ops_log WHERE pushed = 0').get().n;
         const auditCount = db.prepare('SELECT COUNT(*) AS n FROM audit_log').get().n;
-        return { tenantId: tenant, docs, ops, pending, audit: auditCount, cursor: Number(getMeta('seq') || 0) };
+        const salesCount = Number(db.prepare('SELECT COUNT(*) AS n FROM sales WHERE record_deleted = 0').get().n);
+        return {
+            tenantId: tenant, docs, ops, pending, audit: auditCount, sales: salesCount,
+            schemaVersion: Number(getMeta('schema_version') || 0), cursor: Number(getMeta('seq') || 0)
+        };
     }
 
     function backupMetaPath(file) {
@@ -880,6 +927,9 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         if (verdict.integrity !== 'ok') {
             throw Object.assign(new Error(`النسخة تالفة: ${verdict.integrity}`), { status: 409, code: 'BACKUP_CORRUPT' });
         }
+        if (Number(verdict.schemaVersion || 0) > SCHEMA_VERSION) {
+            throw Object.assign(new Error(`النسخة أحدث من مخطط الخدمة (${verdict.schemaVersion} > ${SCHEMA_VERSION})`), { status: 409, code: 'BACKUP_SCHEMA_NEWER' });
+        }
         db.close();
         copyFileSync(backupFile, file);
         rmSync(`${file}-wal`, { force: true });
@@ -1054,6 +1104,16 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         renameDevice,
         sessionEpoch,
         databaseBytes,
+        safetyBackup: safety,
+        safetyBackups: () => readdirSync(dir)
+            .filter(name => /^tenant\.db\.pre-(?:v\d+|unknown)-.*\.bak$/.test(name))
+            .sort()
+            .map(name => {
+                const metaPath = path.join(dir, `${name}.meta.json`);
+                let meta = null;
+                try { meta = JSON.parse(readFileSync(metaPath, 'utf8')); } catch { /* ignore */ }
+                return { name, file: path.join(dir, name), meta };
+            }),
         countMonthlySales,
         setMaxBytes,
         state,
@@ -1068,6 +1128,8 @@ export function openTenantDatabase({ dataDir, tenantId, deviceKey = null } = {})
         listAudit,
         audit,
         stats,
+        relational: () => relationalStats(db),
+        schemaVersion: SCHEMA_VERSION,
         createBackup,
         listBackups,
         listEncryptedBackups,

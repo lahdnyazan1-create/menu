@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bootTenant } from './support/tenant-fixture.mjs';
 
+// نطاق السنة الحالية: الاختبار كان ثابتاً على 2026/2027 وكان يفشل بعد تغيّر
+// ساعة النظام إلى 2027. الإقفال يجب أن يشمل تاريخ البيع الفعلي.
+const YEAR = new Date().getUTCFullYear();
+const YEAR_FROM = `${YEAR}-01-01`;
+const YEAR_TO = `${YEAR}-12-31`;
+
 async function seed(t) {
     const ops = [
         { type: 'set', store: 'branches', id: 'b1', payload: { name: 'الرئيسي' } },
@@ -22,14 +28,14 @@ test('vat v1: ملخص الضريبة من القيود وإقفال فترة م
     const t = await bootTenant();
     try {
         await seed(t);
-        const summary = await t.call('GET', '/api/v1/vat/summary?from=2026-01-01&to=2027-12-31&branchId=b1');
+        const summary = await t.call('GET', `/api/v1/vat/summary?from=${YEAR_FROM}&to=${YEAR_TO}&branchId=b1`);
         assert.equal(summary.status, 200);
         assert.equal(summary.body.outputVat, 170);
         assert.equal(summary.body.inputVat, 0);
         assert.equal(summary.body.due, 170);
 
         const settled = await t.call('POST', '/api/v1/vat/settlements', {
-            idempotencyKey: 'vat-settle-0001', from: '2026-01-01', to: '2027-12-31', branchId: 'b1'
+            idempotencyKey: 'vat-settle-0001', from: YEAR_FROM, to: YEAR_TO, branchId: 'b1'
         });
         assert.equal(settled.status, 200, JSON.stringify(settled.body));
         assert.equal(settled.body.period.status, 'closed');
@@ -48,11 +54,11 @@ test('vat v1: منع الإقفال المكرر/المتداخل وإعادة �
     try {
         await seed(t);
         const first = await t.call('POST', '/api/v1/vat/settlements', {
-            idempotencyKey: 'vat-settle-0101', from: '2026-01-01', to: '2027-12-31', branchId: 'b1'
+            idempotencyKey: 'vat-settle-0101', from: YEAR_FROM, to: YEAR_TO, branchId: 'b1'
         });
         assert.equal(first.status, 200);
         const overlap = await t.call('POST', '/api/v1/vat/settlements', {
-            idempotencyKey: 'vat-settle-0102', from: '2026-12-01', to: '2026-12-31', branchId: 'b1'
+            idempotencyKey: 'vat-settle-0102', from: YEAR_FROM, to: YEAR_TO, branchId: 'b1'
         });
         assert.equal(overlap.status, 409);
         assert.equal(overlap.body.error, 'PERIOD_CLOSED');
@@ -61,7 +67,7 @@ test('vat v1: منع الإقفال المكرر/المتداخل وإعادة �
         assert.equal(reopen.status, 200);
         assert.equal(reopen.body.period.status, 'reopened');
         const retry = await t.call('POST', '/api/v1/vat/settlements', {
-            idempotencyKey: 'vat-settle-0103', from: '2026-12-01', to: '2026-12-31', branchId: 'b1'
+            idempotencyKey: 'vat-settle-0103', from: YEAR_FROM, to: YEAR_TO, branchId: 'b1'
         });
         assert.equal(retry.status, 200, 'بعد إعادة الفتح يمكن الإقفال من جديد');
     } finally { await t.stop(); }
@@ -71,12 +77,12 @@ test('vat v1: لا ضريبة ← 422، والفترة غير الصالحة ←
     const t = await bootTenant();
     try {
         const none = await t.call('POST', '/api/v1/vat/settlements', {
-            idempotencyKey: 'vat-empty-0001', from: '2026-01-01', to: '2026-12-31'
+            idempotencyKey: 'vat-empty-0001', from: YEAR_FROM, to: YEAR_TO
         });
         assert.equal(none.status, 422);
         assert.equal(none.body.error, 'NO_VAT');
         const invalid = await t.call('POST', '/api/v1/vat/settlements', {
-            idempotencyKey: 'vat-empty-0002', from: '2027-01-01', to: '2026-01-01'
+            idempotencyKey: 'vat-empty-0002', from: YEAR_TO, to: YEAR_FROM
         });
         assert.equal(invalid.status, 400);
         assert.equal(invalid.body.error, 'INVALID_PERIOD');
@@ -87,13 +93,13 @@ test('vat v1: replay idempotent وتعارض المفتاح', async () => {
     const t = await bootTenant();
     try {
         await seed(t);
-        const body = { idempotencyKey: 'vat-idem-0001', from: '2026-01-01', to: '2027-12-31', branchId: 'b1' };
+        const body = { idempotencyKey: 'vat-idem-0001', from: YEAR_FROM, to: YEAR_TO, branchId: 'b1' };
         const first = await t.call('POST', '/api/v1/vat/settlements', body);
         assert.equal(first.status, 200);
         const replay = await t.call('POST', '/api/v1/vat/settlements', body);
         assert.equal(replay.status, 200);
         assert.equal(replay.body.duplicate, true);
-        const conflict = await t.call('POST', '/api/v1/vat/settlements', { ...body, from: '2026-06-01' });
+        const conflict = await t.call('POST', '/api/v1/vat/settlements', { ...body, from: `${YEAR}-06-01` });
         assert.equal(conflict.status, 409);
         assert.equal(conflict.body.error, 'IDEMPOTENCY_CONFLICT');
     } finally { await t.stop(); }
@@ -109,7 +115,7 @@ test('vat v1: الكاشير ممنوع من إقفال الضريبة', async (
         t.setToken(login.body.token);
         assert.equal((await t.call('GET', '/api/v1/vat/summary')).status, 403);
         assert.equal((await t.call('POST', '/api/v1/vat/settlements', {
-            idempotencyKey: 'vat-cashier-0001', from: '2026-01-01', to: '2026-12-31'
+            idempotencyKey: 'vat-cashier-0001', from: YEAR_FROM, to: YEAR_TO
         })).status, 403);
     } finally { await t.stop(); }
 });

@@ -41,6 +41,14 @@
 - [PRODUCT_ROADMAP](PRODUCT_ROADMAP.md) — أولويات المراحل التالية.
 - [REMAINING_WORK](REMAINING_WORK.md) — المتبقي والموافقات.
 
+## مستندات التحول العلائقي (2026-12-21)
+
+- [RELATIONAL_DELIVERY_REPORT](RELATIONAL_DELIVERY_REPORT.md) — تقرير التسليم والنتائج.
+- [RELATIONAL_SCHEMA](RELATIONAL_SCHEMA.md) — المخطط والجداول والـView والفهارس.
+- [RELATIONAL_MIGRATION](RELATIONAL_MIGRATION.md) — الترحيل والتحقق والرجوع.
+- [RELATIONAL_DATA_MAPPING](RELATIONAL_DATA_MAPPING.md) — خريطة الحقول JSON → أعمدة.
+- [LEGACY_JSON_RETIREMENT](LEGACY_JSON_RETIREMENT.md) — تقرير إحالة JSON القديم.
+
 ## مستندات القبول
 
 - [V3_ACCEPTANCE_CHECKLIST](V3_ACCEPTANCE_CHECKLIST.md)

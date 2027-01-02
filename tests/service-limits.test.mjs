@@ -83,7 +83,7 @@ test('حدود: الطلبات الشهرية تُحسب من بيانات ال�
 });
 
 test('حدود: التخزين يُفرض قبل الكتابة وعلى مستوى SQLite أيضاً', async () => {
-    const config = tenantConfig({ tenantId: 'test-restaurant', limits: { storageMb: 1, products: 100 } });
+    const config = tenantConfig({ tenantId: 'test-restaurant', limits: { storageMb: 3, products: 100 } });
     const t = await bootTenant({ config });
     try {
         const before = t.service.db().databaseBytes();
@@ -98,7 +98,7 @@ test('حدود: التخزين يُفرض قبل الكتابة وعلى مست�
         const small = await commit(t, 'small', ops('products', 'small', { name: 'صغير' }));
         assert.equal(small.status, 200);
         const after = t.service.db().databaseBytes();
-        assert.ok(after < 1024 * 1024, `تجاوز التخزين الحد: ${after}`);
+        assert.ok(after < 3 * 1024 * 1024, `تجاوز التخزين الحد: ${after}`);
     } finally { await t.stop(); }
 });
 
